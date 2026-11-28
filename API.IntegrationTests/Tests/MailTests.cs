@@ -508,6 +508,33 @@ public sealed class MailTests
         await Assert.That(await CountOutboxAsync(email)).IsEqualTo(5);
     }
 
+    // The count behind the cap is only good while nobody else queues mail for the address, so counting and
+    // queueing hold a lock on the address. A request that meets the lock is turned away, not left to queue
+    // on a count that is about to be out of date.
+    [Test]
+    public async Task Signup_WhileAnotherRequestQueuesActivationMailForTheAddress_Returns409_AndMailsNothing()
+    {
+        var email = TestHelper.UniqueEmail("mail-address-lock");
+
+        using var client = CreateCookielessClient();
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            // Stands in for a request that has counted the address's mail and not yet committed its own.
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await Assert.That(await db.Database.TryLockForTransactionAsync(AccountService.ActivationEmailLockName(email))).IsTrue();
+
+            var blocked = await SignUpAsync(client, email, TestHelper.UniqueUsername("mailaddresslock"));
+            await Assert.That(blocked.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+            await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
+        }
+
+        var afterwards = await SignUpAsync(client, email, TestHelper.UniqueUsername("mailaddresslock"));
+        await Assert.That(afterwards.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(1);
+    }
+
     private async Task BackdatePendingAccountAsync(string email, TimeSpan by)
     {
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();

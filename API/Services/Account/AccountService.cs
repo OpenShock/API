@@ -79,16 +79,31 @@ public sealed class AccountService : IAccountService
     /// <summary>Most activation emails one account, and one address, is sent per <see cref="Duration.ActivationResendWindow"/>.</summary>
     private const int MaxActivationEmailsPerWindow = 5;
 
+    /// <summary>Name of the transaction lock that serializes queueing activation mail for one address.</summary>
+    /// <param name="email">Lowercased address.</param>
+    public static string ActivationEmailLockName(string email) => "activation-email:" + email;
+
     /// <summary>
     /// Whether <paramref name="email"/> has already been sent as many activation emails as an address gets
     /// per window, whichever accounts they were for. The cap per account alone does not protect an inbox:
     /// a pending account can be replaced by a new signup, and every new account starts counting from zero.
     /// Counted on the outbox, which is never pruned, so it holds across instances and deleted accounts.
     /// </summary>
+    /// <remarks>
+    /// Must be called inside the transaction that queues the mail. The count is only good until someone
+    /// else queues mail for the address, so the address is locked from here to the end of that transaction:
+    /// without it, requests for different accounts could all read the same count and all queue.
+    /// A request that finds the address locked is turned away as if the cap were reached, instead of
+    /// waiting: another activation mail to that inbox is being queued this very moment, and waiting would
+    /// mean holding this lock and row locks in an order other requests take the other way around.
+    /// </remarks>
     /// <param name="email">Lowercased address.</param>
     /// <param name="cancellationToken"></param>
     private async Task<bool> IsActivationEmailCapReachedAsync(string email, CancellationToken cancellationToken)
     {
+        if (!await _db.Database.TryLockForTransactionAsync(ActivationEmailLockName(email), cancellationToken))
+            return true;
+
         var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
         var sent = await _db.EmailOutbox.CountAsync(
             m => m.Recipient == email && m.Type == EmailType.AccountActivation && m.CreatedAt >= windowStart,
@@ -423,16 +438,16 @@ public sealed class AccountService : IAccountService
         if (await IsUserNameBlacklisted(username, cancellationToken) || await IsEmailProviderBlacklisted(email, cancellationToken))
             return new AccountWithEmailOrUsernameExists();
 
-        // An unverified address gets an activation email.
-        if (!isEmailTrusted && await IsActivationEmailCapReachedAsync(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
         // Pending accounts removed to make room only stay removed if the new account is created: every
         // return below that does not commit rolls them back.
         await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
 
         try
         {
+            // An unverified address gets an activation email. Checked before anything is removed to make room.
+            if (!isEmailTrusted && await IsActivationEmailCapReachedAsync(email, cancellationToken))
+                return new AccountWithEmailOrUsernameExists();
+
             if (replacePendingUserId is not null)
             {
                 await DeletePendingAccountAsync(replacePendingUserId.Value, heldEmail: null, cancellationToken);
