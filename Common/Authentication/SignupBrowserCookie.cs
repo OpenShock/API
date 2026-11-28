@@ -9,23 +9,25 @@ using OpenShock.Common.Utils;
 namespace OpenShock.Common.Authentication;
 
 /// <summary>
-/// Marks the browser that created a not yet activated account. The activation endpoint accepts it, together
-/// with the emailed link, in place of the account's password or a sign-in with its linked provider.
+/// Marks a browser that holds a pending signup: the one that started it, or one that has since signed in
+/// with the credential the signup carries. Only such a browser can enter the mailed activation code, so
+/// the code is worth nothing to whoever merely receives the mail, and a signup started by someone else
+/// cannot be completed by the person the mail went to.
 /// </summary>
 /// <remarks>
 /// Issued and removed alongside <see cref="ActivationResendCookie"/>, but kept separate because it is a
 /// credential and that one is not. The resend cookie has to be readable by the frontend and shared across
 /// the cookie domain, which means any sibling subdomain could plant one in a visitor's browser. Planting
-/// this one would let someone who signed up with another person's address have that person's click on the
-/// emailed link activate the account. So this cookie is bound to the API host alone: no <c>Domain</c>,
-/// <c>HttpOnly</c>, and over HTTPS the <c>__Host-</c> name prefix, which browsers refuse to accept from
-/// anything but this exact host.
+/// this one would let someone who signed up with another person's address have that person complete the
+/// signup for them. So this cookie is bound to the API host alone: no <c>Domain</c>, <c>HttpOnly</c>, and
+/// over HTTPS the <c>__Host-</c> name prefix, which browsers refuse to accept from anything but this
+/// exact host.
 /// <para>
 /// It also carries the country the signup came from, when that could be resolved. Presented from a
-/// different country it is ignored, which only means the caller is asked for the password or provider
-/// sign-in like any other browser. Country and not address: addresses change too often on mobile networks
-/// for an exact match to be worth the false alarms. A request whose country cannot be resolved is let
-/// through, so a missing GeoIP database does not disable the cookie.
+/// different country it is ignored, and the signup has to be started (or signed in to) again. Country and
+/// not address: addresses change too often on mobile networks for an exact match to be worth the false
+/// alarms. A request whose country cannot be resolved is let through, so a missing GeoIP database does
+/// not disable the cookie.
 /// </para>
 /// </remarks>
 public static class SignupBrowserCookie
@@ -39,16 +41,16 @@ public static class SignupBrowserCookie
         : AuthConstants.SignupBrowserCookieName;
 
     /// <param name="provider"></param>
-    /// <param name="userId"></param>
+    /// <param name="signupId"></param>
     /// <param name="countryCode">Country the signup came from, or null when it is not known.</param>
-    public static string CreateToken(IDataProtectionProvider provider, Guid userId, string? countryCode = null)
-        => GetProtector(provider).Protect($"{userId}{PayloadSeparator}{countryCode}", Duration.ActivationResendWindow);
+    public static string CreateToken(IDataProtectionProvider provider, Guid signupId, string? countryCode = null)
+        => GetProtector(provider).Protect($"{signupId}{PayloadSeparator}{countryCode}", Duration.ActivationResendWindow);
 
-    public static void Set(HttpContext context, Guid userId)
+    public static void Set(HttpContext context, Guid signupId)
     {
         var provider = context.RequestServices.GetRequiredService<IDataProtectionProvider>();
 
-        context.Response.Cookies.Append(GetName(context), CreateToken(provider, userId, GetCountryCode(context)), new CookieOptions
+        context.Response.Cookies.Append(GetName(context), CreateToken(provider, signupId, GetCountryCode(context)), new CookieOptions
         {
             Expires = DateTimeOffset.UtcNow.Add(Duration.ActivationResendWindow),
             Secure = IsSecure(context),
@@ -58,9 +60,9 @@ public static class SignupBrowserCookie
         });
     }
 
-    public static bool TryGetUserId(HttpContext context, [NotNullWhen(true)] out Guid? userId)
+    public static bool TryGetSignupId(HttpContext context, [NotNullWhen(true)] out Guid? signupId)
     {
-        userId = null;
+        signupId = null;
 
         // Only the name that matches this deployment: over HTTPS an unprefixed cookie is exactly what a
         // sibling subdomain could have planted.
@@ -83,7 +85,7 @@ public static class SignupBrowserCookie
                 return false;
             }
 
-            userId = id;
+            signupId = id;
             return true;
         }
         catch (CryptographicException)

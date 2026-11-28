@@ -7,22 +7,21 @@ using OpenShock.Common.Options;
 namespace OpenShock.Common.Authentication;
 
 /// <summary>
-/// Cookie set while this browser has a signup waiting for activation: when it creates the account, and again when
-/// an OAuth signup is restarted with corrected details. It lets that browser ask for the activation email again
-/// ("didn't get the email?") without typing an address, so the resend endpoint can't be aimed at arbitrary inboxes
-/// or used to probe which emails are registered. The cookie alone is enough for a (rate limited) resend.
+/// Cookie set while this browser has a signup waiting for its activation code. It tells the frontend that
+/// there is one (so it can offer the code form and the "didn't get the email?" button) and lets the browser
+/// ask for the code again without typing an address, so the resend endpoint can't be aimed at arbitrary
+/// inboxes or used to probe which emails are registered. The cookie alone is enough for a (rate limited) resend.
 /// </summary>
 /// <remarks>
-/// The value is a time-limited data protection payload holding the user id (keys are persisted to the database,
-/// so it is valid across API instances). It is removed on any successful session authentication, and by the
-/// resend endpoint once there is nothing left to resend.
+/// The value is a time-limited data protection payload holding the pending signup's id (keys are persisted to
+/// the database, so every API instance can read it); it cannot be forged or pointed at another signup.
 /// <para>
-/// Deliberately <em>not</em> HttpOnly: the frontend reads its presence to decide whether to offer the resend
-/// button. HttpOnly would buy little anyway - script on the page could call the endpoint with the cookie attached
-/// regardless - and a leaked token can only resend (rate limited) activation emails to that account's own inbox.
+/// Deliberately not HttpOnly: the frontend is a static SPA and reads the cookie's presence to decide what to
+/// show. HttpOnly would buy little anyway - script on the page could call the endpoint with the cookie attached
+/// regardless - and a leaked token can only resend (rate limited) codes to that signup's own inbox.
 /// </para>
 /// <para>
-/// It is not proof of anything else. What marks this browser as the one that signed up, for activation, is
+/// It is not proof of anything else. What lets a browser enter the code is
 /// <see cref="SignupBrowserCookie"/>, which is set and removed together with this one.
 /// </para>
 /// </remarks>
@@ -30,15 +29,15 @@ public static class ActivationResendCookie
 {
     private const string ProtectorPurpose = "OpenShock.ActivationResendCookie";
 
-    public static string CreateToken(IDataProtectionProvider provider, Guid userId)
-        => GetProtector(provider).Protect(userId.ToString(), Duration.ActivationResendWindow);
+    public static string CreateToken(IDataProtectionProvider provider, Guid signupId)
+        => GetProtector(provider).Protect(signupId.ToString(), Duration.ActivationResendWindow);
 
-    public static void Set(HttpContext context, Guid userId, string domain)
+    public static void Set(HttpContext context, Guid signupId, string domain)
     {
         var provider = context.RequestServices.GetRequiredService<IDataProtectionProvider>();
         var frontendOptions = context.RequestServices.GetRequiredService<FrontendOptions>();
 
-        context.Response.Cookies.Append(AuthConstants.ActivationResendCookieName, CreateToken(provider, userId), new CookieOptions
+        context.Response.Cookies.Append(AuthConstants.ActivationResendCookieName, CreateToken(provider, signupId), new CookieOptions
         {
             Expires = DateTimeOffset.UtcNow.Add(Duration.ActivationResendWindow),
             Secure = context.Request.IsHttps || frontendOptions.CookieSecure,
@@ -47,12 +46,12 @@ public static class ActivationResendCookie
             Domain = domain
         });
 
-        SignupBrowserCookie.Set(context, userId);
+        SignupBrowserCookie.Set(context, signupId);
     }
 
-    public static bool TryGetUserId(HttpContext context, [NotNullWhen(true)] out Guid? userId)
+    public static bool TryGetSignupId(HttpContext context, [NotNullWhen(true)] out Guid? signupId)
     {
-        userId = null;
+        signupId = null;
         if (!context.Request.Cookies.TryGetValue(AuthConstants.ActivationResendCookieName, out var token) || string.IsNullOrEmpty(token))
             return false;
 
@@ -60,7 +59,7 @@ public static class ActivationResendCookie
         try
         {
             if (!Guid.TryParse(GetProtector(provider).Unprotect(token), out var id)) return false;
-            userId = id;
+            signupId = id;
             return true;
         }
         catch (CryptographicException)

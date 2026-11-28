@@ -1,34 +1,28 @@
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
-using System.Web;
-using AspNet.Security.OAuth.Discord;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.API.OAuth;
-using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Utils;
+using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
-/// The OAuth endpoints around a not yet activated account: who may activate it, and what the identity that
-/// signed up can and cannot do with it.
+/// The OAuth endpoints around a signup that is not completed yet: what a provider sign-in leaves behind
+/// when the provider did not verify the address, and what the identity that started it can and cannot do.
 /// </summary>
 /// <remarks>
 /// There is no provider to talk to in tests. What the provider round trip leaves behind is the flow cookie,
 /// a ticket holding the provider's claims and the properties the flow was started with, so the tests mint
-/// that cookie the way the callback would and drive the real endpoints from there. That the authorize
-/// endpoint puts the activation token into those properties is covered separately, by reading the state it
-/// sends to the provider.
+/// that cookie the way the callback would and drive the real endpoints from there.
 /// </remarks>
 public sealed class OAuthFlowTests
 {
@@ -37,96 +31,63 @@ public sealed class OAuthFlowTests
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    // --- authorize ---
+    // --- handoff ---
 
     [Test]
-    public async Task Authorize_WithActivationToken_CarriesItThroughTheProviderRoundTrip()
+    public async Task Handoff_IdentityNobodyKnows_GoesToTheSignupForm()
     {
         using var client = CreateClient();
-        var response = await client.PostAsync($"/1/oauth/{Provider}/authorize?flow=LoginOrCreate&activationToken=the-mailed-token", null);
+        var response = await HandoffAsync(client, MintFlowCookie(NewExternalId()));
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
-        await Assert.That(OAuthUtil.TryGetActivationToken(ReadState(response), out var carried)).IsTrue();
-        await Assert.That(carried).IsEqualTo("the-mailed-token");
+        await AssertSentBackToSignupAsync(response, pending: false);
+        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
     }
 
+    // The identity that started a signup, coming back: it holds the signup's credential, so this browser
+    // holds the signup from now on. It is still not signed in, the address was never shown to be theirs.
     [Test]
-    public async Task Authorize_LinkFlow_DoesNotCarryAnActivationToken()
-    {
-        // Linking is for an account that is already signed in, so it never activates anything.
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("oauthlinkauth"), TestHelper.UniqueEmail("oauth-link-auth"), "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.PostAsync($"/1/oauth/{Provider}/authorize?flow=Link&activationToken=the-mailed-token", null);
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
-        await Assert.That(OAuthUtil.TryGetActivationToken(ReadState(response), out _)).IsFalse();
-    }
-
-    // --- handoff: activating a pending account ---
-
-    [Test]
-    public async Task Handoff_LinkedIdentityWithTheMailedToken_ActivatesAndSignsIn()
+    public async Task Handoff_IdentityWithAPendingSignup_HoldsTheSignup_MailsACode_AndIsNotSignedIn()
     {
         var externalId = NewExternalId();
-        var (userId, token) = await CreatePendingOAuthAccountAsync("oauth-handoff-activate", externalId);
-
-        using var client = CreateClient();
-        var response = await HandoffAsync(client, MintFlowCookie(externalId, activationToken: token));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
-        await Assert.That(response.Headers.Location!.AbsolutePath).IsEqualTo("/home");
-        await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsTrue();
-        await Assert.That(await IsActivatedAsync(userId)).IsTrue();
-    }
-
-    [Test]
-    public async Task Handoff_LinkedIdentityWithoutTheToken_StaysPending_AndIsNotSignedIn()
-    {
-        // The identity that signed up, on its own: it never showed it reads the inbox.
-        var externalId = NewExternalId();
-        var (userId, _) = await CreatePendingOAuthAccountAsync("oauth-handoff-notoken", externalId);
+        var email = TestHelper.UniqueEmail("oauth-handoff-pending");
+        var pendingId = await CreatePendingOAuthSignupAsync(email, "oauthhandoffpending", externalId);
 
         using var client = CreateClient();
         var response = await HandoffAsync(client, MintFlowCookie(externalId));
 
         await AssertSentBackToSignupAsync(response, pending: true);
-        await Assert.That(await IsActivatedAsync(userId)).IsFalse();
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(1);
+
+        // The cookie it handed out completes the signup with the mailed code, and links the identity.
+        var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var signIn = await HandoffAsync(client, MintFlowCookie(externalId));
+        await Assert.That(signIn.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
+        await Assert.That(signIn.Headers.Location!.AbsolutePath).IsEqualTo("/home");
+        await Assert.That(SetsCookie(signIn, AuthConstants.UserSessionCookieName)).IsTrue();
     }
 
     [Test]
-    public async Task Handoff_LinkedIdentityWithATokenOfAnotherAccount_StaysPending()
+    public async Task Handoff_AnotherIdentity_DoesNotGetToHoldSomeoneElsesSignup()
     {
-        // A link from an inbox the caller does control does not activate the account they parked elsewhere.
-        var externalId = NewExternalId();
-        var (userId, _) = await CreatePendingOAuthAccountAsync("oauth-handoff-othertoken", externalId);
-        var (otherUserId, otherToken) = await CreatePendingOAuthAccountAsync("oauth-handoff-othertok2", NewExternalId());
+        var email = TestHelper.UniqueEmail("oauth-handoff-otherid");
+        await CreatePendingOAuthSignupAsync(email, "oauthhandoffotherid", NewExternalId());
 
         using var client = CreateClient();
-        var response = await HandoffAsync(client, MintFlowCookie(externalId, activationToken: otherToken));
-
-        await AssertSentBackToSignupAsync(response, pending: true);
-        await Assert.That(await IsActivatedAsync(userId)).IsFalse();
-        await Assert.That(await IsActivatedAsync(otherUserId)).IsFalse();
-    }
-
-    [Test]
-    public async Task Handoff_AnotherIdentityWithTheMailedToken_DoesNotActivate()
-    {
-        // The inbox owner clicking the link and signing in with their own provider account: that identity
-        // is not the one on the account somebody else created with their address.
-        var (userId, token) = await CreatePendingOAuthAccountAsync("oauth-handoff-otherid", NewExternalId());
-
-        using var client = CreateClient();
-        var response = await HandoffAsync(client, MintFlowCookie(NewExternalId(), activationToken: token));
+        var response = await HandoffAsync(client, MintFlowCookie(NewExternalId(), email: email, emailVerified: false));
 
         await AssertSentBackToSignupAsync(response, pending: false);
-        await Assert.That(await IsActivatedAsync(userId)).IsFalse();
+        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
     }
 
     // --- signup-finalize ---
 
     [Test]
-    public async Task SignupFinalize_EmailTheProviderDidNotVerify_CreatesAPendingAccount_WithoutASession()
+    public async Task SignupFinalize_EmailTheProviderDidNotVerify_StartsAPendingSignup_WithoutAnAccountOrSession()
     {
         var externalId = NewExternalId();
         var email = TestHelper.UniqueEmail("oauth-finalize-unverified");
@@ -138,12 +99,20 @@ public sealed class OAuthFlowTests
         await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsFalse();
         await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
 
-        var user = await GetUserByEmailAsync(email);
-        await Assert.That(user.ActivatedAt).IsNull();
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
+        var pending = (await FindByEmailAsync(WebApplicationFactory, email)).Single();
+        await Assert.That(pending.OAuthProviderKey).IsEqualTo(Provider);
+        await Assert.That(pending.OAuthExternalId).IsEqualTo(externalId);
+        await Assert.That(pending.PasswordHash).IsNull();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(1);
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(body.RootElement.GetProperty("isVerified").GetBoolean()).IsFalse();
+        await Assert.That(body.RootElement.GetProperty("accountId").GetGuid()).IsEqualTo(pending.Id);
     }
 
     [Test]
-    public async Task SignupFinalize_EmailTheProviderVerified_CreatesAnActivatedAccount_AndSignsIn()
+    public async Task SignupFinalize_EmailTheProviderVerified_CreatesTheAccount_AndSignsIn()
     {
         var externalId = NewExternalId();
         var email = TestHelper.UniqueEmail("oauth-finalize-verified");
@@ -154,17 +123,22 @@ public sealed class OAuthFlowTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsTrue();
 
-        var user = await GetUserByEmailAsync(email);
-        await Assert.That(user.ActivatedAt).IsNotNull();
+        var user = await FindUserByEmailAsync(WebApplicationFactory, email);
+        await Assert.That(user!.ActivatedAt).IsNotNull();
+        await Assert.That(await FindByEmailAsync(WebApplicationFactory, email)).IsEmpty();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
     }
 
+    // Sign up with an inbox of your own, read the code, then start over on someone else's address: the
+    // code that was mailed belongs to the first signup, which no longer exists.
     [Test]
-    public async Task SignupFinalize_PendingAccount_NewEmail_MovesIt_AndTheOldLinkNoLongerActivates()
+    public async Task SignupFinalize_PendingSignup_NewEmail_ReplacesIt_AndTheOldCodeNoLongerWorks()
     {
-        // Sign up with an inbox of your own, then move the pending account onto someone else's address.
         var externalId = NewExternalId();
-        var (userId, oldToken) = await CreatePendingOAuthAccountAsync("oauth-finalize-move", externalId);
-        var username = await GetUsernameAsync(userId);
+        var oldEmail = TestHelper.UniqueEmail("oauth-finalize-move");
+        var username = TestHelper.UniqueUsername("oauthfinmove");
+        var oldPendingId = await CreatePendingOAuthSignupAsync(oldEmail, username, externalId, uniqueUsername: false);
+        var oldCode = await MailCodeAsync(WebApplicationFactory, oldPendingId);
         var victimEmail = TestHelper.UniqueEmail("oauth-finalize-victim");
 
         using var client = CreateClient();
@@ -172,27 +146,45 @@ public sealed class OAuthFlowTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsFalse();
-        var moved = await GetUserByEmailAsync(victimEmail);
-        await Assert.That(moved.Id).IsEqualTo(userId);
-        await Assert.That(moved.ActivatedAt).IsNull();
 
-        // Neither from the signup browser...
-        var activate = new HttpRequestMessage(HttpMethod.Post, $"/1/account/activate?token={oldToken}");
-        activate.Headers.Add("Cookie", MintSignupBrowserCookie(userId));
-        await Assert.That((await client.SendAsync(activate)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await FindAsync(WebApplicationFactory, oldPendingId)).IsNull();
+        var moved = (await FindByEmailAsync(WebApplicationFactory, victimEmail)).Single();
+        await Assert.That(moved.Id).IsNotEqualTo(oldPendingId);
+        // The new address has to be mailed a code of its own before anything is accepted.
+        await Assert.That(moved.CodeSentAt).IsNull();
 
-        // ...nor through a provider sign-in.
-        var handoff = await HandoffAsync(client, MintFlowCookie(externalId, activationToken: oldToken));
-        await AssertSentBackToSignupAsync(handoff, pending: true);
+        // Neither the cookie of the old signup...
+        var withOldCookie = await PostActivateAsync(client, oldCode, MintSignupBrowserCookie(WebApplicationFactory, oldPendingId));
+        await Assert.That(withOldCookie.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
 
-        await Assert.That(await IsActivatedAsync(userId)).IsFalse();
+        // ...nor the cookie of the new one makes the old code work.
+        var withNewCookie = await PostActivateAsync(client, oldCode, ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName));
+        await Assert.That(withNewCookie.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, victimEmail)).IsNull();
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, oldEmail)).IsNull();
+    }
+
+    // Another identity cannot take the name a signup was just started with.
+    [Test]
+    public async Task SignupFinalize_UsernameOfAnotherPendingSignupStartedWithinTheHour_Returns409()
+    {
+        var username = TestHelper.UniqueUsername("oauthfinreserved");
+        await CreatePendingOAuthSignupAsync(TestHelper.UniqueEmail("oauth-finalize-reserved"), username, NewExternalId(), uniqueUsername: false);
+        var email = TestHelper.UniqueEmail("oauth-finalize-reserved-other");
+
+        using var client = CreateClient();
+        var response = await FinalizeAsync(client, MintFlowCookie(NewExternalId(), email: email, emailVerified: true), email, username);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
     }
 
     [Test]
-    public async Task SignupFinalize_PendingAccount_EmailTheProviderVerified_ReplacesItWithAnActivatedAccount()
+    public async Task SignupFinalize_PendingSignup_EmailTheProviderVerified_ReplacesItWithAnAccount()
     {
         var externalId = NewExternalId();
-        var (pendingUserId, _) = await CreatePendingOAuthAccountAsync("oauth-finalize-replace", externalId);
+        var pendingId = await CreatePendingOAuthSignupAsync(TestHelper.UniqueEmail("oauth-finalize-replace"), "oauthfinreplace", externalId);
         var email = TestHelper.UniqueEmail("oauth-finalize-replace-verified");
 
         using var client = CreateClient();
@@ -201,17 +193,16 @@ public sealed class OAuthFlowTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsTrue();
 
-        var user = await GetUserByEmailAsync(email);
-        await Assert.That(user.Id).IsNotEqualTo(pendingUserId);
-        await Assert.That(user.ActivatedAt).IsNotNull();
-        await Assert.That(await UserExistsAsync(pendingUserId)).IsFalse();
+        var user = await FindUserByEmailAsync(WebApplicationFactory, email);
+        await Assert.That(user!.ActivatedAt).IsNotNull();
+        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
     }
 
     [Test]
-    public async Task SignupFinalize_PendingAccount_EmailTheProviderVerified_UsernameTaken_KeepsThePendingAccount()
+    public async Task SignupFinalize_PendingSignup_UsernameTaken_KeepsThePendingSignup()
     {
         var externalId = NewExternalId();
-        var (pendingUserId, _) = await CreatePendingOAuthAccountAsync("oauth-finalize-keep", externalId);
+        var pendingId = await CreatePendingOAuthSignupAsync(TestHelper.UniqueEmail("oauth-finalize-keep"), "oauthfinkeep", externalId);
         var takenUsername = TestHelper.UniqueUsername("oauthfintaken");
         await TestHelper.CreateUserInDb(WebApplicationFactory, takenUsername, TestHelper.UniqueEmail("oauth-finalize-taken"), "TakenPassword123#");
         var email = TestHelper.UniqueEmail("oauth-finalize-keep-verified");
@@ -220,52 +211,75 @@ public sealed class OAuthFlowTests
         var response = await FinalizeAsync(client, MintFlowCookie(externalId, email: email, emailVerified: true), email, takenUsername);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-        await Assert.That(await UserExistsAsync(pendingUserId)).IsTrue();
+        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNotNull();
 
-        // The identity is still linked to it, so the signup can be retried with another username.
+        // The flow is still open, so the signup can be retried with another username.
         var retry = await FinalizeAsync(client, MintFlowCookie(externalId, email: email, emailVerified: true), email, TestHelper.UniqueUsername("oauthfinretry"));
         await Assert.That(retry.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await UserExistsAsync(pendingUserId)).IsFalse();
+        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
     }
 
     [Test]
-    public async Task SignupFinalize_IdentityOfAnActivatedAccount_Returns409()
+    public async Task SignupFinalize_IdentityOfAnAccount_Returns409()
     {
         var externalId = NewExternalId();
-        var (userId, token) = await CreatePendingOAuthAccountAsync("oauth-finalize-activated", externalId);
+        var email = TestHelper.UniqueEmail("oauth-finalize-linked");
         using var client = CreateClient();
-        await HandoffAsync(client, MintFlowCookie(externalId, activationToken: token));
-        await Assert.That(await IsActivatedAsync(userId)).IsTrue();
+        var created = await FinalizeAsync(client, MintFlowCookie(externalId, email: email, emailVerified: true), email, TestHelper.UniqueUsername("oauthfinlinked"));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var response = await FinalizeAsync(client, MintFlowCookie(externalId), TestHelper.UniqueEmail("oauth-finalize-activated-new"), TestHelper.UniqueUsername("oauthfinact"));
+        var response = await FinalizeAsync(client, MintFlowCookie(externalId), TestHelper.UniqueEmail("oauth-finalize-linked-new"), TestHelper.UniqueUsername("oauthfinlinked2"));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
     }
 
     // --- the reported takeover, end to end ---
 
+    // Someone signs up through a provider, typing an address that is not theirs. Nothing they did may
+    // end up on the account the owner of that address later creates.
     [Test]
-    public async Task AccountSomeoneElseCreatedOnMyAddress_AfterITakeItOverByPasswordReset_TheirIdentityNoLongerSignsIn()
+    public async Task SignupSomeoneElseStartedOnMyAddress_NeverBecomesMyAccount_AndDoesNotKeepMeFromSigningUp()
     {
         var attackerExternalId = NewExternalId();
         var victimEmail = TestHelper.UniqueEmail("oauth-takeover-victim");
 
         // The attacker signs up through the provider, typing the victim's address.
         using var client = CreateClient();
-        var signup = await FinalizeAsync(client, MintFlowCookie(attackerExternalId, email: TestHelper.UniqueEmail("oauth-takeover-attacker"), emailVerified: true), victimEmail, TestHelper.UniqueUsername("oauthtakeover"));
-        await Assert.That(signup.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        var account = await GetUserByEmailAsync(victimEmail);
+        var attackerSignup = await FinalizeAsync(client, MintFlowCookie(attackerExternalId, email: TestHelper.UniqueEmail("oauth-takeover-attacker"), emailVerified: true), victimEmail, TestHelper.UniqueUsername("oauthtakeover"));
+        await Assert.That(attackerSignup.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var attackerPending = (await FindByEmailAsync(WebApplicationFactory, victimEmail)).Single();
 
-        // The victim, who owns the inbox, resets the password. That activates the account.
-        var reset = await CompleteSeededPasswordResetAsync(account.Id);
-        await Assert.That(reset.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await IsActivatedAsync(account.Id)).IsTrue();
+        // The victim gets that mail. The code in it does nothing in their browser...
+        var attackerCode = await MailCodeAsync(WebApplicationFactory, attackerPending.Id);
+        await Assert.That((await PostActivateAsync(client, attackerCode, cookie: null)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
 
-        // The attacker's identity is no longer linked: signing in with it reaches no account.
+        // ...and the address is still free for them to sign up with, which they do, and complete.
+        var victimSignup = await PostSignupAsync(client, victimEmail, TestHelper.UniqueUsername("oauthvictim"), "VictimPassword123#");
+        await Assert.That(victimSignup.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var victimPending = (await FindByEmailAsync(WebApplicationFactory, victimEmail)).Single(p => p.Id != attackerPending.Id);
+        var victimCode = await MailCodeAsync(WebApplicationFactory, victimPending.Id);
+        var activated = await PostActivateAsync(client, victimCode, ReadSetCookie(victimSignup, AuthConstants.SignupBrowserSecureCookieName));
+        await Assert.That(activated.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        // The account is the victim's signup, with no identity linked to it.
+        var account = await FindUserByEmailAsync(WebApplicationFactory, victimEmail);
+        await Assert.That(account!.Id).IsEqualTo(victimPending.Id);
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await Assert.That(await db.UserOAuthConnections.AsNoTracking().AnyAsync(c => c.UserId == account.Id)).IsFalse();
+        }
+
+        // The attacker's signup is gone: signing in with their identity reaches nothing...
+        await Assert.That(await FindAsync(WebApplicationFactory, attackerPending.Id)).IsNull();
         var handoff = await HandoffAsync(client, MintFlowCookie(attackerExternalId));
         await AssertSentBackToSignupAsync(handoff, pending: false);
 
-        // And it cannot be attached to that address again.
+        // ...their code does nothing even in their own browser...
+        var late = await PostActivateAsync(client, attackerCode, MintSignupBrowserCookie(WebApplicationFactory, attackerPending.Id));
+        await Assert.That(late.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+        // ...and the address cannot be signed up with again.
         var again = await FinalizeAsync(client, MintFlowCookie(attackerExternalId), victimEmail, TestHelper.UniqueUsername("oauthtakeover2"));
         await Assert.That(again.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
     }
@@ -284,7 +298,7 @@ public sealed class OAuthFlowTests
     /// The flow cookie as the provider callback leaves it: the provider's claims, plus the properties the
     /// flow was started with.
     /// </summary>
-    private string MintFlowCookie(string externalId, string? email = null, bool emailVerified = false, string? activationToken = null, OAuthFlow flow = OAuthFlow.LoginOrCreate)
+    private string MintFlowCookie(string externalId, string? email = null, bool emailVerified = false, OAuthFlow flow = OAuthFlow.LoginOrCreate)
     {
         var options = WebApplicationFactory.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(OAuthConstants.FlowScheme);
 
@@ -303,25 +317,10 @@ public sealed class OAuthFlowTests
         };
         properties.Items[".AuthScheme"] = Provider;
         OAuthUtil.SetOAuthFlow(properties, flow);
-        OAuthUtil.SetActivationToken(properties, activationToken);
 
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Provider)), properties, OAuthConstants.FlowScheme);
 
         return $"{options.Cookie.Name}={options.TicketDataFormat.Protect(ticket)}";
-    }
-
-    private string MintSignupBrowserCookie(Guid userId)
-    {
-        var provider = WebApplicationFactory.Services.GetRequiredService<IDataProtectionProvider>();
-        return $"{AuthConstants.SignupBrowserSecureCookieName}={SignupBrowserCookie.CreateToken(provider, userId)}";
-    }
-
-    /// <summary>The properties the authorize endpoint handed to the provider, read back from the state parameter.</summary>
-    private AuthenticationProperties ReadState(HttpResponseMessage response)
-    {
-        var state = HttpUtility.ParseQueryString(response.Headers.Location!.Query)["state"]!;
-        var options = WebApplicationFactory.Services.GetRequiredService<IOptionsMonitor<DiscordAuthenticationOptions>>().Get(Provider);
-        return options.StateDataFormat.Unprotect(state)!;
     }
 
     private static Task<HttpResponseMessage> HandoffAsync(HttpClient client, string flowCookie)
@@ -350,83 +349,14 @@ public sealed class OAuthFlowTests
         await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsFalse();
     }
 
-    private static bool SetsCookie(HttpResponseMessage response, string name) =>
-        response.Headers.TryGetValues("Set-Cookie", out var values) &&
-        values.Any(c => c.StartsWith(name + "=") && !c.StartsWith(name + "=;"));
+    /// <summary>A signup started through the provider with an address it did not verify, with no mail queued yet.</summary>
+    private Task<Guid> CreatePendingOAuthSignupAsync(string email, string username, string externalId, bool uniqueUsername = true)
+        => CreateInDbAsync(WebApplicationFactory, email, uniqueUsername ? TestHelper.UniqueUsername(username) : username, password: null, oauthProvider: Provider, oauthExternalId: externalId);
 
-    /// <summary>
-    /// An account created through the provider with an address it did not verify, with its activation link
-    /// already mailed (the Cron delivery job mints the real token at send time).
-    /// </summary>
-    private async Task<(Guid UserId, string Token)> CreatePendingOAuthAccountAsync(string prefix, string externalId)
-    {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername(prefix.Replace("-", "")), TestHelper.UniqueEmail(prefix), "Placeholder123#", activated: false);
-        var token = "activation-" + Guid.NewGuid().ToString("N");
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
-        db.UserActivationRequests.Add(new UserActivationRequest { UserId = userId, TokenHash = HashingUtils.HashToken(token) });
-        db.UserOAuthConnections.Add(new UserOAuthConnection
-        {
-            UserId = userId,
-            ProviderKey = Provider,
-            ExternalId = externalId,
-            DisplayName = "external"
-        });
-        await db.SaveChangesAsync();
-
-        return (userId, token);
-    }
-
-    private async Task<HttpResponseMessage> CompleteSeededPasswordResetAsync(Guid userId)
-    {
-        const string secret = "test-password-reset-secret";
-        var resetId = Guid.CreateVersion7();
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            var stamp = await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.SecurityStamp).SingleAsync();
-            db.UserPasswordResets.Add(new UserPasswordReset
-            {
-                Id = resetId,
-                UserId = userId,
-                TokenHash = HashingUtils.HashToken(secret),
-                SecurityStampAtCreate = stamp
-            });
-            await db.SaveChangesAsync();
-        }
-
-        using var client = WebApplicationFactory.CreateClient();
-        return await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
-            TestHelper.JsonContent(new { password = "NewPassword123#" }));
-    }
-
-    private async Task<bool> IsActivatedAsync(Guid userId)
+    private async Task<int> CountOutboxAsync(string email)
     {
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        return await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.ActivatedAt != null).SingleAsync();
-    }
-
-    private async Task<bool> UserExistsAsync(Guid userId)
-    {
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        return await db.Users.AsNoTracking().AnyAsync(u => u.Id == userId);
-    }
-
-    private async Task<string> GetUsernameAsync(Guid userId)
-    {
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        return await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.Name).SingleAsync();
-    }
-
-    private async Task<User> GetUserByEmailAsync(string email)
-    {
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        return await db.Users.AsNoTracking().SingleAsync(u => u.Email == email);
+        return await db.EmailOutbox.AsNoTracking().CountAsync(m => m.Recipient == email);
     }
 }

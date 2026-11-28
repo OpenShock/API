@@ -133,11 +133,11 @@ public sealed class EmailOutboxMessage
     // callers never repeat it - and so the three can never drift out of sync. Newest-wins types key on
     // the user; the change notice is always-delivered and carries no key.
 
-    /// <summary>Account-activation email for <paramref name="userId"/>. Newest activation per user wins.</summary>
-    public static EmailOutboxMessage ForAccountActivation(Guid userId, string recipient, string? recipientName) =>
+    /// <summary>Activation-code email for pending signup <paramref name="pendingSignupId"/>. Newest per signup wins.</summary>
+    public static EmailOutboxMessage ForAccountActivation(Guid pendingSignupId, string recipient, string? recipientName) =>
         Create(EmailType.AccountActivation, recipient, recipientName,
-            new Dictionary<string, string> { [EmailOutboxPayloadKeys.UserId] = userId.ToString() },
-            EmailOutboxCoalesceKeys.AccountActivation(userId));
+            new Dictionary<string, string> { [EmailOutboxPayloadKeys.PendingSignupId] = pendingSignupId.ToString() },
+            EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId));
 
     /// <summary>Password-reset email for reset <paramref name="passwordResetId"/>. Newest reset per user wins.</summary>
     public static EmailOutboxMessage ForPasswordReset(Guid passwordResetId, Guid userId, string recipient, string? recipientName) =>

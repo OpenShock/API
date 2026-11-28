@@ -32,7 +32,6 @@ public sealed class User
     public Guid? CreatedByAutomationTokenId { get; init; }
 
     // Navigations
-    public UserActivationRequest? UserActivationRequest { get; set; }
     public UserDeactivation? UserDeactivation { get; set; }
     public ICollection<UserOAuthConnection> OAuthConnections { get; set; } = [];
     public ICollection<ApiToken> ApiTokens { get; } = [];

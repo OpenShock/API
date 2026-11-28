@@ -57,7 +57,6 @@ using (var scope = app.Services.CreateScope())
     await PublicShareShockerSeeder.SeedAsync(db, logger);
     await UserEmailChangeSeeder.SeedAsync(db, logger);
     await UserNameChangeSeeder.SeedAsync(db, logger);
-    await UserActivationRequestSeeder.SeedAsync(db, logger);
     await UserDeactivationSeeder.SeedAsync(db, logger);
 
     // Discord webhooks

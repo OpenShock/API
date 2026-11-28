@@ -26,8 +26,8 @@ public sealed class SmtpEmailService : IEmailService
         _logger = logger;
     }
 
-    public Task<EmailSendResult> ActivateAccount(Contact to, Uri activationLink, CancellationToken cancellationToken = default)
-        => SendMail(to, _templates.AccountActivation, new { To = to, ActivationLink = activationLink }, cancellationToken);
+    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default)
+        => SendMail(to, _templates.AccountActivation, new { To = to, ActivationCode = activationCode }, cancellationToken);
 
     /// <inheritdoc />
     public Task<EmailSendResult> PasswordReset(Contact to, Uri resetLink, CancellationToken cancellationToken = default)

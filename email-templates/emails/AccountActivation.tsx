@@ -1,41 +1,44 @@
 import {
-  CtaButton,
+  CodeDisplay,
   Greeting,
   Layout,
   Paragraph,
-  RawLinkFallback,
   SecurityNotice,
   Signoff,
 } from './_lib/components.tsx';
 
 export interface AccountActivationProps {
   'To.Name': string;
-  ActivationLink: string;
+  ActivationCode: string;
 }
 
-export const subject = 'Activate your OpenShock account';
+export const subject = 'Your OpenShock activation code';
 
 export const sampleProps: AccountActivationProps = {
   'To.Name': 'shockee',
-  ActivationLink: 'https://openshock.app/activate?token=preview',
+  ActivationCode: '123456',
 };
 
 export function AccountActivation(props: AccountActivationProps) {
   return (
     <Layout
       heading="Activate your account"
-      preview="One last step: activate your new OpenShock account."
+      preview="One last step: enter this code to activate your new OpenShock account."
     >
       <Greeting name={props['To.Name']} />
       <Paragraph>
-        Thanks for signing up! Confirm this is your email address to finish
-        setting up your OpenShock account.
+        Thanks for signing up! Enter this code on the page where you signed up
+        to finish setting up your OpenShock account.
       </Paragraph>
-      <CtaButton href={props.ActivationLink}>Activate account</CtaButton>
-      <RawLinkFallback href={props.ActivationLink} />
+      <CodeDisplay>{props.ActivationCode}</CodeDisplay>
+      <Paragraph>
+        The code is valid for one hour. If you closed the page, sign in with
+        what you signed up with and you will be asked for it.
+      </Paragraph>
       <SecurityNotice>
-        If you did not sign up for OpenShock, you can safely ignore this email.
-        No account will be created without confirmation.
+        If you did not sign up for OpenShock, you can safely ignore this email
+        and should not share this code with anyone. No account will be created
+        without it.
       </SecurityNotice>
       <Signoff />
     </Layout>

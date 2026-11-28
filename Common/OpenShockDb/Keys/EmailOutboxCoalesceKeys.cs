@@ -16,8 +16,8 @@ namespace OpenShock.Common.OpenShockDb;
 /// </remarks>
 public static class EmailOutboxCoalesceKeys
 {
-    /// <summary>Newest account-activation email per user wins.</summary>
-    public static string AccountActivation(Guid userId) => $"activation:{userId}";
+    /// <summary>Newest activation-code email per pending signup wins.</summary>
+    public static string AccountActivation(Guid pendingSignupId) => $"activation:{pendingSignupId}";
 
     /// <summary>Newest password-reset email per user wins.</summary>
     public static string PasswordReset(Guid userId) => $"pwreset:{userId}";

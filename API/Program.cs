@@ -29,7 +29,7 @@ builder.RegisterFrontendOptions();
 builder.RegisterGeoOptions();
 builder.RegisterAccountOptions();
 // The API never sends mail, but it must know whether anything ever will: with mail disabled there is
-// no activation link, so accounts are activated on creation instead of waiting for one.
+// no activation code, so accounts are created on signup instead of waiting for one.
 builder.RegisterMailOptions();
 
 builder.Services
@@ -71,7 +71,7 @@ builder.Services
                 options.ClientSecret = googleOptions.ClientSecret;
 
                 // The default Google claim actions don't map email_verified (OIDC userinfo v3). Without it every
-                // Google signup is treated as an untrusted email and the account is left unactivated.
+                // Google signup is treated as an untrusted email and has to be completed with a mailed code.
                 options.ClaimActions.MapJsonKey(OAuthConstants.ClaimEmailVerified, "email_verified");
 
                 options.Validate();

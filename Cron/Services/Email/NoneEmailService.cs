@@ -18,7 +18,7 @@ public sealed class NoneEmailService : IEmailService
     
     // Returns Sent (not a failure) on purpose: in a deployment with mail disabled the outbox should
     // mark messages terminal rather than retrying them forever.
-    public Task<EmailSendResult> ActivateAccount(Contact to, Uri activationLink, CancellationToken cancellationToken = default)
+    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default)
     {
         _logger.LogError("Account activation email not sent, this is a noop implementation of the email service");
         return Task.FromResult(EmailSendResult.Sent);

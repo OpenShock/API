@@ -99,7 +99,7 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
     
     public DbSet<UserOAuthConnection> UserOAuthConnections { get; set; }
 
-    public DbSet<UserActivationRequest> UserActivationRequests { get; set; }
+    public DbSet<PendingSignup> PendingSignups { get; set; }
 
     public DbSet<UserDeactivation> UserDeactivations { get; set; }
 
@@ -625,29 +625,69 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasConstraintName("fk_user_oauth_connections_user_id");
         });
 
-        modelBuilder.Entity<UserActivationRequest>(entity =>
+        modelBuilder.Entity<PendingSignup>(entity =>
         {
-            entity.HasKey(e => e.UserId).HasName("user_activation_requests_pkey");
+            entity.HasKey(e => e.Id).HasName("pending_signups_pkey");
 
-            entity.HasIndex(e => e.TokenHash).IsUnique();
+            entity.ToTable("pending_signups");
 
-            entity.ToTable("user_activation_requests");
+            // Deliberately not unique: a pending signup does not reserve its address, and its username only
+            // for a while (enforced when another signup asks for the name, not by the database).
+            entity.HasIndex(e => e.Email).UseCollation("ndcoll");
+            entity.HasIndex(e => e.Username).UseCollation("ndcoll");
+            entity.HasIndex(e => e.CreatedAt);
+            entity.HasIndex(e => e.CreatedByAutomationTokenId);
 
-            entity.Property(e => e.UserId)
-                .HasColumnName("user_id");
-            entity.Property(e => e.TokenHash)
+            // An OAuth identity has at most one pending signup; starting over replaces it.
+            entity.HasIndex(e => new { e.OAuthProviderKey, e.OAuthExternalId })
+                .IsUnique()
+                .HasFilter("oauth_provider_key IS NOT NULL");
+
+            entity.Property(e => e.Id)
+                .ValueGeneratedOnAdd()
+                .HasColumnName("id");
+            entity.Property(e => e.Email)
+                .UseCollation("ndcoll")
+                .HasMaxLength(HardLimits.EmailAddressMaxLength)
+                .HasColumnName("email");
+            entity.Property(e => e.Username)
+                .UseCollation("ndcoll")
+                .HasMaxLength(HardLimits.UsernameMaxLength)
+                .HasColumnName("username");
+            entity.Property(e => e.PasswordHash)
                 .UseCollation("C")
-                .HasMaxLength(ApiHardLimits.UserActivationRequestSecretMaxLength)
-                .HasColumnName("token_hash");
-            entity.Property(e => e.EmailSendAttempts)
-                .HasColumnName("email_send_attempts");
+                .HasMaxLength(ApiHardLimits.PasswordHashMaxLength)
+                .HasColumnName("password_hash");
+            entity.Property(e => e.OAuthProviderKey)
+                .UseCollation("C")
+                .HasMaxLength(ApiHardLimits.OAuthProviderKeyMaxLength)
+                .HasColumnName("oauth_provider_key");
+            entity.Property(e => e.OAuthExternalId)
+                .HasMaxLength(ApiHardLimits.OAuthExternalIdMaxLength)
+                .HasColumnName("oauth_external_id");
+            entity.Property(e => e.OAuthDisplayName)
+                .HasMaxLength(ApiHardLimits.OAuthDisplayNameMaxLength)
+                .HasColumnName("oauth_display_name");
+            entity.Property(e => e.CodeHash)
+                .UseCollation("C")
+                .HasMaxLength(HardLimits.Sha256HashHexLength)
+                .HasColumnName("code_hash");
+            entity.Property(e => e.CodeSentAt)
+                .HasColumnName("code_sent_at");
+            entity.Property(e => e.FailedAttempts)
+                .HasDefaultValue(0)
+                .HasColumnName("failed_attempts");
+            entity.Property(e => e.CreatedByAutomationTokenId)
+                .HasColumnName("created_by_automation_token_id");
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("CURRENT_TIMESTAMP")
                 .HasColumnName("created_at");
 
-            entity.HasOne(d => d.User).WithOne(p => p.UserActivationRequest)
-                .HasForeignKey<UserActivationRequest>(d => d.UserId)
-                .HasConstraintName("fk_user_activation_requests_user_id");
+            // A pending signup is nothing worth keeping a token around for: it goes with the token.
+            entity.HasOne(d => d.CreatedByAutomationToken).WithMany()
+                .HasForeignKey(d => d.CreatedByAutomationTokenId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_pending_signups_created_by_automation_token_id");
         });
 
         modelBuilder.Entity<UserDeactivation>(entity =>

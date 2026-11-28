@@ -8,7 +8,7 @@ using OpenShock.Common.OpenShockDb;
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
-/// With no mail provider configured no activation link can ever be delivered, so signup must activate
+/// With no mail provider configured no activation code can ever be delivered, so signup must activate
 /// the account outright instead of parking it behind an activation flow it can never complete.
 /// </summary>
 public sealed class MailDisabledTests
@@ -35,13 +35,11 @@ public sealed class MailDisabledTests
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
 
-        var user = await db.Users
-            .Include(u => u.UserActivationRequest)
-            .FirstOrDefaultAsync(u => u.Email == email);
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email);
 
         await Assert.That(user).IsNotNull();
         await Assert.That(user!.ActivatedAt).IsNotNull();
-        await Assert.That(user.UserActivationRequest).IsNull();
+        await Assert.That(await db.PendingSignups.AnyAsync(p => p.Email == email)).IsFalse();
 
         var activationMails = await db.EmailOutbox
             .CountAsync(m => m.Recipient == email && m.Type == EmailType.AccountActivation);

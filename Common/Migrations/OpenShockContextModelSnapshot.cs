@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261126000339_PostgresNativeCleanup";
+    public override string LastMigrationId => "20261128213633_PendingSignups";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -677,6 +677,98 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.ToTable("email_provider_blacklist");
             });
 
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.PendingSignup", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasColumnName("id");
+
+                b.Property<string>("CodeHash")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("code_hash")
+                    .UseCollation("C");
+
+                b.Property<DateTime?>("CodeSentAt")
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("code_sent_at");
+
+                b.Property<DateTime>("CreatedAt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at")
+                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                b.Property<Guid?>("CreatedByAutomationTokenId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("created_by_automation_token_id");
+
+                b.Property<string>("Email")
+                    .IsRequired()
+                    .HasMaxLength(320)
+                    .HasColumnType("character varying(320)")
+                    .HasColumnName("email")
+                    .UseCollation("ndcoll");
+
+                b.Property<int>("FailedAttempts")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer")
+                    .HasDefaultValue(0)
+                    .HasColumnName("failed_attempts");
+
+                b.Property<string>("OAuthDisplayName")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)")
+                    .HasColumnName("oauth_display_name");
+
+                b.Property<string>("OAuthExternalId")
+                    .HasMaxLength(255)
+                    .HasColumnType("character varying(255)")
+                    .HasColumnName("oauth_external_id");
+
+                b.Property<string>("OAuthProviderKey")
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)")
+                    .HasColumnName("oauth_provider_key")
+                    .UseCollation("C");
+
+                b.Property<string>("PasswordHash")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("password_hash")
+                    .UseCollation("C");
+
+                b.Property<string>("Username")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasColumnName("username")
+                    .UseCollation("ndcoll");
+
+                b.HasKey("Id")
+                    .HasName("pending_signups_pkey");
+
+                b.HasIndex("CreatedAt");
+
+                b.HasIndex("CreatedByAutomationTokenId");
+
+                var index = b.HasIndex("Email");
+
+                NpgsqlIndexBuilderExtensions.UseCollation(index, new[] { "ndcoll" });
+
+                var index0 = b.HasIndex("Username");
+
+                NpgsqlIndexBuilderExtensions.UseCollation(index0, new[] { "ndcoll" });
+
+                b.HasIndex("OAuthProviderKey", "OAuthExternalId")
+                    .IsUnique()
+                    .HasFilter("oauth_provider_key IS NOT NULL");
+
+                b.ToTable("pending_signups");
+            });
+
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.PublicShare", b =>
             {
                 b.Property<Guid>("Id")
@@ -1033,38 +1125,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 NpgsqlIndexBuilderExtensions.UseCollation(index0, new[] { "ndcoll" });
 
                 b.ToTable("users");
-            });
-
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserActivationRequest", b =>
-            {
-                b.Property<Guid>("UserId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("user_id");
-
-                b.Property<DateTime>("CreatedAt")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("created_at")
-                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                b.Property<int>("EmailSendAttempts")
-                    .HasColumnType("integer")
-                    .HasColumnName("email_send_attempts");
-
-                b.Property<string>("TokenHash")
-                    .IsRequired()
-                    .HasMaxLength(128)
-                    .HasColumnType("character varying(128)")
-                    .HasColumnName("token_hash")
-                    .UseCollation("C");
-
-                b.HasKey("UserId")
-                    .HasName("user_activation_requests_pkey");
-
-                b.HasIndex("TokenHash")
-                    .IsUnique();
-
-                b.ToTable("user_activation_requests");
             });
 
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserAuditLog", b =>
@@ -1561,6 +1621,17 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("Device");
             });
 
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.PendingSignup", b =>
+            {
+                b.HasOne("OpenShock.Common.OpenShockDb.AutomationToken", "CreatedByAutomationToken")
+                    .WithMany()
+                    .HasForeignKey("CreatedByAutomationTokenId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .HasConstraintName("fk_pending_signups_created_by_automation_token_id");
+
+                b.Navigation("CreatedByAutomationToken");
+            });
+
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.PublicShare", b =>
             {
                 b.HasOne("OpenShock.Common.OpenShockDb.User", "Owner")
@@ -1637,18 +1708,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasConstraintName("fk_users_created_by_automation_token_id");
 
                 b.Navigation("CreatedByAutomationToken");
-            });
-
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserActivationRequest", b =>
-            {
-                b.HasOne("OpenShock.Common.OpenShockDb.User", "User")
-                    .WithOne("UserActivationRequest")
-                    .HasForeignKey("OpenShock.Common.OpenShockDb.UserActivationRequest", "UserId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired()
-                    .HasConstraintName("fk_user_activation_requests_user_id");
-
-                b.Navigation("User");
             });
 
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserAuditLog", b =>
@@ -1857,8 +1916,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("PasswordResets");
 
                 b.Navigation("ReportedApiTokens");
-
-                b.Navigation("UserActivationRequest");
 
                 b.Navigation("UserDeactivation");
             });

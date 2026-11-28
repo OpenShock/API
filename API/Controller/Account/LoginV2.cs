@@ -7,6 +7,7 @@ using OpenShock.API.Models.Response;
 using OpenShock.API.Services.Account;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.Authentication;
 using OpenShock.Common.Errors;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
@@ -52,8 +53,9 @@ public sealed partial class AccountController
             User account => await CompleteLoginAsync(account, cookieDomain),
             Results.NotFound => Problem(LoginError.InvalidCredentials),
             AccountDeactivated => Problem(AccountError.AccountDeactivated),
-            AccountNotActivated => await ResendActivationAndRejectAsync(),
-            AccountIsOAuthOnly => Problem(AccountError.AccountOAuthOnly)
+            AccountNotActivated => Problem(AccountError.AccountNotActivated),
+            AccountIsOAuthOnly => Problem(AccountError.AccountOAuthOnly),
+            PendingSignupCredentials pending => await ResumeSignupAndRejectAsync(pending.PendingSignupId, cookieDomain)
         };
 
         async Task<IActionResult> CompleteLoginAsync(User account, string domain)
@@ -69,19 +71,21 @@ public sealed partial class AccountController
             return Ok(LoginV2OkResponse.FromUser(account));
         }
 
-        // AccountNotActivated is only returned after the password checked out, so the caller owns this
-        // account: (re)send the activation link. Rate limited inside the service, and the response is the
-        // same whether or not a mail went out.
-        async Task<IActionResult> ResendActivationAndRejectAsync()
+        // The password is the one a signup was started with, so the caller is whoever started it: this
+        // browser holds the signup from now on and can enter its code. A new code is mailed as well (rate
+        // limited inside the service), and the response is the same whether or not a mail went out.
+        async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId, string domain)
         {
+            ActivationResendCookie.Set(HttpContext, pendingSignupId, domain);
+
             try
             {
-                await _accountService.ResendActivationEmailAsync(body.UsernameOrEmail, cancellationToken);
+                await _accountService.ResendActivationCodeAsync(pendingSignupId, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Best effort: a failed resend must not turn the AccountNotActivated answer into a 500.
-                _logger.LogError(ex, "Failed to resend activation email on login");
+                _logger.LogError(ex, "Failed to resend activation code on login");
             }
 
             return Problem(AccountError.AccountNotActivated);

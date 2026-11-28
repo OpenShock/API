@@ -1,19 +1,14 @@
 using System.Net;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
-using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
-using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Utils;
+using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
-/// The signup browser cookie only stands in for the account's credential when it comes back from the
-/// country the signup was made in.
+/// The signup browser cookie only lets a browser enter the code when it comes back from the country the
+/// signup was made in.
 /// </summary>
 // One at a time: every test moves the single fake location all requests of this host resolve to. The key is
 // the one the LCG assignment suites use, because they share this host and read the same fake location.
@@ -27,57 +22,58 @@ public sealed class SignupBrowserCookieCountryTests
     public void ResetCountry() => WebApplicationFactory.ClientCountryCode = null;
 
     [Test]
-    public async Task Activate_FromTheCountryOfTheSignup_ActivatesWithTokenAlone()
+    public async Task Activate_FromTheCountryOfTheSignup_CreatesTheAccount()
     {
         WebApplicationFactory.ClientCountryCode = "NO";
-        var (userId, token, cookie) = await SignUpAndGetLinkAsync("countrysame");
+        var (email, code, cookie) = await SignUpAndGetCodeAsync("countrysame");
 
-        var response = await PostActivateAsync(token, cookie);
+        var response = await PostActivateAsync(code, cookie);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await IsActivatedAsync(userId)).IsTrue();
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNotNull();
     }
 
     [Test]
-    public async Task Activate_FromAnotherCountry_AsksForTheCredential()
+    public async Task Activate_FromAnotherCountry_IgnoresTheCookie()
     {
         WebApplicationFactory.ClientCountryCode = "NO";
-        var (userId, token, cookie) = await SignUpAndGetLinkAsync("countryother");
+        var (email, code, cookie) = await SignUpAndGetCodeAsync("countryother");
 
         WebApplicationFactory.ClientCountryCode = "DE";
-        var response = await PostActivateAsync(token, cookie);
+        var response = await PostActivateAsync(code, cookie);
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
-        await Assert.That(await IsActivatedAsync(userId)).IsFalse();
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
 
-        // The cookie is only ignored, not burned: back home it still works.
-        WebApplicationFactory.ClientCountryCode = "NO";
-        await Assert.That((await PostActivateAsync(token, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        // The signup itself is untouched, and signing in with its password holds it from here as well.
+        WebApplicationFactory.ClientCountryCode = "DE";
+        using var client = CreateClient();
+        var login = await PostLoginAsync(client, email, Password);
+        var abroad = await PostActivateAsync(code, ReadSetCookie(login, AuthConstants.SignupBrowserSecureCookieName));
+        await Assert.That(abroad.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]
     public async Task Activate_WhenTheCountryCannotBeResolved_StillAcceptsTheCookie()
     {
         WebApplicationFactory.ClientCountryCode = "NO";
-        var (userId, token, cookie) = await SignUpAndGetLinkAsync("countryunknown");
+        var (email, code, cookie) = await SignUpAndGetCodeAsync("countryunknown");
 
         WebApplicationFactory.ClientCountryCode = null;
-        var response = await PostActivateAsync(token, cookie);
+        var response = await PostActivateAsync(code, cookie);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await IsActivatedAsync(userId)).IsTrue();
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNotNull();
     }
 
     [Test]
     public async Task Activate_CookieFromASignupOfUnknownCountry_IsAcceptedAnywhere()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("countrynone"), TestHelper.UniqueEmail("country-none"), "OwnerPassword123#", activated: false);
-        var token = await SeedActivationTokenAsync(userId);
-        var provider = WebApplicationFactory.Services.GetRequiredService<IDataProtectionProvider>();
-        var cookie = $"{AuthConstants.SignupBrowserSecureCookieName}={SignupBrowserCookie.CreateToken(provider, userId)}";
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("country-none"), TestHelper.UniqueUsername("countrynone"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
 
         WebApplicationFactory.ClientCountryCode = "DE";
-        var response = await PostActivateAsync(token, cookie);
+        var response = await PostActivateAsync(code, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
@@ -88,64 +84,24 @@ public sealed class SignupBrowserCookieCountryTests
         HandleCookies = false
     });
 
-    /// <summary>Signs up through the API, and stands in for the Cron job that mails the activation link.</summary>
-    private async Task<(Guid UserId, string Token, string Cookie)> SignUpAndGetLinkAsync(string prefix)
+    /// <summary>Signs up through the API, and stands in for the Cron job that mails the activation code.</summary>
+    private async Task<(string Email, string Code, string Cookie)> SignUpAndGetCodeAsync(string prefix)
     {
         var email = TestHelper.UniqueEmail(prefix);
 
         using var client = CreateClient();
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username = TestHelper.UniqueUsername(prefix),
-            password = "SecurePassword123#",
-            email,
-            turnstileResponse = "valid-token"
-        }));
+        var response = await PostSignupAsync(client, email, TestHelper.UniqueUsername(prefix));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var cookie = response.Headers.GetValues("Set-Cookie")
-            .Single(c => c.StartsWith(AuthConstants.SignupBrowserSecureCookieName + "="))
-            .Split(';')[0];
+        var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
+        var pending = (await FindByEmailAsync(WebApplicationFactory, email)).Single();
 
-        Guid userId;
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            userId = await db.Users.AsNoTracking().Where(u => u.Email == email).Select(u => u.Id).SingleAsync();
-        }
-
-        return (userId, await SeedActivationTokenAsync(userId), cookie);
+        return (email, await MailCodeAsync(WebApplicationFactory, pending.Id), cookie);
     }
 
-    private async Task<string> SeedActivationTokenAsync(Guid userId)
-    {
-        var token = "activation-" + Guid.NewGuid().ToString("N");
-        var hash = HashingUtils.HashToken(token);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var updated = await db.UserActivationRequests.Where(r => r.UserId == userId).ExecuteUpdateAsync(s => s.SetProperty(r => r.TokenHash, hash));
-        if (updated == 0)
-        {
-            db.UserActivationRequests.Add(new UserActivationRequest { UserId = userId, TokenHash = hash });
-            await db.SaveChangesAsync();
-        }
-
-        return token;
-    }
-
-    private async Task<HttpResponseMessage> PostActivateAsync(string token, string cookie)
+    private async Task<HttpResponseMessage> PostActivateAsync(string code, string cookie)
     {
         using var client = CreateClient();
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/1/account/activate?token={token}");
-        request.Headers.Add("Cookie", cookie);
-        return await client.SendAsync(request);
-    }
-
-    private async Task<bool> IsActivatedAsync(Guid userId)
-    {
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        return await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.ActivatedAt != null).SingleAsync();
+        return await PendingSignupHelper.PostActivateAsync(client, code, cookie);
     }
 }

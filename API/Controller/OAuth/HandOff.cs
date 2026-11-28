@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.OAuth;
 using OpenShock.API.Services.OAuthConnection;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.Authentication;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Options;
 using OpenShock.Common.Utils;
@@ -79,46 +80,39 @@ public sealed partial class OAuthController
                         return RedirectFrontendError("emailAlreadyRegistered");
                     }
 
+                    // The identity started a signup that was never completed. The caller just proved they hold
+                    // the identity, so this browser holds the signup from now on and can enter its code. A new
+                    // code is mailed as well (rate limited inside the service). The flow cookie is kept: the
+                    // signup form lets someone who mistyped their email start over with the right one instead
+                    // of waiting for a mail that never arrives (see OAuthSignupFinalize).
+                    var pending = await _accountService.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);
+                    if (pending is not null && GetCurrentCookieDomain() is { } pendingCookieDomain)
+                    {
+                        ActivationResendCookie.Set(HttpContext, pending.Id, pendingCookieDomain);
+
+                        try
+                        {
+                            await _accountService.ResendActivationCodeAsync(pending.Id, cancellationToken);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            // Best effort: the redirect below still tells the user what is going on.
+                            _logger.LogError(ex, "Failed to resend activation code on OAuth login");
+                        }
+
+                        return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create?pending=1");
+                    }
+
                     // No connection -> continue to CREATE flow on frontend
                     return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create");
                 }
 
-                // Session auth rejects (and deletes) sessions of unactivated or deactivated users, so creating one
-                // here would bounce the user silently back to the login page. Surface the reason instead.
+                // Session auth rejects (and deletes) sessions of deactivated users, so creating one here would
+                // bounce the user silently back to the login page. Surface the reason instead.
                 if (connection.User.UserDeactivation is not null)
                 {
                     await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
                     return RedirectFrontendError("accountDeactivated");
-                }
-
-                // A flow started from the account's emailed activation link that comes back with the linked
-                // identity shows inbox and credential are held by the same party, so the account is theirs:
-                // activate it and carry on to the sign-in below.
-                var isActivated = connection.User.ActivatedAt is not null;
-                if (!isActivated && OAuthUtil.TryGetActivationToken(auth.Properties, out var activationToken))
-                {
-                    isActivated = await _accountService.TryActivateAccountAsync(connection.UserId, activationToken, cancellationToken);
-                }
-
-                if (!isActivated)
-                {
-                    // The provider vouched for the identity, so the caller holds the account's credential: (re)send
-                    // the activation link (rate limited inside the service). Opening it is still required, the
-                    // address on the account was typed in at signup and is not known to be theirs.
-                    try
-                    {
-                        await _accountService.ResendActivationEmailForOAuthAsync(connection.UserId, cancellationToken);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        // Best effort: the redirect below still tells the user what is going on.
-                        _logger.LogError(ex, "Failed to resend activation email on OAuth login");
-                    }
-
-                    // Back to the signup form with the flow cookie kept: it explains that activation is
-                    // pending, and lets someone who mistyped their email correct it instead of being stuck
-                    // with an account they can never activate (see OAuthSignupFinalize).
-                    return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create?pending=1");
                 }
 
                 // Direct sign-in

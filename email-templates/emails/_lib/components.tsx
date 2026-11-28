@@ -135,6 +135,11 @@ export function RawLinkFallback({ href }: { href: string }) {
   );
 }
 
+/** A short code the reader types in somewhere else, set large enough to read off another screen. */
+export function CodeDisplay({ children }: { children: ReactNode }) {
+  return <Text style={styles.codeDisplay}>{children}</Text>;
+}
+
 export function SecurityNotice({ children }: { children: ReactNode }) {
   return <Text style={styles.notice}>{children}</Text>;
 }

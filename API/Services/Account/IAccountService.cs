@@ -10,104 +10,74 @@ namespace OpenShock.API.Services.Account;
 public interface IAccountService
 {
     /// <summary>
-    /// When a user uses the signup form, this also initiates an account activation flow
+    /// Starts a signup with a password. No account exists until the address is verified: this records a
+    /// <see cref="PendingSignup"/> and mails its activation code, see <see cref="ActivatePendingSignupAsync"/>.
+    /// With mail disabled no code could ever arrive, so the account is created right away instead.
     /// </summary>
     /// <param name="email"></param>
     /// <param name="username"></param>
     /// <param name="password"></param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public Task<AccountCreationResult> CreateAccountWithActivationFlowAsync(string email, string username, string password, CancellationToken cancellationToken = default);
+    /// <returns>
+    /// The <see cref="PendingSignup"/> (or, with mail disabled, the <see cref="User"/>).
+    /// <see cref="AccountWithEmailOrUsernameExists"/> when an account has the address or the username, a
+    /// signup started within the last hour has the username, either is blacklisted, or the address was
+    /// mailed too many activation codes already.
+    /// </returns>
+    Task<SignupResult> SignUpAsync(string email, string username, string password, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Creates an OAuth-only (passwordless) account and links the external identity in a single transaction.
-    /// The new user is activated immediately for a trusted provider address (or when mail is disabled).
-    /// With mail enabled and an unverified provider address, the user remains pending and an activation
-    /// email is queued; SignupFinalize does not create a session until that flow is completed. Returns a
-    /// conflict-style result if the username/email is taken or the external identity is already linked.
+    /// Starts a signup with an OAuth identity, replacing any signup that identity left unfinished. When the
+    /// provider verified the address (or mail is disabled) the account is created right away with the
+    /// identity linked. Otherwise this records a <see cref="PendingSignup"/> and mails its activation code,
+    /// like <see cref="SignUpAsync"/>. Only call this for a caller who just signed in with the identity.
     /// </summary>
-    /// <param name="email">Email to set on the user.</param>
+    /// <param name="email">Email to sign up with.</param>
     /// <param name="username">Desired unique username.</param>
     /// <param name="provider">e.g. "discord"</param>
     /// <param name="providerAccountId">external subject/id from provider</param>
     /// <param name="providerAccountName">display name from provider</param>
-    /// <param name="isEmailTrusted"></param>
-    /// <param name="replacePendingUserId">
-    /// A never activated account this same external identity signed up earlier, to be replaced by the new
-    /// one. Only pass this for a caller who just signed in with that identity. It is deleted in the same
-    /// transaction that creates the new account, so a conflict leaves it as it was.
-    /// </param>
+    /// <param name="isEmailTrusted">The provider verified that <paramref name="email"/> belongs to the identity.</param>
     /// <param name="cancellationToken"></param>
-    /// <returns>Success with the created user, or AccountWithEmailOrUsernameExists when taken/blocked.</returns>
-    Task<AccountCreationResult> CreateOAuthOnlyAccountAsync(string email, string username, string provider, string providerAccountId, string? providerAccountName, bool isEmailTrusted, Guid? replacePendingUserId = null, CancellationToken cancellationToken = default);
+    /// <returns>See <see cref="SignUpAsync"/>.</returns>
+    Task<SignupResult> SignUpWithOAuthAsync(string email, string username, string provider, string providerAccountId, string? providerAccountName, bool isEmailTrusted, CancellationToken cancellationToken = default);
+
+    /// <summary>The signup an OAuth identity started and has not completed, if there is one.</summary>
+    Task<PendingSignup?> GetPendingSignupByOAuthIdentityAsync(string provider, string providerAccountId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns true if the given email belongs to an activated account. A never activated account is only
-    /// a pending signup and does not reserve its address.
+    /// Returns true if the given email belongs to an account. A pending signup is not one and does not
+    /// reserve its address.
     /// </summary>
     Task<bool> IsEmailRegisteredAsync(string email, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Lets the creator of a never activated account correct what they signed up with (typically a mistyped
-    /// email) and sends the activation email to the new address. Only call this for a caller who proved they
-    /// hold the account's credential. Sends are capped per account like any activation resend: an address
-    /// change past that cap is refused with <see cref="TooManyActivationResends"/> and changes nothing,
-    /// because the link already mailed would stop working with no new one to replace it.
+    /// Completes a pending signup with the code mailed to its address, creating the account. Only call this
+    /// for a caller who holds the signup (<see cref="OpenShock.Common.Authentication.SignupBrowserCookie"/>):
+    /// the code shows the address is read by whoever enters it, the cookie that they are the one who chose
+    /// the credential the account gets. Neither is worth anything alone.
     /// </summary>
-    /// <returns>
-    /// <see cref="NotFound"/> when the account is not a pending signup (any more): activated, deactivated or deleted.
-    /// </returns>
-    Task<Union4<User, AccountWithEmailOrUsernameExists, TooManyActivationResends, NotFound>> RestartPendingSignupAsync(Guid userId, string email, string username, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Activates the account an emailed activation token belongs to. The token only proves control of the
-    /// inbox, and anyone can sign up with somebody else's address, so the caller must also show they are
-    /// the one who signed up: the signup browser's cookie (<paramref name="signupBrowserUserId"/>)
-    /// or the account's password. An account created through OAuth is activated by signing in with the
-    /// linked provider instead, see <see cref="TryActivateAccountAsync"/>.
-    /// </summary>
-    /// <param name="activationToken">Token from the activation email.</param>
-    /// <param name="signupBrowserUserId">User id from <see cref="OpenShock.Common.Authentication.SignupBrowserCookie"/>, if the request carries a valid one.</param>
-    /// <param name="password">Password supplied alongside the token, if any.</param>
+    /// <param name="pendingSignupId"></param>
+    /// <param name="code">Code from the activation email.</param>
     /// <param name="cancellationToken"></param>
     /// <returns>
-    /// <see cref="ActivationCredentialRequired"/> when the token is valid but that proof is missing or wrong;
-    /// the account stays unactivated and the token stays usable.
+    /// The created <see cref="User"/>. <see cref="ActivationCodeInvalid"/> for a wrong code, which counts
+    /// against the few attempts a mailed code gets. <see cref="ActivationCodeExpired"/> when the code is
+    /// too old or used up and a new one has to be requested. <see cref="AccountWithEmailOrUsernameExists"/>
+    /// when the address or the username was taken while the signup was pending. <see cref="NotFound"/>
+    /// when there is no such signup (any more).
     /// </returns>
-    Task<Union3<Success, ActivationCredentialRequired, NotFound>> ActivateAccountAsync(string activationToken, Guid? signupBrowserUserId, string? password, CancellationToken cancellationToken = default);
+    Task<ActivationResult> ActivatePendingSignupAsync(Guid pendingSignupId, string code, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Activates <paramref name="userId"/> if <paramref name="activationToken"/> is the token mailed to that
-    /// account. Only call this once the caller has proven they hold a credential of that account (a sign-in
-    /// with its linked OAuth identity).
+    /// Mails a pending signup a new activation code, which replaces the previous one. Only call this for a
+    /// caller who holds the signup or its credential. Rate limited per signup: one email per 10 minutes,
+    /// at most 5 per 24 hours (the signup email included), and capped per address across signups.
     /// </summary>
-    /// <returns>False when the token does not belong to this account or there is nothing to activate.</returns>
-    Task<bool> TryActivateAccountAsync(Guid userId, string activationToken, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Looks up the account by username or email and re-enqueues its activation email, see the overload below.
-    /// Only call this after the caller has proven ownership (e.g. a correct password), as the result reveals
-    /// account state.
-    /// </summary>
-    /// <param name="usernameOrEmail"></param>
+    /// <param name="pendingSignupId"></param>
     /// <param name="cancellationToken"></param>
-    Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(string usernameOrEmail, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Re-enqueues the activation email for an unactivated, non-deactivated account. Only call this after the
-    /// caller has proven ownership (correct password or OAuth identity). Rate limited per user: one email per
-    /// 10 minutes, at most 5 per 24 hours (the signup email included).
-    /// </summary>
-    /// <param name="userId"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns>NotFound when there is nothing to resend (unknown user, already activated, or mail disabled).</returns>
-    Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(Guid userId, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Re-enqueues an activation email after an OAuth login while preserving one account-level send slot
-    /// for a pending-signup email correction.
-    /// </summary>
-    Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailForOAuthAsync(Guid userId, CancellationToken cancellationToken = default);
+    /// <returns>NotFound when there is nothing to resend (no such signup, or mail disabled).</returns>
+    Task<Union3<Success, TooManyActivationResends, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, CancellationToken cancellationToken = default);
 
     public Task<Union5<Success, CannotDeactivatePrivilegedAccount, AccountDeactivationAlreadyInProgress, Unauthorized, NotFound>> DeactivateAccountAsync(Guid executingUserId, Guid userId, bool deleteLater = true, string? reason = null, CancellationToken cancellationToken = default);
 
@@ -122,7 +92,7 @@ public interface IAccountService
     /// <param name="password"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    public Task<Union5<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly>> GetAccountByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default);
+    public Task<Union6<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly, PendingSignupCredentials>> GetAccountByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Check if a password reset request exists and the secret is valid
@@ -142,10 +112,8 @@ public interface IAccountService
     public Task<Union4<Success, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken = default);
     
     /// <summary>
-    /// Completes a password reset process, sets a new password. Since the reset link proves control of the
-    /// account's email, this also activates an unactivated account. All sessions are signed out; OAuth links
-    /// and API tokens are kept, except that an account activated by this reset loses the OAuth identity it
-    /// was signed up with (it may be someone else's).
+    /// Completes a password reset process, sets a new password. All sessions are signed out; OAuth links
+    /// and API tokens are kept.
     /// </summary>
     /// <param name="passwordResetId"></param>
     /// <param name="secret"></param>
@@ -228,14 +196,22 @@ public interface IAccountService
     Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, Guid userId, CancellationToken cancellationToken = default);
 }
 
-public union AccountCreationResult(User, AccountWithEmailOrUsernameExists);
+public union SignupResult(User, PendingSignup, AccountWithEmailOrUsernameExists);
+
+public union ActivationResult(User, ActivationCodeInvalid, ActivationCodeExpired, AccountWithEmailOrUsernameExists, NotFound);
+
+/// <param name="AttemptsRemaining">How many more wrong codes are accepted before a new code has to be requested.</param>
+public sealed record ActivationCodeInvalid(int AttemptsRemaining);
+
+public sealed class ActivationCodeExpired;
+
+/// <summary>
+/// The credentials are not those of an account, but of a signup that was never completed. Whoever sent
+/// them is whoever started it.
+/// </summary>
+public sealed record PendingSignupCredentials(Guid PendingSignupId);
 
 public sealed record VerifyEmailSuccess(Guid UserId, string OldEmail, string NewEmail);
-
-/// <param name="HasPassword">Whether the account can be activated by supplying its password.</param>
-/// <param name="OAuthProviders">Providers linked to the account; signing in with one activates it.</param>
-/// <param name="PasswordInvalid">A password was supplied but did not match.</param>
-public sealed record ActivationCredentialRequired(bool HasPassword, IReadOnlyList<string> OAuthProviders, bool PasswordInvalid);
 
 public sealed class AccountIsOAuthOnly;
 public sealed class AccountNotActivated;

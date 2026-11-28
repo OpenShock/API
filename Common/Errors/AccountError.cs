@@ -26,20 +26,18 @@ public static class AccountError
         "Account.Username.RecentlyChanged", "You have recently changed your username. You can only change your username every 7 days", HttpStatusCode.Forbidden);
 
     public static OpenShockProblem AccountNotActivated => new OpenShockProblem("Account.AccountNotActivated", "Your account has not been activated", HttpStatusCode.Unauthorized);
-    public static OpenShockProblem AccountActivationResendUnavailable => new OpenShockProblem("Account.Activation.ResendUnavailable", "No activation email can be resent from this browser", HttpStatusCode.BadRequest);
+    public static OpenShockProblem AccountActivationResendUnavailable => new OpenShockProblem("Account.Activation.ResendUnavailable", "No activation code can be resent from this browser", HttpStatusCode.BadRequest);
     public static OpenShockProblem AccountActivationResendTooMany => new OpenShockProblem("Account.Activation.ResendTooMany", "Too many activation emails have been requested. Please try again later", HttpStatusCode.TooManyRequests);
-    public static OpenShockProblem AccountActivationNotFound => new OpenShockProblem("Account.Activation.NotFound", "There is no account activation request matching the supplied token", HttpStatusCode.BadRequest);
-    public static OpenShockProblem AccountActivationCredentialRequired(bool hasPassword, IReadOnlyList<string> oauthProviders, bool passwordInvalid) => new OpenShockProblem(
-        "Account.Activation.CredentialRequired",
-        "Activating this account from this browser also requires its password or a sign-in with its linked provider", HttpStatusCode.Forbidden)
+    public static OpenShockProblem AccountActivationNotFound => new OpenShockProblem("Account.Activation.NotFound", "This browser has no signup waiting to be activated. Sign up again, or sign in with what you signed up with", HttpStatusCode.BadRequest);
+    public static OpenShockProblem AccountActivationCodeInvalid(int attemptsRemaining) => new OpenShockProblem(
+        "Account.Activation.CodeInvalid", "The activation code is not correct", HttpStatusCode.BadRequest)
     {
         Extensions = new Dictionary<string, object?>
         {
-            { "hasPassword", hasPassword },
-            { "oauthProviders", oauthProviders },
-            { "passwordInvalid", passwordInvalid }
+            { "attemptsRemaining", attemptsRemaining }
         }
     };
+    public static OpenShockProblem AccountActivationCodeExpired => new OpenShockProblem("Account.Activation.CodeExpired", "The activation code has expired or was entered wrong too often. Request a new one", HttpStatusCode.BadRequest);
     public static OpenShockProblem AccountDeactivated => new OpenShockProblem("Account.Deactivated", "Your account has been deactivated", HttpStatusCode.Unauthorized);
 
     public static OpenShockProblem AccountOAuthOnly => new OpenShockProblem("Account.OAuthOnly", "This account is only accessible via OAuth", HttpStatusCode.Unauthorized);

@@ -13,14 +13,15 @@ namespace OpenShock.API.Controller.Account;
 public sealed partial class AccountController
 {
     /// <summary>
-    /// Resend the account activation email for the account this browser just signed up
+    /// Mail a new activation code for the signup this browser holds
     /// </summary>
     /// <remarks>
-    /// Identifies the account by the activation-resend cookie set on signup, not by an email address,
-    /// so it can only target an account created from this browser and can't be used to probe registered emails.
+    /// Identifies the signup by the activation-resend cookie, not by an email address, so it can only target
+    /// a signup this browser started (or signed in to) and can't be used to probe registered emails. The new
+    /// code replaces the previous one.
     /// </remarks>
     /// <response code="200">Activation email enqueued</response>
-    /// <response code="400">No pending activation for this browser (missing/expired cookie, or already activated)</response>
+    /// <response code="400">No pending signup for this browser (missing/expired cookie, or already completed)</response>
     /// <response code="429">An activation email was sent too recently</response>
     [HttpPost("activate/resend")]
     [ApiVersion(1)]
@@ -30,24 +31,24 @@ public sealed partial class AccountController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status429TooManyRequests, MediaTypeNames.Application.ProblemJson)] // AccountActivationResendTooMany
     public async Task<IActionResult> ResendActivation(CancellationToken cancellationToken)
     {
-        if (!ActivationResendCookie.TryGetUserId(HttpContext, out var userId))
+        if (!ActivationResendCookie.TryGetSignupId(HttpContext, out var signupId))
         {
             // Tampered or expired (a no-op when there is no cookie), so the frontend stops offering the button.
             ActivationResendCookie.Remove(HttpContext);
             return Problem(AccountError.AccountActivationResendUnavailable);
         }
 
-        var result = await _accountService.ResendActivationEmailAsync(userId.Value, cancellationToken);
+        var result = await _accountService.ResendActivationCodeAsync(signupId.Value, cancellationToken);
 
-        // Already activated, deactivated, or gone: the cookie has nothing left to do.
-        if (result is AccountDeactivated or Results.NotFound)
+        // Completed or gone: the cookie has nothing left to do.
+        if (result is Results.NotFound)
             ActivationResendCookie.Remove(HttpContext);
 
         return result switch
         {
             Results.Success => Ok(),
             TooManyActivationResends => Problem(AccountError.AccountActivationResendTooMany),
-            AccountDeactivated or Results.NotFound => Problem(AccountError.AccountActivationResendUnavailable)
+            Results.NotFound => Problem(AccountError.AccountActivationResendUnavailable)
         };
     }
 }
