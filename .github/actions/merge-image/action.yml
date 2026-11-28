@@ -1,5 +1,5 @@
 name: merge-image
-description: Combines the per-platform images pushed by `build-app` into a single multi-arch manifest and tags it.
+description: Combines the per-platform images pushed by `build-app` into a single multi-arch manifest and tags it. There is no per-build tag; deploys pin the manifest digest output here.
 inputs:
   registry:
     required: true
@@ -17,6 +17,10 @@ inputs:
     required: false
     default: 'false'
     description: If true, also tags the image as `latest` (set when the pushed tag is the newest release)
+outputs:
+  digest:
+    description: Digest of the multi-arch manifest (`sha256:...`)
+    value: ${{ steps.digest.outputs.digest }}
 
 runs:
   using: composite
@@ -63,7 +67,6 @@ runs:
           type=raw,value=latest,enable=${{ inputs.latest == 'true' }}
           type=ref,event=branch
           type=ref,event=pr
-          type=sha,prefix=,format=long
           type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') && !startsWith(github.ref, 'refs/tags/0.') }}
           type=semver,pattern={{major}}.{{minor}}
           type=semver,pattern={{major}}.{{minor}}.{{patch}}
@@ -88,3 +91,16 @@ runs:
         IMAGE: ${{ steps.image.outputs.name }}
         VERSION: ${{ steps.meta.outputs.version }}
       run: docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+    # Every tag above is mutable (branch, semver, latest), so deploys reference the digest instead.
+    - name: Resolve manifest digest
+      id: digest
+      shell: bash
+      env:
+        IMAGE: ${{ steps.image.outputs.name }}
+        VERSION: ${{ steps.meta.outputs.version }}
+      run: |
+        set -euo pipefail
+        digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r '.digest')
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Unexpected digest: $digest" >&2; exit 1; }
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
