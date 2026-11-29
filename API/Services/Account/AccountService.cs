@@ -373,13 +373,13 @@ public sealed class AccountService : IAccountService
         // No code mailed yet, the mailed one too old, or guessed at too often: a new one has to be requested.
         if (pending.CodeSentAt is null
             || pending.CodeSentAt < DateTime.UtcNow - Duration.ActivationCodeLifetime
-            || pending.FailedAttempts >= AuthConstants.ActivationCodeMaxAttempts)
+            || pending.FailedAttempts >= AuthConstants.SignupCodeMaxAttempts)
         {
             return new ActivationCodeExpired();
         }
 
-        var codeMatches = ActivationCode.IsWellFormed(code) && CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(ActivationCode.Hash(pending.Id, code)),
+        var codeMatches = SignupCode.TryNormalize(code, out var normalizedCode) && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(SignupCode.Hash(pending.Id, normalizedCode)),
             Encoding.ASCII.GetBytes(pending.CodeHash));
         if (!codeMatches)
         {
@@ -387,7 +387,7 @@ public sealed class AccountService : IAccountService
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            return new ActivationCodeInvalid(AuthConstants.ActivationCodeMaxAttempts - pending.FailedAttempts);
+            return new ActivationCodeInvalid(AuthConstants.SignupCodeMaxAttempts - pending.FailedAttempts);
         }
 
         // A pending signup reserves nothing, so someone else may have taken the address or the username

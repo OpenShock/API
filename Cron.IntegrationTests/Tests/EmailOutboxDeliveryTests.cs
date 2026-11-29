@@ -183,7 +183,7 @@ public sealed partial class EmailOutboxDeliveryTests
 
         // The mail carries a code to type in, and nothing to click that would complete the signup.
         var full = await mailpit.GetMessageAsync(message!.Id);
-        var code = Regex.Match(full!.Html, @">\s*(\d{6})\s*<").Groups[1].Value;
+        var code = Regex.Match(full!.Html, @">\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*<").Groups[1].Value;
         await Assert.That(code).IsNotEmpty();
         await Assert.That(full.Html).DoesNotContain("activate?");
 
@@ -191,7 +191,7 @@ public sealed partial class EmailOutboxDeliveryTests
         {
             var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
             await Assert.That(pending.CodeHash).IsNotEqualTo(seededHash);
-            await Assert.That(pending.CodeHash).IsEqualTo(ActivationCode.Hash(pendingSignupId, code));
+            await Assert.That(pending.CodeHash).IsEqualTo(SignupCode.Hash(pendingSignupId, code));
             await Assert.That(pending.CodeSentAt).IsNotNull();
             // A new code starts with all its attempts.
             await Assert.That(pending.FailedAttempts).IsEqualTo(0);

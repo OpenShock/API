@@ -73,8 +73,8 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         // The code is minted here and only its hash stored, so the queue never holds a usable one, and
         // each mail replaces the code of the one before it. A new code starts with all its attempts.
         // Waits for an attempt to enter the previous code that is in flight right now (it locks the row).
-        var code = ActivationCode.Generate();
-        var codeHash = ActivationCode.Hash(pendingSignupId, code);
+        var code = SignupCode.Generate();
+        var codeHash = SignupCode.Hash(pendingSignupId, code);
         var now = DateTime.UtcNow;
         var minted = await db.PendingSignups
             .Where(p => p.Id == pendingSignupId)
@@ -144,7 +144,7 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
 
         return message.Type switch
         {
-            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, "123456", ct)),
+            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, SignupCode.Example, ct)),
             EmailType.PasswordReset => FromSend(await _emailService.PasswordReset(to, link, ct)),
             EmailType.EmailVerification => FromSend(await _emailService.VerifyEmail(to, link, ct)),
             EmailType.EmailChangeNotice => FromSend(await _emailService.EmailChangeNotice(to, "new-address@example.com", ct)),

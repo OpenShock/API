@@ -7,6 +7,7 @@ using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Utils;
 using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -349,34 +350,34 @@ public sealed class SignupActivationTests
     {
         var email = TestHelper.UniqueEmail("activate-wrong");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activatewrong"));
-        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId, "RGHT-0001");
         var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
-        var response = await PostActivateAsync(client, AnotherCode(code), cookie);
+        var response = await PostActivateAsync(client, "WRNG-0001", cookie);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         await Assert.That(problem.RootElement.GetProperty("type").GetString()).IsEqualTo("Account.Activation.CodeInvalid");
-        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(AuthConstants.ActivationCodeMaxAttempts - 1);
+        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(AuthConstants.SignupCodeMaxAttempts - 1);
 
         // A wrong guess does not cost the signup: the right code still works.
         await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    // Six digits are only safe while they cannot be guessed at freely.
+    // A short code is only safe while it cannot be guessed at freely.
     [Test]
     public async Task Activate_AfterTooManyWrongCodes_EvenTheRightOneIsRefused_UntilANewOneIsMailed()
     {
         var email = TestHelper.UniqueEmail("activate-attempts");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activateattempts"));
-        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId, "RGHT-0001");
         var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
-        for (var i = 0; i < AuthConstants.ActivationCodeMaxAttempts; i++)
+        for (var i = 0; i < AuthConstants.SignupCodeMaxAttempts; i++)
         {
-            var wrong = await PostActivateAsync(client, AnotherCode(code), cookie);
+            var wrong = await PostActivateAsync(client, "WRNG-0001", cookie);
             await Assert.That(await wrong.Content.ReadAsStringAsync()).Contains("Account.Activation.CodeInvalid");
         }
 
@@ -414,7 +415,7 @@ public sealed class SignupActivationTests
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activatenocode"));
 
         using var client = CreateClient();
-        var response = await PostActivateAsync(client, "000000", MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+        var response = await PostActivateAsync(client, "AAAA-0000", MintSignupBrowserCookie(WebApplicationFactory, pendingId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.Activation.CodeExpired");
@@ -437,18 +438,54 @@ public sealed class SignupActivationTests
         await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
     }
 
+    // The code is read off a mail and typed in, often on another device: neither the case it is typed in
+    // nor a left out dash should make it wrong.
     [Test]
-    public async Task Activate_MalformedCode_Returns400()
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task Activate_CodeTypedInLowercaseOrWithoutTheDash_IsAccepted(bool lowercase, bool withoutDash)
     {
-        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("activate-malformed"), TestHelper.UniqueUsername("activatemalformed"));
+        var email = TestHelper.UniqueEmail("activate-typed");
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activatetyped"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+
+        var typed = code;
+        if (lowercase) typed = typed.ToLowerInvariant();
+        if (withoutDash) typed = typed.Replace("-", "");
+
+        using var client = CreateClient();
+        var response = await PostActivateAsync(client, typed, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("12")]
+    [Arguments("ABCD_1234")]
+    [Arguments("ABC-D1234")]
+    [Arguments("ABCD-12345")]
+    [Arguments("ABCD-12!4")]
+    public async Task Activate_NotACode_Returns400_WithoutCountingAsAGuess(string notACode)
+    {
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("activate-notacode"), TestHelper.UniqueUsername("activatenotacode"));
         await MailCodeAsync(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
-        var response = await PostActivateAsync(client, "12", MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+        var response = await PostActivateAsync(client, notACode, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        // Refused before it is looked at, so it does not count as a guess.
         await Assert.That((await FindAsync(WebApplicationFactory, pendingId))!.FailedAttempts).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task MailedCode_IsTwoGroupsOfFourUppercaseLettersOrDigits()
+    {
+        for (var i = 0; i < 50; i++)
+        {
+            await Assert.That(SignupCode.Generate()).Matches("^[A-Z0-9]{4}-[A-Z0-9]{4}$");
+        }
     }
 
     // Whoever enters their code first gets the address. The others can no longer be completed.

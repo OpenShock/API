@@ -117,7 +117,7 @@ export const styles = {
     fontSize: '28px',
     lineHeight: '36px',
     fontWeight: 600,
-    letterSpacing: '6px',
+    letterSpacing: '4px',
     textAlign: 'center' as const,
     color: colors.foreground,
   },

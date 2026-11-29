@@ -16,7 +16,7 @@ export const subject = 'Your OpenShock activation code';
 
 export const sampleProps: AccountActivationProps = {
   'To.Name': 'shockee',
-  ActivationCode: '123456',
+  ActivationCode: 'ABCD-1234',
 };
 
 export function AccountActivation(props: AccountActivationProps) {

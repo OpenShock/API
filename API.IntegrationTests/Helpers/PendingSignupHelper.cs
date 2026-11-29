@@ -51,10 +51,10 @@ public static class PendingSignupHelper
     /// Stands in for the Cron delivery job mailing the signup its code: stores the hash of a new code, starts
     /// its lifetime and gives it all its attempts back. Returns the code "the mail" carries.
     /// </summary>
-    public static async Task<string> MailCodeAsync(WebApplicationFactory factory, Guid pendingSignupId)
+    public static async Task<string> MailCodeAsync(WebApplicationFactory factory, Guid pendingSignupId, string? code = null)
     {
-        var code = ActivationCode.Generate();
-        var hash = ActivationCode.Hash(pendingSignupId, code);
+        code ??= SignupCode.Generate();
+        var hash = SignupCode.Hash(pendingSignupId, code);
         var now = DateTime.UtcNow;
 
         await using var scope = factory.Services.CreateAsyncScope();
@@ -69,10 +69,6 @@ public static class PendingSignupHelper
 
         return code;
     }
-
-    /// <summary>A code that is certainly not <paramref name="code"/>.</summary>
-    public static string AnotherCode(string code)
-        => ((int.Parse(code) + 1) % (int)Math.Pow(10, AuthConstants.ActivationCodeLength)).ToString($"D{AuthConstants.ActivationCodeLength}");
 
     public static async Task<PendingSignup?> FindAsync(WebApplicationFactory factory, Guid pendingSignupId)
     {

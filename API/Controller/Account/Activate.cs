@@ -1,11 +1,10 @@
-﻿using System.ComponentModel.DataAnnotations;
-using System.Net.Mime;
+﻿using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
-using OpenShock.Common.Constants;
+using OpenShock.Common.DataAnnotations;
 using OpenShock.Common.Errors;
 using OpenShock.Internal.Common.Problems;
 using DbUser = OpenShock.Common.OpenShockDb.User;
@@ -61,9 +60,8 @@ public sealed partial class AccountController
 
     public sealed class ActivateRequest
     {
-        /// <summary>The code from the activation email.</summary>
-        [Required]
-        [StringLength(AuthConstants.ActivationCodeLength, MinimumLength = AuthConstants.ActivationCodeLength)]
+        /// <summary>The code from the activation email. Case and the dash do not matter.</summary>
+        [SignupCode]
         public required string Code { get; init; }
     }
 }
