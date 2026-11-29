@@ -59,10 +59,7 @@ public sealed partial class AccountController
         IActionResult CompleteSignup(PendingSignup pending)
         {
             // Lets this browser enter the code mailed to the address, and ask for it again.
-            if (GetCurrentCookieDomain() is { } cookieDomain)
-            {
-                ActivationResendCookie.Set(HttpContext, pending.Id, cookieDomain);
-            }
+            SignupBrowserCookie.Set(HttpContext, pending.Id);
 
             return Ok();
         }

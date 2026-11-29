@@ -91,18 +91,11 @@ public static class PendingSignupHelper
         return await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email == email);
     }
 
-    /// <summary>The cookie that lets a browser enter the code, as the API would have set it over HTTPS.</summary>
+    /// <summary>The cookie that marks a browser as holding the signup, as the API would have set it over HTTPS.</summary>
     public static string MintSignupBrowserCookie(WebApplicationFactory factory, Guid pendingSignupId, string? countryCode = null)
     {
         var provider = factory.Services.GetRequiredService<IDataProtectionProvider>();
         return $"{AuthConstants.SignupBrowserSecureCookieName}={SignupBrowserCookie.CreateToken(provider, pendingSignupId, countryCode)}";
-    }
-
-    /// <summary>The cookie that lets a browser ask for the code again.</summary>
-    public static string MintResendCookie(WebApplicationFactory factory, Guid pendingSignupId)
-    {
-        var provider = factory.Services.GetRequiredService<IDataProtectionProvider>();
-        return $"{AuthConstants.ActivationResendCookieName}={ActivationResendCookie.CreateToken(provider, pendingSignupId)}";
     }
 
     /// <summary>The <c>name=value</c> part of a cookie a response sets, ready to send back in a Cookie header.</summary>
@@ -133,6 +126,13 @@ public static class PendingSignupHelper
         {
             Content = TestHelper.JsonContent(new { code })
         };
+        if (cookie is not null) request.Headers.Add("Cookie", cookie);
+        return client.SendAsync(request);
+    }
+
+    public static Task<HttpResponseMessage> GetPendingActivationAsync(HttpClient client, string? cookie)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, "/1/account/activate");
         if (cookie is not null) request.Headers.Add("Cookie", cookie);
         return client.SendAsync(request);
     }

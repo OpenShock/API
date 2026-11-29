@@ -16,7 +16,7 @@ public sealed partial class AccountController
     /// Mail a new activation code for the signup this browser holds
     /// </summary>
     /// <remarks>
-    /// Identifies the signup by the activation-resend cookie, not by an email address, so it can only target
+    /// Identifies the signup by the signup cookie, not by an email address, so it can only target
     /// a signup this browser started (or signed in to) and can't be used to probe registered emails. The new
     /// code replaces the previous one.
     /// </remarks>
@@ -31,10 +31,8 @@ public sealed partial class AccountController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status429TooManyRequests, MediaTypeNames.Application.ProblemJson)] // AccountActivationResendTooMany
     public async Task<IActionResult> ResendActivation(CancellationToken cancellationToken)
     {
-        if (!ActivationResendCookie.TryGetSignupId(HttpContext, out var signupId))
+        if (!SignupBrowserCookie.TryGetSignupId(HttpContext, out var signupId))
         {
-            // Tampered or expired (a no-op when there is no cookie), so the frontend stops offering the button.
-            ActivationResendCookie.Remove(HttpContext);
             return Problem(AccountError.AccountActivationResendUnavailable);
         }
 
@@ -42,7 +40,7 @@ public sealed partial class AccountController
 
         // Completed or gone: the cookie has nothing left to do.
         if (result is Results.NotFound)
-            ActivationResendCookie.Remove(HttpContext);
+            SignupBrowserCookie.Remove(HttpContext);
 
         return result switch
         {

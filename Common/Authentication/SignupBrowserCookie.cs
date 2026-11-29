@@ -15,13 +15,12 @@ namespace OpenShock.Common.Authentication;
 /// cannot be completed by the person the mail went to.
 /// </summary>
 /// <remarks>
-/// Issued and removed alongside <see cref="ActivationResendCookie"/>, but kept separate because it is a
-/// credential and that one is not. The resend cookie has to be readable by the frontend and shared across
-/// the cookie domain, which means any sibling subdomain could plant one in a visitor's browser. Planting
-/// this one would let someone who signed up with another person's address have that person complete the
-/// signup for them. So this cookie is bound to the API host alone: no <c>Domain</c>, <c>HttpOnly</c>, and
-/// over HTTPS the <c>__Host-</c> name prefix, which browsers refuse to accept from anything but this
-/// exact host.
+/// It is the only trace of the signup in the browser, and it is a credential, so nothing but the API gets
+/// to see it: <c>HttpOnly</c>, no <c>Domain</c>, and over HTTPS the <c>__Host-</c> name prefix, which
+/// browsers refuse to accept from anything but this exact host. A cookie shared across the cookie domain
+/// could be planted by any sibling subdomain, and planting this one would let someone who signed up with
+/// another person's address have that person complete the signup for them. The frontend cannot read it
+/// either; it asks the API whether this browser holds a signup (GET /1/account/activate).
 /// <para>
 /// It also carries the country the signup came from, when that could be resolved. Presented from a
 /// different country it is ignored, and the signup has to be started (or signed in to) again. Country and

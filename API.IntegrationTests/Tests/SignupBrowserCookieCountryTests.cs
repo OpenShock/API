@@ -44,6 +44,8 @@ public sealed class SignupBrowserCookieCountryTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
+        // Only ignored, not removed: it works again from where the signup was made.
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
 
         // The signup itself is untouched, and signing in with its password holds it from here as well.
         WebApplicationFactory.ClientCountryCode = "DE";

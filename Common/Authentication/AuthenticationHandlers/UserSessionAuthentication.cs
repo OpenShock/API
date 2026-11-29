@@ -70,8 +70,8 @@ public sealed class UserSessionAuthentication : AuthenticationHandler<Authentica
         Context.SetItemByType(session);
         Context.SetItemByType(user);
 
-        // An authenticated (hence activated) session has no use for the post-signup resend cookie.
-        ActivationResendCookie.Remove(Context);
+        // Signed in to an account, so a signup this browser still held has nothing left to do here.
+        SignupBrowserCookie.Remove(Context);
 
         List<Claim> claims =
         [

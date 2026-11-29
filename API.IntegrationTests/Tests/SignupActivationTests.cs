@@ -56,18 +56,6 @@ public sealed class SignupActivationTests
     }
 
     [Test]
-    public async Task Signup_SetsTheResendCookie_ReadableByTheFrontend()
-    {
-        using var client = CreateClient();
-        var response = await PostSignupAsync(client, TestHelper.UniqueEmail("signup-resendcookie"), TestHelper.UniqueUsername("signupresendcookie"));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        // The frontend offers the code form and the resend button only while the cookie exists.
-        var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(AuthConstants.ActivationResendCookieName + "="));
-        await Assert.That(cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase)).IsFalse();
-    }
-
-    [Test]
     public async Task Signup_SetsTheSignupBrowserCookie_BoundToTheApiHost()
     {
         using var client = CreateClient();
@@ -252,17 +240,15 @@ public sealed class SignupActivationTests
         using var client = CreateClient();
 
         var signup = await PostSignupAsync(client, email, username);
-        // Both cookies of the signup, as the browser that made it sends them.
-        var cookie = $"{ReadSetCookie(signup, AuthConstants.SignupBrowserSecureCookieName)}; {ReadSetCookie(signup, AuthConstants.ActivationResendCookieName)}";
+        var cookie = ReadSetCookie(signup, AuthConstants.SignupBrowserSecureCookieName);
         var pending = (await FindByEmailAsync(WebApplicationFactory, email)).Single();
         var code = await MailCodeAsync(WebApplicationFactory, pending.Id);
 
         var response = await PostActivateAsync(client, code, cookie);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // The cookies have done their job.
+        // The cookie has done its job.
         await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
-        await Assert.That(DeletesCookie(response, AuthConstants.ActivationResendCookieName)).IsTrue();
 
         var user = await FindUserByEmailAsync(WebApplicationFactory, email);
         await Assert.That(user).IsNotNull();
@@ -311,21 +297,6 @@ public sealed class SignupActivationTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.Activation.CodeInvalid");
-        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
-    }
-
-    [Test]
-    public async Task Activate_ResendCookieAlone_Returns400()
-    {
-        // The resend cookie is shared across the cookie domain and readable by script, so it proves nothing.
-        var email = TestHelper.UniqueEmail("activate-resendcookie");
-        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activateresendcookie"));
-        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
-
-        using var client = CreateClient();
-        var response = await PostActivateAsync(client, code, MintResendCookie(WebApplicationFactory, pendingId));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
     }
 
@@ -558,6 +529,78 @@ public sealed class SignupActivationTests
         await Assert.That(await again.Content.ReadAsStringAsync()).Contains("Account.Activation.NotFound");
     }
 
+    // --- What a browser can find out about the signup it holds ---
+
+    // The cookie cannot be read by script, so this is how a frontend knows to offer the code form.
+    [Test]
+    public async Task GetPendingActivation_BrowserHoldingASignup_ReturnsWhereTheCodeWent_AndWhenItCanBeResent()
+    {
+        var email = TestHelper.UniqueEmail("pending-status");
+        var username = TestHelper.UniqueUsername("pendingstatus");
+        using var client = CreateClient();
+        var signup = await PostSignupAsync(client, email, username);
+        var cookie = ReadSetCookie(signup, AuthConstants.SignupBrowserSecureCookieName);
+
+        var response = await GetPendingActivationAsync(client, cookie);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(body.RootElement.GetProperty("email").GetString()).IsEqualTo(email);
+        await Assert.That(body.RootElement.GetProperty("username").GetString()).IsEqualTo(username);
+        // The signup mail was just queued: four left today, and the cooldown is running.
+        await Assert.That(body.RootElement.GetProperty("resendsRemaining").GetInt32()).IsEqualTo(4);
+        await Assert.That(body.RootElement.GetProperty("resendAvailableAt").GetDateTime().ToUniversalTime()).IsGreaterThan(DateTime.UtcNow);
+
+        // What it says is what a resend does.
+        await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
+        await BackdateOutboxAsync(email, Duration.ActivationResendCooldown + TimeSpan.FromMinutes(1));
+        using var later = JsonDocument.Parse(await (await GetPendingActivationAsync(client, cookie)).Content.ReadAsStringAsync());
+        await Assert.That(later.RootElement.GetProperty("resendAvailableAt").GetDateTime().ToUniversalTime()).IsLessThanOrEqualTo(DateTime.UtcNow);
+        await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task GetPendingActivation_AddressAtItsDailyCapThroughOtherSignups_HasNoResendsLeft()
+    {
+        var email = TestHelper.UniqueEmail("pending-status-cap");
+        using var client = CreateClient();
+        for (var i = 0; i < 5; i++)
+        {
+            await PostSignupAsync(client, email, TestHelper.UniqueUsername("pendingstatuscap"));
+        }
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("pendingstatuscap"));
+
+        var response = await GetPendingActivationAsync(client, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(body.RootElement.GetProperty("resendsRemaining").GetInt32()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task GetPendingActivation_NoCookie_Returns400()
+    {
+        using var client = CreateClient();
+        var response = await GetPendingActivationAsync(client, cookie: null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.Activation.NotFound");
+    }
+
+    [Test]
+    public async Task GetPendingActivation_SignupAlreadyCompleted_Returns400_AndRemovesCookie()
+    {
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("pending-status-done"), TestHelper.UniqueUsername("pendingstatusdone"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
+
+        using var client = CreateClient();
+        await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var response = await GetPendingActivationAsync(client, cookie);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
+    }
+
     // --- Asking for the code again ---
 
     [Test]
@@ -567,7 +610,7 @@ public sealed class SignupActivationTests
         using var client = CreateClient();
 
         var signup = await PostSignupAsync(client, email, TestHelper.UniqueUsername("resendok"));
-        var cookie = ReadSetCookie(signup, AuthConstants.ActivationResendCookieName);
+        var cookie = ReadSetCookie(signup, AuthConstants.SignupBrowserSecureCookieName);
         var pending = (await FindByEmailAsync(WebApplicationFactory, email)).Single();
 
         // Move the signup email out of the resend cooldown.
@@ -591,7 +634,7 @@ public sealed class SignupActivationTests
     {
         var email = TestHelper.UniqueEmail("resend-cooldown");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("resendcooldown"));
-        var cookie = MintResendCookie(WebApplicationFactory, pendingId);
+        var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
         await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -605,7 +648,7 @@ public sealed class SignupActivationTests
     {
         var email = TestHelper.UniqueEmail("resend-cap");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("resendcap"));
-        var cookie = MintResendCookie(WebApplicationFactory, pendingId);
+        var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
         for (var i = 0; i < 5; i++)
@@ -631,7 +674,7 @@ public sealed class SignupActivationTests
         }
 
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("resendaddresscap"));
-        var response = await PostResendAsync(client, MintResendCookie(WebApplicationFactory, pendingId));
+        var response = await PostResendAsync(client, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
         await Assert.That(await CountOutboxAsync(email)).IsEqualTo(5);
@@ -647,9 +690,9 @@ public sealed class SignupActivationTests
         using var client = CreateClient();
         await Assert.That((await PostActivateAsync(client, code, MintSignupBrowserCookie(WebApplicationFactory, pendingId))).StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var response = await PostResendAsync(client, MintResendCookie(WebApplicationFactory, pendingId));
+        var response = await PostResendAsync(client, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(DeletesCookie(response, AuthConstants.ActivationResendCookieName)).IsTrue();
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
 
         await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
     }
@@ -663,12 +706,11 @@ public sealed class SignupActivationTests
     }
 
     [Test]
-    public async Task ResendActivation_TamperedCookie_Returns400_AndRemovesCookie()
+    public async Task ResendActivation_TamperedCookie_Returns400()
     {
         using var client = CreateClient();
-        var response = await PostResendAsync(client, $"{AuthConstants.ActivationResendCookieName}=not-a-valid-token");
+        var response = await PostResendAsync(client, $"{AuthConstants.SignupBrowserSecureCookieName}=not-a-valid-token");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(DeletesCookie(response, AuthConstants.ActivationResendCookieName)).IsTrue();
     }
 
     // --- Signing in with what a pending signup was started with ---
@@ -773,10 +815,10 @@ public sealed class SignupActivationTests
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginclears"), email, Password);
 
         using var client = CreateClient();
-        var response = await PostLoginAsync(client, email, Password, MintResendCookie(WebApplicationFactory, userId));
+        var response = await PostLoginAsync(client, email, Password, MintSignupBrowserCookie(WebApplicationFactory, userId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(DeletesCookie(response, AuthConstants.ActivationResendCookieName)).IsTrue();
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
     }
 
     // --- helpers ---

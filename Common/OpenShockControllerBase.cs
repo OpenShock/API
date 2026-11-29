@@ -118,8 +118,8 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
             Domain = domain
         });
 
-        // Signed in, so the post-signup "didn't get the email?" cookie has served its purpose.
-        ActivationResendCookie.Remove(HttpContext);
+        // Signed in, so the cookie of a signup this browser held has served its purpose.
+        SignupBrowserCookie.Remove(HttpContext);
 
         return true;
     }

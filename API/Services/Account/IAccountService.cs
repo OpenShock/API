@@ -70,6 +70,13 @@ public interface IAccountService
     Task<ActivationResult> ActivatePendingSignupAsync(Guid pendingSignupId, string code, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What a browser holding a pending signup needs to show its code form: where the code went, and
+    /// whether <see cref="ResendActivationCodeAsync"/> would mail another one. Only call this for a caller
+    /// who holds the signup. Null when there is no such signup (any more).
+    /// </summary>
+    Task<PendingSignupStatus?> GetPendingSignupStatusAsync(Guid pendingSignupId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Mails a pending signup a new activation code, which replaces the previous one. Only call this for a
     /// caller who holds the signup or its credential. Rate limited per signup: one email per 10 minutes,
     /// at most 5 per 24 hours (the signup email included), and capped per address across signups.
@@ -204,6 +211,12 @@ public union ActivationResult(User, ActivationCodeInvalid, ActivationCodeExpired
 public sealed record ActivationCodeInvalid(int AttemptsRemaining);
 
 public sealed class ActivationCodeExpired;
+
+/// <param name="Email"></param>
+/// <param name="Username"></param>
+/// <param name="ResendAvailableAt">When the resend cooldown ends. In the past when it is not running.</param>
+/// <param name="ResendsRemaining">Activation mails left in the window, for the signup and for its address, whichever is fewer.</param>
+public sealed record PendingSignupStatus(string Email, string Username, DateTime ResendAvailableAt, int ResendsRemaining);
 
 /// <summary>
 /// The credentials are not those of an account, but of a signup that was never completed. Whoever sent

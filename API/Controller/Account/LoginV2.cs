@@ -55,7 +55,7 @@ public sealed partial class AccountController
             AccountDeactivated => Problem(AccountError.AccountDeactivated),
             AccountNotActivated => Problem(AccountError.AccountNotActivated),
             AccountIsOAuthOnly => Problem(AccountError.AccountOAuthOnly),
-            PendingSignupCredentials pending => await ResumeSignupAndRejectAsync(pending.PendingSignupId, cookieDomain)
+            PendingSignupCredentials pending => await ResumeSignupAndRejectAsync(pending.PendingSignupId)
         };
 
         async Task<IActionResult> CompleteLoginAsync(User account, string domain)
@@ -74,9 +74,9 @@ public sealed partial class AccountController
         // The password is the one a signup was started with, so the caller is whoever started it: this
         // browser holds the signup from now on and can enter its code. A new code is mailed as well (rate
         // limited inside the service), and the response is the same whether or not a mail went out.
-        async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId, string domain)
+        async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId)
         {
-            ActivationResendCookie.Set(HttpContext, pendingSignupId, domain);
+            SignupBrowserCookie.Set(HttpContext, pendingSignupId);
 
             try
             {

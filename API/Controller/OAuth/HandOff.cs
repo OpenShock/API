@@ -86,9 +86,9 @@ public sealed partial class OAuthController
                     // signup form lets someone who mistyped their email start over with the right one instead
                     // of waiting for a mail that never arrives (see OAuthSignupFinalize).
                     var pending = await _accountService.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);
-                    if (pending is not null && GetCurrentCookieDomain() is { } pendingCookieDomain)
+                    if (pending is not null)
                     {
-                        ActivationResendCookie.Set(HttpContext, pending.Id, pendingCookieDomain);
+                        SignupBrowserCookie.Set(HttpContext, pending.Id);
 
                         try
                         {

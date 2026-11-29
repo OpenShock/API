@@ -122,7 +122,7 @@ public sealed partial class OAuthController
 
             case PendingSignup pending:
                 // Lets this browser enter the code mailed to the address, and ask for it again.
-                ActivationResendCookie.Set(HttpContext, pending.Id, domain);
+                SignupBrowserCookie.Set(HttpContext, pending.Id);
                 await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
                 return Ok(LoginV2OkResponse.FromPendingSignup(pending));
 

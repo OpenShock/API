@@ -464,6 +464,34 @@ public sealed class AccountService : IAccountService
     }
 
     /// <inheritdoc />
+    public async Task<PendingSignupStatus?> GetPendingSignupStatusAsync(Guid pendingSignupId, CancellationToken cancellationToken = default)
+    {
+        var pending = await LivePendingSignups()
+            .AsNoTracking()
+            .Where(p => p.Id == pendingSignupId)
+            .Select(p => new { p.Email, p.Username })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (pending is null) return null;
+
+        // The same counts ResendActivationCodeAsync refuses on, read without its locks: this only tells a
+        // frontend what to expect, the resend itself decides.
+        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId);
+        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
+        var sentForSignup = await _db.EmailOutbox
+            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
+            .Select(m => m.CreatedAt)
+            .ToListAsync(cancellationToken);
+        var sentToAddress = await _db.EmailOutbox.CountAsync(
+            m => m.Recipient == pending.Email && m.Type == EmailType.AccountActivation && m.CreatedAt >= windowStart,
+            cancellationToken);
+
+        var resendAvailableAt = sentForSignup.Count == 0 ? DateTime.UtcNow : sentForSignup.Max() + Duration.ActivationResendCooldown;
+        var resendsRemaining = Math.Max(0, MaxActivationEmailsPerWindow - Math.Max(sentForSignup.Count, sentToAddress));
+
+        return new PendingSignupStatus(pending.Email, pending.Username, resendAvailableAt, resendsRemaining);
+    }
+
+    /// <inheritdoc />
     public async Task<Union3<Success, TooManyActivationResends, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, CancellationToken cancellationToken = default)
     {
         // Without mail no code can be delivered (and no signup is ever left pending anyway).
