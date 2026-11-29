@@ -99,34 +99,56 @@ jobs:
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
 
+  # Not a matrix: matrix jobs can't expose a per-entry output, and deploys need every image's digest.
   merge:
-    name: Merge (${{ matrix.image }})
+    name: Merge images
     needs: [build]
     runs-on: ubuntu-latest
     if: needs.build.outputs.push-image == 'true'
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [api, live-control-gateway, cron]
+    outputs:
+      api-digest: ${{ steps.api.outputs.digest }}
+      gateway-digest: ${{ steps.gateway.outputs.digest }}
+      cron-digest: ${{ steps.cron.outputs.digest }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Merge ${{ matrix.image }}
+      - name: Merge api
+        id: api
         uses: ./.github/actions/merge-image
         with:
           registry: ${{ env.REGISTRY }}
-          image: ${{ matrix.image }}
+          image: api
           registry-username: ${{ github.actor }}
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           latest: ${{ inputs.latest || false }}
 
-  # Deploys reference the commit SHA tag. It is derived from the commit alone, so re-running a
-  # single job produces the same tag instead of pointing at an image that was never built.
+      - name: Merge live-control-gateway
+        id: gateway
+        uses: ./.github/actions/merge-image
+        with:
+          registry: ${{ env.REGISTRY }}
+          image: live-control-gateway
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          latest: ${{ inputs.latest || false }}
+
+      - name: Merge cron
+        id: cron
+        uses: ./.github/actions/merge-image
+        with:
+          registry: ${{ env.REGISTRY }}
+          image: cron
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          latest: ${{ inputs.latest || false }}
+
+  # Deploys pin each image's manifest digest rather than a tag: no per-build tags are created,
+  # and re-running a deploy job alone sends the same digests.
   deploy-prod-workflow:
     runs-on: ubuntu-latest
     needs: merge
@@ -139,7 +161,7 @@ jobs:
           repo: openshock/kubernetes-cluster-gitops
           event-type: update-backend-prod
           client-payload: |
-            {"tag": "${{ github.sha }}"}
+            {"digests": {"api": "${{ needs.merge.outputs.api-digest }}", "live-control-gateway": "${{ needs.merge.outputs.gateway-digest }}", "cron": "${{ needs.merge.outputs.cron-digest }}"}}
           token: ${{ secrets.GITOPS_PAT }}
 
   deploy-staging:
@@ -155,7 +177,7 @@ jobs:
           repo: openshock/kubernetes-cluster-gitops
           event-type: update-backend-staging
           client-payload: |
-            {"tag": "${{ github.sha }}"}
+            {"digests": {"api": "${{ needs.merge.outputs.api-digest }}", "live-control-gateway": "${{ needs.merge.outputs.gateway-digest }}", "cron": "${{ needs.merge.outputs.cron-digest }}"}}
           token: ${{ secrets.GITOPS_PAT }}
 
   deploy-dev:
