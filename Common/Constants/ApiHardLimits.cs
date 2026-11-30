@@ -36,6 +36,8 @@ public static class ApiHardLimits
     public const int DiscordWebhookNameMaxLength = 64;
     public const int DiscordWebhookTokenMaxLength = 255;
 
+    public const int MaxPublicSharesPerUser = 500;
+
     public const int MaxTurnstileResponseTokenLength = 2048; // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 
     // Don't allow any firmware prior to 2024.

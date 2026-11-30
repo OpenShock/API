@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using OpenShock.Common.Constants;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.Common.Errors;
@@ -15,4 +16,5 @@ public static class PublicShareError
     
     // Create share errors
     public static OpenShockProblem PublicShareExpiryDateInPast => new("ShareLink.ExpiryDateInPast", "Expiry date cannot be in the past", HttpStatusCode.BadRequest);
+    public static OpenShockProblem TooManyPublicShares => new("ShareLink.TooManyShareLinks", "You have too many public shares", HttpStatusCode.Conflict, $"You have reached the maximum number of public shares ({ApiHardLimits.MaxPublicSharesPerUser})");
 }
