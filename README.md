@@ -172,16 +172,15 @@ now uses `ghcr.io/openshock/postgres-timescaledb`, which is `postgres:18` with T
 The API checks this on startup and refuses to migrate otherwise. Existing control logs are converted in place, from
 then on they are kept for a year by a retention policy.
 
-## Security
-
-Found a security vulnerability? **Please do not open a public issue.** Report it privately as described in
-[SECURITY.md](SECURITY.md).
-
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part in the project is expected to follow our
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Support development!
+## Security
 
-You can support the OpenShock Dev Team here: [Sponsor OpenShock](https://github.com/sponsors/OpenShock)
+Found a security vulnerability? **Please do not open a public issue.** Report it privately as described in the [security policy](SECURITY.md).
+
+## Sponsor
+
+You can support the OpenShock dev team here: [Sponsor OpenShock](https://github.com/sponsors/OpenShock)
