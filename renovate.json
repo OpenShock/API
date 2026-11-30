@@ -54,6 +54,12 @@
       "matchPackageNames": ["dotnet-sdk", "mcr.microsoft.com/dotnet/sdk", "mcr.microsoft.com/dotnet/aspnet", "mcr.microsoft.com/dotnet/runtime"],
       "groupName": "dotnet sdk and images",
       "automerge": false
+    },
+    {
+      "description": "Prettier reformats the email templates when bumped, and Renovate cannot run the formatter, so it gets its own PR for a human to format",
+      "matchPackageNames": ["prettier"],
+      "groupName": "prettier",
+      "automerge": false
     }
   ]
 }
