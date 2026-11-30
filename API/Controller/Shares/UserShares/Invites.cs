@@ -6,6 +6,7 @@ using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.API.Utils;
+using OpenShock.Common.Constants;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
@@ -122,6 +123,7 @@ public sealed partial class UserSharesController
     [TokenPermission(PermissionType.Usershares_Edit)]
     [ProducesResponseType<V2UserSharesListItem>(StatusCodes.Status200OK)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShareRequestNotFound
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // ShockerShareLimitReached
     public async Task<IActionResult> RedeemInvite([FromRoute] Guid inviteId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
         var shareRequest = await _db.UserShareInvites
@@ -137,6 +139,13 @@ public sealed partial class UserSharesController
         }
 
         var alreadySharedShockers = await _db.UserShares.Where(x => x.Shocker.Device.Owner.Id == shareRequest.OwnerId && x.SharedWithUserId == CurrentUser.Id).ToListAsync(cancellationToken);
+
+        var newShockerIds = shareRequest.ShockerMappings.Select(x => x.ShockerId)
+            .Where(id => alreadySharedShockers.All(x => x.ShockerId != id)).ToArray();
+        var atShareLimit = await _db.UserShares.Where(x => newShockerIds.Contains(x.ShockerId))
+            .GroupBy(x => x.ShockerId)
+            .AnyAsync(g => g.Count() >= ApiHardLimits.MaxUserSharesPerShocker, cancellationToken);
+        if (atShareLimit) return Problem(ShareError.ShockerShareLimitReached);
         
         foreach (var shareInvitationShocker in shareRequest.ShockerMappings)
         {

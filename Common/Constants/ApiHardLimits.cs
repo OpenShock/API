@@ -37,6 +37,7 @@ public static class ApiHardLimits
     public const int DiscordWebhookTokenMaxLength = 255;
 
     public const int MaxPublicSharesPerUser = 500;
+    public const int MaxUserSharesPerShocker = 100;
 
     public const int MaxTurnstileResponseTokenLength = 2048; // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 
