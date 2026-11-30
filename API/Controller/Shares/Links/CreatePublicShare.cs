@@ -34,6 +34,10 @@ public sealed partial class ShareLinksController
             return Problem(PublicShareError.PublicShareExpiryDateInPast);
         }
 
+        // Lock the owner row so concurrent creates can't both pass the limit
+        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM users WHERE id = {CurrentUser.Id} FOR UPDATE", cancellationToken);
+
         var activeShares = await _db.PublicShares.CountAsync(x => x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
         if (activeShares >= ApiHardLimits.MaxPublicSharesPerUser) return Problem(PublicShareError.TooManyPublicShares);
 
@@ -56,6 +60,7 @@ public sealed partial class ShareLinksController
         {
             return Problem(PublicShareError.SlugTaken);
         }
+        await tx.CommitAsync(cancellationToken);
 
         return LegacyDataOk(entity.Id);
     }

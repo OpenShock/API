@@ -141,7 +141,11 @@ public sealed partial class UserSharesController
         var alreadySharedShockers = await _db.UserShares.Where(x => x.Shocker.Device.Owner.Id == shareRequest.OwnerId && x.SharedWithUserId == CurrentUser.Id).ToListAsync(cancellationToken);
 
         var newShockerIds = shareRequest.ShockerMappings.Select(x => x.ShockerId)
-            .Where(id => alreadySharedShockers.All(x => x.ShockerId != id)).ToArray();
+            .Where(id => alreadySharedShockers.All(x => x.ShockerId != id)).Order().ToArray();
+
+        // Lock the shocker rows (in id order, to avoid deadlocks) so concurrent redeems can't both pass the limit
+        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM shockers WHERE id = ANY({newShockerIds}) ORDER BY id FOR UPDATE", cancellationToken);
         var atShareLimit = await _db.UserShares.Where(x => newShockerIds.Contains(x.ShockerId))
             .GroupBy(x => x.ShockerId)
             .AnyAsync(g => g.Count() >= ApiHardLimits.MaxUserSharesPerShocker, cancellationToken);
@@ -184,6 +188,7 @@ public sealed partial class UserSharesController
         _db.UserShareInvites.Remove(shareRequest);
         
         if (await _db.SaveChangesAsync(cancellationToken) < 1) throw new Exception("Error while linking share code to your account");
+        await tx.CommitAsync(cancellationToken);
 
         var affectedHubs = shareRequest.ShockerMappings.Select(x => x.Shocker.DeviceId).Distinct();
         foreach (var affectedHub in affectedHubs)
