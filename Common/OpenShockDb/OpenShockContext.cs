@@ -380,7 +380,13 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.HasKey(e => e.Id).HasName("shockers_pkey");
 
             entity.ToTable("shockers", t =>
-                t.HasCheckConstraint("ck_shockers_rf_id", $"rf_id BETWEEN {ushort.MinValue} AND {ushort.MaxValue}"));
+            {
+                t.HasCheckConstraint("ck_shockers_rf_id", $"rf_id BETWEEN {ushort.MinValue} AND {ushort.MaxValue}");
+                t.HasCheckConstraint("ck_shockers_max_intensity",
+                    $"max_intensity BETWEEN {HardLimits.MinControlIntensity} AND {HardLimits.MaxControlIntensity}");
+                t.HasCheckConstraint("ck_shockers_max_duration",
+                    $"max_duration BETWEEN {HardLimits.MinControlDuration} AND {HardLimits.MaxControlDuration}");
+            });
 
             entity.HasIndex(e => e.DeviceId);
 
@@ -397,6 +403,24 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.IsPaused)
                 .HasDefaultValue(false)
                 .HasColumnName("is_paused");
+            entity.Property(e => e.AllowShock)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_shock");
+            entity.Property(e => e.AllowVibrate)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_vibrate");
+            entity.Property(e => e.AllowSound)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_sound");
+            entity.Property(e => e.AllowLiveControl)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_livecontrol");
+            entity.Property(e => e.MaxIntensity).HasColumnName("max_intensity");
+            entity.Property(e => e.MaxDuration).HasColumnName("max_duration");
             entity.Property(e => e.Model).HasColumnType("shocker_model_type").HasColumnName("model");
             entity.Property(e => e.RfId).HasColumnName("rf_id");
 

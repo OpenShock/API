@@ -1,11 +1,14 @@
 ﻿using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Requests;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.Constants;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
 
@@ -15,11 +18,13 @@ public sealed partial class ShareLinksController
     /// Create a new public share
     /// </summary>
     /// <response code="200">The created public share</response>
+    /// <response code="409">You have reached the maximum number of public shares</response>
     [HttpPost(Name = "CreatePublicShare")]
     [ApiVersion(1)]
     [TokenPermission(PermissionType.Publicshares_Edit)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LegacyDataResponse<Guid>>(StatusCodes.Status200OK,  MediaTypeNames.Application.Json)]
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // TooManyPublicShares
     public async Task<IActionResult> CreatePublicShare([FromBody] PublicShareCreate body, CancellationToken cancellationToken)
     {
         // Expiry date in the past is not allowed, but null (no expiry) is allowed
@@ -27,6 +32,9 @@ public sealed partial class ShareLinksController
         {
             return Problem(PublicShareError.PublicShareExpiryDateInPast);
         }
+
+        var activeShares = await _db.PublicShares.CountAsync(x => x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
+        if (activeShares >= ApiHardLimits.MaxPublicSharesPerUser) return Problem(PublicShareError.TooManyPublicShares);
         
         var entity = new PublicShare
         {

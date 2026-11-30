@@ -1,4 +1,5 @@
-﻿using System.Net.Mime;
+﻿using OpenShock.API.Services.DeviceUpdate;
+using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
@@ -17,6 +18,7 @@ public sealed partial class ShareLinksController
     /// </summary>
     /// <param name="publicShareId"></param>
     /// <param name="shockerId"></param>
+    /// <param name="deviceUpdateService"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully added shocker</response>
     /// <response code="404">Public share or shocker does not exist</response>
@@ -27,7 +29,7 @@ public sealed partial class ShareLinksController
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound, ShockerNotFound
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // ShockerAlreadyInPublicShare
-    public async Task<IActionResult> AddShocker([FromRoute] Guid publicShareId, [FromRoute] Guid shockerId, CancellationToken cancellationToken)
+    public async Task<IActionResult> AddShocker([FromRoute] Guid publicShareId, [FromRoute] Guid shockerId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
         var exists = await _db.PublicShares.AnyAsync(x => x.OwnerId == CurrentUser.Id && x.Id == publicShareId && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
         if (!exists) return Problem(PublicShareError.PublicShareNotFound);
@@ -51,7 +53,8 @@ public sealed partial class ShareLinksController
         });
 
         await _db.SaveChangesAsync(cancellationToken);
-        
+        await deviceUpdateService.UpdatePublicShare(publicShareId);
+
         return LegacyEmptyOk("Successfully added shocker");
     }
 }

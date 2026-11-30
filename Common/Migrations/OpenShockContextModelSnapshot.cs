@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261126000339_PostgresNativeCleanup";
+    public override string LastMigrationId => "20261130205230_ShockerGlobalPermissionsAndLimits";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -786,6 +786,30 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uuid")
                     .HasColumnName("id");
 
+                b.Property<bool>("AllowLiveControl")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_livecontrol");
+
+                b.Property<bool>("AllowShock")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_shock");
+
+                b.Property<bool>("AllowSound")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_sound");
+
+                b.Property<bool>("AllowVibrate")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_vibrate");
+
                 b.Property<DateTime>("CreatedAt")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("timestamp with time zone")
@@ -801,6 +825,14 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean")
                     .HasDefaultValue(false)
                     .HasColumnName("is_paused");
+
+                b.Property<int?>("MaxDuration")
+                    .HasColumnType("integer")
+                    .HasColumnName("max_duration");
+
+                b.Property<byte?>("MaxIntensity")
+                    .HasColumnType("smallint")
+                    .HasColumnName("max_intensity");
 
                 b.Property<ShockerModelType>("Model")
                     .HasColumnType("shocker_model_type")
@@ -823,6 +855,10 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("shockers", t =>
                     {
+                        t.HasCheckConstraint("ck_shockers_max_duration", "max_duration BETWEEN 300 AND 65535");
+
+                        t.HasCheckConstraint("ck_shockers_max_intensity", "max_intensity BETWEEN 0 AND 100");
+
                         t.HasCheckConstraint("ck_shockers_rf_id", "rf_id BETWEEN 0 AND 65535");
                     });
             });

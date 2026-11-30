@@ -24,4 +24,12 @@ public sealed class DeviceService : IDeviceService
             .ToListAsync(cancellationToken);
         return sharedUsers;
     }
+
+    public async Task<IList<Guid>> GetPublicShareIdsAsync(Guid deviceId, CancellationToken cancellationToken)
+    {
+        return await _db.PublicShareShockerMappings.AsNoTracking().Where(x => x.Shocker.DeviceId == deviceId)
+            .Select(x => x.PublicShareId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
 }

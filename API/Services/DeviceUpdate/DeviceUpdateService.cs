@@ -10,6 +10,7 @@ public sealed class DeviceUpdateService : IDeviceUpdateService
 {
     private readonly IRedisPubService _redisPubService;
     private readonly IHubContext<UserHub, IUserHub> _hubContext;
+    private readonly IHubContext<PublicShareHub, IPublicShareHub> _publicShareHubContext;
     private readonly IDeviceService _deviceService;
 
     /// <summary>
@@ -17,14 +18,17 @@ public sealed class DeviceUpdateService : IDeviceUpdateService
     /// </summary>
     /// <param name="redisPubService"></param>
     /// <param name="hubContext"></param>
+    /// <param name="publicShareHubContext"></param>
     /// <param name="deviceService"></param>
     public DeviceUpdateService(
         IRedisPubService redisPubService,
         IHubContext<UserHub, IUserHub> hubContext,
+        IHubContext<PublicShareHub, IPublicShareHub> publicShareHubContext,
         IDeviceService deviceService)
     {
         _redisPubService = redisPubService;
         _hubContext = hubContext;
+        _publicShareHubContext = publicShareHubContext;
         _deviceService = deviceService;
     }
     
@@ -55,7 +59,16 @@ public sealed class DeviceUpdateService : IDeviceUpdateService
         sharedWith.Add(ownerId); // Add the owner to the list of users to send to
         var task2 = _hubContext.Clients.Users(sharedWith.Select(x => x.ToString()))
             .DeviceUpdate(deviceId, type);
-        
-        await Task.WhenAll(task1, task2);
+
+        var publicShares = await _deviceService.GetPublicShareIdsAsync(deviceId);
+        var task3 = publicShares.Count == 0
+            ? Task.CompletedTask
+            : _publicShareHubContext.Clients.Groups(publicShares.Select(PublicShareHub.GroupName)).Updated();
+
+        await Task.WhenAll(task1, task2, task3);
     }
+
+    /// <inheritdoc />
+    public Task UpdatePublicShare(Guid publicShareId) =>
+        _publicShareHubContext.Clients.Group(PublicShareHub.GroupName(publicShareId)).Updated();
 }

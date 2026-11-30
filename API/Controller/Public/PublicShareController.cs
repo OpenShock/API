@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Response;
 using OpenShock.API.Utils;
+using OpenShock.Common.Utils;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
@@ -51,15 +52,15 @@ public sealed partial class PublicController
                     Name = y.Shocker.Name,
                     Limits = new ShockerLimits
                     {
-                        Intensity = y.MaxIntensity,
-                        Duration = y.MaxDuration
+                        Intensity = ControlLimitUtils.MinCap(y.MaxIntensity, y.Shocker.MaxIntensity),
+                        Duration = ControlLimitUtils.MinCap(y.MaxDuration, y.Shocker.MaxDuration)
                     },
                     Permissions = new ShockerPermissions
                     {
-                        Vibrate = y.AllowVibrate,
-                        Sound = y.AllowSound,
-                        Shock = y.AllowShock,
-                        Live = y.AllowLiveControl
+                        Vibrate = y.AllowVibrate && y.Shocker.AllowVibrate,
+                        Sound = y.AllowSound && y.Shocker.AllowSound,
+                        Shock = y.AllowShock && y.Shocker.AllowShock,
+                        Live = y.AllowLiveControl && y.Shocker.AllowLiveControl
                     },
                     Paused = PublicShareUtils.GetPausedReason(y.IsPaused, y.Shocker.IsPaused),
                 }

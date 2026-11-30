@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Services.DeviceUpdate;
+using OpenShock.Common.Constants;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Models;
@@ -27,6 +28,7 @@ public sealed partial class SharesController
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShareCodeNotFound
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // CantLinkOwnShareCode, ShockerAlreadyLinked
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // ShockerShareLimitReached
     public async Task<IActionResult> LinkShareCode(
         [FromRoute] Guid shareCodeId,
         [FromServices] IDeviceUpdateService deviceUpdateService,
@@ -41,6 +43,8 @@ public sealed partial class SharesController
         if (shareCode.OwnerId == CurrentUser.Id) return Problem(ShareCodeError.CantLinkOwnShareCode);
         if (await _db.UserShares.AnyAsync(x => x.ShockerId == shareCode.Share.ShockerId && x.SharedWithUserId == CurrentUser.Id, cancellationToken))
             return Problem(ShareCodeError.ShockerAlreadyLinked);
+        if (await _db.UserShares.CountAsync(x => x.ShockerId == shareCode.Share.ShockerId, cancellationToken) >= ApiHardLimits.MaxUserSharesPerShocker)
+            return Problem(ShareError.ShockerShareLimitReached);
         
         _db.UserShares.Add(new UserShare
         {

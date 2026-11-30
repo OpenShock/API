@@ -32,7 +32,19 @@ public sealed partial class ShockerController
             CreatedOn = x.CreatedAt,
             Device = x.DeviceId,
             Model = x.Model,
-            IsPaused = x.IsPaused
+            IsPaused = x.IsPaused,
+            Permissions = new ShockerPermissions
+            {
+                Vibrate = x.AllowVibrate,
+                Sound = x.AllowSound,
+                Shock = x.AllowShock,
+                Live = x.AllowLiveControl
+            },
+            Limits = new ShockerLimits
+            {
+                Intensity = x.MaxIntensity,
+                Duration = x.MaxDuration
+            }
         }).FirstOrDefaultAsync(cancellationToken);
 
         if (shocker is null) return Problem(ShockerError.ShockerNotFound);
