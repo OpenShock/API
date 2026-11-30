@@ -16,7 +16,8 @@ public sealed partial class ShockerController
 {
     /// <summary>
     /// Set the global permissions and limits of a shocker. They apply to every control of the shocker, including
-    /// the owner's own, on top of any share or token restrictions. A null limit means uncapped.
+    /// the owner's own, on top of any share or token restrictions. A null limit means uncapped. The duration limit
+    /// does not apply to live control; disallow live control to bound it.
     /// </summary>
     /// <param name="shockerId"></param>
     /// <param name="body"></param>
