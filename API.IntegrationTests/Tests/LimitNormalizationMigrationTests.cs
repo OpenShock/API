@@ -58,14 +58,15 @@ public sealed class LimitNormalizationMigrationTests
             // way such values can exist: the model never held anything wider than the column's CLR type.
             db.Users.AddRange(NewUser(ownerId, "limitowner"), NewUser(recipientId, "limitrecipient"));
             db.Devices.Add(new Device { Id = deviceId, OwnerId = ownerId, Name = "Hub", Token = "limit-migration-token" });
-            db.Shockers.AddRange(shockerIds.Append(wideRfShockerId).Select(id => new Shocker
+            await db.SaveChangesAsync();
+
+            // Raw SQL, as the current model has shocker columns this schema version does not
+            foreach (var id in shockerIds.Append(wideRfShockerId))
             {
-                Id = id,
-                Name = "Shocker",
-                Model = ShockerModelType.CaiXianlin,
-                RfId = 1234,
-                DeviceId = deviceId
-            }));
+                await db.Database.ExecuteSqlAsync(
+                    $"INSERT INTO shockers (id, name, model, rf_id, device_id) VALUES ({id}, 'Shocker', 'cai_xianlin'::shocker_model_type, 1234, {deviceId})");
+            }
+
             db.UserShares.AddRange(shockerIds.Select(id => new UserShare { SharedWithUserId = recipientId, ShockerId = id, AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 }));
             db.UserShareInvites.Add(new UserShareInvite { Id = inviteId, OwnerId = ownerId, RecipientUserId = recipientId });
             db.UserShareInviteShockers.Add(new UserShareInviteShocker { InviteId = inviteId, ShockerId = shockerIds[0], AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 });
