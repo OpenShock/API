@@ -176,7 +176,7 @@ public sealed partial class UserSharesController
         
         if (await _db.SaveChangesAsync(cancellationToken) < 1) throw new Exception("Error while linking share code to your account");
 
-        var affectedHubs = shareRequest.ShockerMappings.Select(x => x.ShockerId).Distinct();
+        var affectedHubs = shareRequest.ShockerMappings.Select(x => x.Shocker.DeviceId).Distinct();
         foreach (var affectedHub in affectedHubs)
         {
             await deviceUpdateService.UpdateDevice(shareRequest.OwnerId, affectedHub, DeviceUpdateType.ShockerUpdated, CurrentUser.Id);    
