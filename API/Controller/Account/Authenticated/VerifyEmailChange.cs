@@ -1,13 +1,11 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Errors;
-using OpenShock.Common.Problems;
-using Results = OpenShock.Common.Results;
-
 using OpenShock.Internal.Common.Problems;
+using Results = OpenShock.Common.Results;
 
 namespace OpenShock.API.Controller.Account.Authenticated;
 
@@ -55,8 +53,7 @@ public sealed partial class AuthenticatedAccountController
         {
             VerifyEmailSuccess => Ok(),
             Results.NotFound => Problem(AccountError.EmailChangeNotFound),
-            EmailAlreadyInUse => Problem(AccountError.EmailChangeAlreadyInUse),
-            _ => throw new UnreachableException()
+            EmailAlreadyInUse => Problem(AccountError.EmailChangeAlreadyInUse)
         };
     }
 }

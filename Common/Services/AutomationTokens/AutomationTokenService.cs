@@ -61,7 +61,17 @@ public sealed class AutomationTokenService : IAutomationTokenService
     {
         if (Current is not { } automationToken) return;
 
-        await AuditUseAsync(automationToken, userId, AutomationTokenFlow.Signup);
+        await AuditUseAsync(automationToken.Id, automationToken.Name, userId, AutomationTokenFlow.Signup);
+    }
+
+    public async Task RecordSignupAsync(Guid userId, Guid automationTokenId, CancellationToken ct)
+    {
+        var name = await _db.AutomationTokens
+            .Where(t => t.Id == automationTokenId)
+            .Select(t => t.Name)
+            .FirstAsync(ct);
+
+        await AuditUseAsync(automationTokenId, name, userId, AutomationTokenFlow.Signup);
     }
 
     public async Task<bool> CanUseForLoginAsync(string usernameOrEmail, CancellationToken ct)
@@ -83,7 +93,7 @@ public sealed class AutomationTokenService : IAutomationTokenService
 
         if (await IsUserPrivilegedAsync(userId, ct)) return false;
 
-        await AuditUseAsync(automationToken, userId, flow);
+        await AuditUseAsync(automationToken.Id, automationToken.Name, userId, flow);
 
         return true;
     }
@@ -112,12 +122,12 @@ public sealed class AutomationTokenService : IAutomationTokenService
         return roles is not null && PrivilegedRoles.Any(roles);
     }
 
-    private Task AuditUseAsync(ResolvedAutomationToken automationToken, Guid userId, AutomationTokenFlow flow) =>
+    private Task AuditUseAsync(Guid automationTokenId, string automationTokenName, Guid userId, AutomationTokenFlow flow) =>
         _auditService.LogAsync(
             userId,
             action: AuditAction.AutomationTokenUsed,
             // A password reset request proves nothing about who is asking, so it has no actor. In every
             // other flow the caller is the account itself, or has just created it.
             actorId: flow == AutomationTokenFlow.PasswordReset ? null : userId,
-            metadata: new AutomationTokenUsedMetadata(automationToken.Id, automationToken.Name, flow.ToString()));
+            metadata: new AutomationTokenUsedMetadata(automationTokenId, automationTokenName, flow.ToString()));
 }

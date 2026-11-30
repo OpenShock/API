@@ -3,9 +3,9 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.OAuth;
+using OpenShock.API.Services.Account;
 using OpenShock.API.Services.OAuthConnection;
 using OpenShock.Common.ApiVersioning;
-using OpenShock.Common.Authentication;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Options;
 using OpenShock.Common.Utils;
@@ -88,17 +88,7 @@ public sealed partial class OAuthController
                     var pending = await _accountService.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);
                     if (pending is not null)
                     {
-                        SignupBrowserCookie.Set(HttpContext, pending.Id);
-
-                        try
-                        {
-                            await _accountService.ResendActivationCodeAsync(pending.Id, cancellationToken);
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            // Best effort: the redirect below still tells the user what is going on.
-                            _logger.LogError(ex, "Failed to resend activation code on OAuth login");
-                        }
+                        await _accountService.ResumePendingSignupAsync(HttpContext, pending.Id, _logger, cancellationToken);
 
                         return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create?pending=1");
                     }

@@ -108,12 +108,27 @@ public sealed class AccountService : IAccountService
         if (!await _db.Database.TryLockForTransactionAsync(ActivationEmailLockName(email), cancellationToken))
             return true;
 
+        return await CountActivationEmailsToAddressAsync(email, cancellationToken) >= MaxActivationEmailsPerWindow;
+    }
+
+    /// <summary>Activation emails queued for <paramref name="email"/> within the window, whichever signups they were for.</summary>
+    private Task<int> CountActivationEmailsToAddressAsync(string email, CancellationToken cancellationToken)
+    {
         var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        var sent = await _db.EmailOutbox.CountAsync(
+        return _db.EmailOutbox.CountAsync(
             m => m.Recipient == email && m.Type == EmailType.AccountActivation && m.CreatedAt >= windowStart,
             cancellationToken);
+    }
 
-        return sent >= MaxActivationEmailsPerWindow;
+    /// <summary>When each activation email queued for one signup within the window was queued.</summary>
+    private Task<List<DateTime>> GetActivationEmailTimesAsync(Guid pendingSignupId, CancellationToken cancellationToken)
+    {
+        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId);
+        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
+        return _db.EmailOutbox
+            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
+            .Select(m => m.CreatedAt)
+            .ToListAsync(cancellationToken);
     }
 
     private Task<bool> IsUserNameBlacklisted(string username, CancellationToken cancellationToken)
@@ -192,6 +207,41 @@ public sealed class AccountService : IAccountService
         return pending;
     }
 
+    /// <summary>
+    /// Adds an account, and the OAuth identity it signs in with if it has one, to the context. Activated
+    /// from the start: an account is only created once its address is verified, or cannot be.
+    /// </summary>
+    private User AddAccount(Guid id, string email, string username, string? passwordHash, Guid? createdByAutomationTokenId,
+        string? oauthProvider = null, string? oauthExternalId = null, string? oauthDisplayName = null)
+    {
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            Id = id,
+            Name = username,
+            Email = email,
+            PasswordHash = passwordHash,
+            CreatedAt = now,
+            ActivatedAt = now,
+            CreatedByAutomationTokenId = createdByAutomationTokenId
+        };
+        _db.Users.Add(user);
+
+        if (oauthProvider is not null && oauthExternalId is not null)
+        {
+            _db.UserOAuthConnections.Add(new UserOAuthConnection
+            {
+                UserId = id,
+                ProviderKey = oauthProvider,
+                ExternalId = oauthExternalId,
+                DisplayName = oauthDisplayName,
+                CreatedAt = now
+            });
+        }
+
+        return user;
+    }
+
     /// <inheritdoc />
     public async Task<SignupResult> SignUpAsync(string email, string username, string password, CancellationToken cancellationToken = default)
     {
@@ -214,17 +264,7 @@ public sealed class AccountService : IAccountService
         // create the account right away rather than a signup that can never be completed.
         if (!_mailOptions.IsEnabled)
         {
-            var now = DateTime.UtcNow;
-            var user = new User
-            {
-                Name = username,
-                Email = email,
-                PasswordHash = passwordHash,
-                CreatedAt = now,
-                ActivatedAt = now,
-                CreatedByAutomationTokenId = _automationTokens.Current?.Id
-            };
-            _db.Users.Add(user);
+            var user = AddAccount(Guid.CreateVersion7(), email, username, passwordHash, _automationTokens.Current?.Id);
 
             try
             {
@@ -316,26 +356,8 @@ public sealed class AccountService : IAccountService
                 return pending;
             }
 
-            var now = DateTime.UtcNow;
-            var user = new User
-            {
-                Id = Guid.CreateVersion7(),
-                Name = username,
-                Email = email,
-                PasswordHash = null,
-                CreatedAt = now,
-                ActivatedAt = now
-            };
-            _db.Users.Add(user);
-
-            _db.UserOAuthConnections.Add(new UserOAuthConnection
-            {
-                UserId = user.Id,
-                ProviderKey = provider,
-                ExternalId = providerAccountId,
-                DisplayName = providerAccountName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength),
-                CreatedAt = now,
-            });
+            var user = AddAccount(Guid.CreateVersion7(), email, username, passwordHash: null, createdByAutomationTokenId: null,
+                provider, providerAccountId, providerAccountName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength));
 
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -395,30 +417,8 @@ public sealed class AccountService : IAccountService
         if (await IsEmailOrUsernameTakenAsync(pending.Email, pending.Username, cancellationToken))
             return new AccountWithEmailOrUsernameExists();
 
-        var now = DateTime.UtcNow;
-        var user = new User
-        {
-            Id = pending.Id,
-            Name = pending.Username,
-            Email = pending.Email,
-            PasswordHash = pending.PasswordHash,
-            CreatedAt = now,
-            ActivatedAt = now,
-            CreatedByAutomationTokenId = pending.CreatedByAutomationTokenId
-        };
-        _db.Users.Add(user);
-
-        if (pending.OAuthProviderKey is not null && pending.OAuthExternalId is not null)
-        {
-            _db.UserOAuthConnections.Add(new UserOAuthConnection
-            {
-                UserId = user.Id,
-                ProviderKey = pending.OAuthProviderKey,
-                ExternalId = pending.OAuthExternalId,
-                DisplayName = pending.OAuthDisplayName,
-                CreatedAt = now
-            });
-        }
+        var user = AddAccount(pending.Id, pending.Email, pending.Username, pending.PasswordHash, pending.CreatedByAutomationTokenId,
+            pending.OAuthProviderKey, pending.OAuthExternalId, pending.OAuthDisplayName);
 
         _db.PendingSignups.Remove(pending);
 
@@ -445,18 +445,7 @@ public sealed class AccountService : IAccountService
         // so the two commit together. The token is the one the signup was started with, which this
         // request need not carry.
         if (pending.CreatedByAutomationTokenId is { } automationTokenId)
-        {
-            var automationTokenName = await _db.AutomationTokens
-                .Where(t => t.Id == automationTokenId)
-                .Select(t => t.Name)
-                .FirstAsync(cancellationToken);
-
-            await _auditService.LogAsync(
-                user.Id,
-                action: AuditAction.AutomationTokenUsed,
-                actorId: user.Id,
-                metadata: new AutomationTokenUsedMetadata(automationTokenId, automationTokenName, nameof(AutomationTokenFlow.Signup)));
-        }
+            await _automationTokens.RecordSignupAsync(user.Id, automationTokenId, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -475,15 +464,8 @@ public sealed class AccountService : IAccountService
 
         // The same counts ResendActivationCodeAsync refuses on, read without its locks: this only tells a
         // frontend what to expect, the resend itself decides.
-        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId);
-        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        var sentForSignup = await _db.EmailOutbox
-            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
-            .Select(m => m.CreatedAt)
-            .ToListAsync(cancellationToken);
-        var sentToAddress = await _db.EmailOutbox.CountAsync(
-            m => m.Recipient == pending.Email && m.Type == EmailType.AccountActivation && m.CreatedAt >= windowStart,
-            cancellationToken);
+        var sentForSignup = await GetActivationEmailTimesAsync(pendingSignupId, cancellationToken);
+        var sentToAddress = await CountActivationEmailsToAddressAsync(pending.Email, cancellationToken);
 
         var resendAvailableAt = sentForSignup.Count == 0 ? DateTime.UtcNow : sentForSignup.Max() + Duration.ActivationResendCooldown;
         var resendsRemaining = Math.Max(0, MaxActivationEmailsPerWindow - Math.Max(sentForSignup.Count, sentToAddress));
@@ -509,12 +491,7 @@ public sealed class AccountService : IAccountService
 
         // Throttle on the outbox itself (it is never auto-pruned), so the limit holds across API instances
         // and restarts. The signup email counts towards it.
-        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId);
-        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        var recent = await _db.EmailOutbox
-            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
-            .Select(m => m.CreatedAt)
-            .ToListAsync(cancellationToken);
+        var recent = await GetActivationEmailTimesAsync(pendingSignupId, cancellationToken);
 
         if (recent.Count >= MaxActivationEmailsPerWindow || recent.Any(createdAt => createdAt >= DateTime.UtcNow - Duration.ActivationResendCooldown))
             return new TooManyActivationResends();
