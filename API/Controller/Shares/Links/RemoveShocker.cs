@@ -1,4 +1,5 @@
-﻿using System.Net.Mime;
+﻿using OpenShock.API.Services.DeviceUpdate;
+using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
@@ -18,6 +19,7 @@ public sealed partial class ShareLinksController
     /// </summary>
     /// <param name="publicShareId"></param>
     /// <param name="shockerId"></param>
+    /// <param name="deviceUpdateService"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully removed shocker</response>
     /// <response code="404">Public share or shocker does not exist</response>
@@ -27,7 +29,7 @@ public sealed partial class ShareLinksController
     [TokenPermission(PermissionType.Publicshares_Edit)]
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound, ShockerNotInPublicShare
-    public async Task<IActionResult> RemoveShocker([FromRoute] Guid publicShareId, [FromRoute] Guid shockerId, CancellationToken cancellationToken)
+    public async Task<IActionResult> RemoveShocker([FromRoute] Guid publicShareId, [FromRoute] Guid shockerId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
         var exists = await _db.PublicShares
             .Where(x => x.Id == publicShareId && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow))
@@ -45,7 +47,9 @@ public sealed partial class ShareLinksController
         {
             return Problem(PublicShareError.ShockerNotInPublicShare);
         }
-        
+
+        await deviceUpdateService.UpdatePublicShare(publicShareId);
+
         return LegacyEmptyOk($"Successfully removed {affected} {(affected == 1 ? "shocker" : "shockers")}");
     }
 }
