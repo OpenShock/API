@@ -12,5 +12,6 @@ public sealed class ControlShockerObj
     public required ShockerModelType ShockerModel { get; init; }
     public required Guid OwnerId { get; init; }
     public required bool Paused { get; init; }
+    public required SharePermsAndLimits ShockerPermsAndLimits { get; init; }
     public required SharePermsAndLimits? PermsAndLimits { get; init; }
 }

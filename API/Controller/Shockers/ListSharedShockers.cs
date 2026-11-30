@@ -46,15 +46,15 @@ public sealed partial class ShockerController
                     IsPaused = x.Shocker.IsPaused || x.IsPaused,
                     Permissions = new ShockerPermissions
                     {
-                        Vibrate = x.AllowVibrate,
-                        Sound = x.AllowSound,
-                        Shock = x.AllowShock,
-                        Live = x.AllowLiveControl
+                        Vibrate = x.AllowVibrate && x.Shocker.AllowVibrate,
+                        Sound = x.AllowSound && x.Shocker.AllowSound,
+                        Shock = x.AllowShock && x.Shocker.AllowShock,
+                        Live = x.AllowLiveControl && x.Shocker.AllowLiveControl
                     },
                     Limits = new ShockerLimits
                     {
-                        Intensity = x.MaxIntensity,
-                        Duration = x.MaxDuration
+                        Intensity = ControlLimitUtils.MinCap(x.MaxIntensity, x.Shocker.MaxIntensity),
+                        Duration = ControlLimitUtils.MinCap(x.MaxDuration, x.Shocker.MaxDuration)
                     }
                 }
             })

@@ -13,5 +13,7 @@ public class ShockerResponse : MinimalShocker
 {
     public required string Name { get; init; }
     public required bool IsPaused { get; init; }
+    public required ShockerPermissions Permissions { get; init; }
+    public required ShockerLimits Limits { get; init; }
     public required DateTime CreatedOn { get; init; }
 }

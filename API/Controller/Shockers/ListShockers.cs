@@ -34,7 +34,19 @@ public sealed partial class ShockerController
                         RfId = y.RfId,
                         CreatedOn = y.CreatedAt,
                         Model = y.Model,
-                        IsPaused = y.IsPaused
+                        IsPaused = y.IsPaused,
+                        Permissions = new ShockerPermissions
+                        {
+                            Vibrate = y.AllowVibrate,
+                            Sound = y.AllowSound,
+                            Shock = y.AllowShock,
+                            Live = y.AllowLiveControl
+                        },
+                        Limits = new ShockerLimits
+                        {
+                            Intensity = y.MaxIntensity,
+                            Duration = y.MaxDuration
+                        }
                     })
                     .ToArray()
             })
