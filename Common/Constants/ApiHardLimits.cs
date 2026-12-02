@@ -39,6 +39,14 @@ public static class ApiHardLimits
     public const int MaxPublicSharesPerUser = 500;
     public const int MaxUserSharesPerShocker = 100;
 
+    public const int PublicShareSlugMinLength = 2;
+    public const int PublicShareSlugMaxLength = 32;
+
+    public const int UserProfilePronounsMaxLength = 32;
+    public const int UserProfileBioMaxLength = 1000;
+    public const int UserProfileMaxSocials = 10;
+    public const int UserProfileSocialValueMaxLength = 256;
+
     public const int MaxTurnstileResponseTokenLength = 2048; // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 
     // Don't allow any firmware prior to 2024.

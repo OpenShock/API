@@ -24,7 +24,8 @@ public sealed partial class ShareLinksController
     [TokenPermission(PermissionType.Publicshares_Edit)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LegacyDataResponse<Guid>>(StatusCodes.Status200OK,  MediaTypeNames.Application.Json)]
-    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // TooManyPublicShares
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // PublicShareExpiryDateInPast, SlugInvalid
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // TooManyPublicShares, SlugTaken
     public async Task<IActionResult> CreatePublicShare([FromBody] PublicShareCreate body, CancellationToken cancellationToken)
     {
         // Expiry date in the past is not allowed, but null (no expiry) is allowed
@@ -35,15 +36,26 @@ public sealed partial class ShareLinksController
 
         var activeShares = await _db.PublicShares.CountAsync(x => x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
         if (activeShares >= ApiHardLimits.MaxPublicSharesPerUser) return Problem(PublicShareError.TooManyPublicShares);
-        
+
+        var (slug, slugProblem) = await PrepareSlug(body.Slug, null, cancellationToken);
+        if (slugProblem is not null) return Problem(slugProblem);
+
         var entity = new PublicShare
         {
             OwnerId = CurrentUser.Id,
             Name = body.Name,
+            Slug = slug,
             ExpiresAt = body.ExpiresOn is null ? null : DateTime.SpecifyKind(body.ExpiresOn.Value, DateTimeKind.Utc)
         };
         _db.PublicShares.Add(entity);
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException e) when (IsSlugConflict(e))
+        {
+            return Problem(PublicShareError.SlugTaken);
+        }
 
         return LegacyDataOk(entity.Id);
     }

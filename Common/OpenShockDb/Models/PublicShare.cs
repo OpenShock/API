@@ -8,6 +8,11 @@ public sealed class PublicShare
 
     public required string Name { get; set; }
 
+    /// <summary>
+    /// Owner-scoped custom URL segment, unique per owner.
+    /// </summary>
+    public string? Slug { get; set; }
+
     public DateTime? ExpiresAt { get; set; }
 
     public DateTime CreatedAt { get; init; }

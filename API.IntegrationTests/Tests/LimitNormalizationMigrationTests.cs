@@ -67,11 +67,14 @@ public sealed class LimitNormalizationMigrationTests
                     $"INSERT INTO shockers (id, name, model, rf_id, device_id) VALUES ({id}, 'Shocker', 'cai_xianlin'::shocker_model_type, 1234, {deviceId})");
             }
 
+            // Raw SQL, as the current model has public share columns this schema version does not
+            await db.Database.ExecuteSqlAsync(
+                $"INSERT INTO public_shares (id, owner_id, name) VALUES ({publicShareId}, {ownerId}, 'Public')");
+
             db.UserShares.AddRange(shockerIds.Select(id => new UserShare { SharedWithUserId = recipientId, ShockerId = id, AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 }));
             db.UserShareInvites.Add(new UserShareInvite { Id = inviteId, OwnerId = ownerId, RecipientUserId = recipientId });
             db.UserShareInviteShockers.Add(new UserShareInviteShocker { InviteId = inviteId, ShockerId = shockerIds[0], AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 });
             db.ShockerShareCodes.Add(new ShockerShareCode { Id = shareCodeId, ShockerId = shockerIds[0], AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 });
-            db.PublicShares.Add(new PublicShare { Id = publicShareId, OwnerId = ownerId, Name = "Public" });
             db.PublicShareShockerMappings.Add(new PublicShareShocker { PublicShareId = publicShareId, ShockerId = shockerIds[0], AllowShock = true, AllowVibrate = true, AllowSound = true, AllowLiveControl = true, IsPaused = false, MaxDuration = 5000, MaxIntensity = 50 });
             db.ApiTokens.AddRange(
                 NewToken(wideDurationTokenId, ownerId, "wide-duration"),

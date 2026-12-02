@@ -26,20 +26,51 @@ public sealed partial class PublicController
     [ApiVersion(1)]
     [ProducesResponseType<LegacyDataResponse<PublicShareResponse>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
-    public async Task<IActionResult> GetPublicShare([FromRoute] Guid publicShareId, CancellationToken cancellationToken)
+    public Task<IActionResult> GetPublicShare([FromRoute] Guid publicShareId, CancellationToken cancellationToken)
+        => GetPublicShareResponse(_db.PublicShares.Where(x => x.Id == publicShareId), cancellationToken);
+
+    /// <summary>
+    /// Gets information about a public share by its owner's username and custom slug.
+    /// </summary>
+    /// <param name="username"></param>
+    /// <param name="slug"></param>
+    /// <param name="cancellationToken"></param>
+    /// <response code="200">The public share information was successfully retrieved.</response>
+    /// <response code="404">The public share does not exist.</response>
+    [Tags("Public Shocker Shares")]
+    [HttpGet("shares/links/by-slug/{username}/{slug}")]
+    [ApiVersion(1)]
+    [ProducesResponseType<LegacyDataResponse<PublicShareResponse>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
+    public Task<IActionResult> GetPublicShareBySlug([FromRoute] string username, [FromRoute] string slug, CancellationToken cancellationToken)
     {
-        var publicShare = await _db.PublicShares
-            .Where(x => x.Id == publicShareId && x.Owner.UserDeactivation == null)
+        slug = slug.ToLowerInvariant();
+        return GetPublicShareResponse(_db.PublicShares.Where(x => x.Owner.Name == username && x.Slug == slug), cancellationToken);
+    }
+
+    private async Task<IActionResult> GetPublicShareResponse(IQueryable<Common.OpenShockDb.PublicShare> query, CancellationToken cancellationToken)
+    {
+        var publicShare = await query
+            .Where(x => x.Owner.UserDeactivation == null)
             .Select(x => new
         {
-            Author = new BasicUserInfo
+            Author = new PublicShareAuthor
             {
                 Id = x.Owner.Id,
                 Name = x.Owner.Name,
-                Image = x.Owner.GetImageUrl()
+                Image = x.Owner.GetImageUrl(),
+                Profile = x.Owner.Profile != null && x.Owner.Profile.IsPublic
+                    ? new PublicUserProfileDetails
+                    {
+                        Pronouns = x.Owner.Profile.Pronouns,
+                        Bio = x.Owner.Profile.Bio,
+                        Socials = x.Owner.Profile.Socials
+                    }
+                    : null
             },
             x.Id,
             x.Name,
+            x.Slug,
             x.ExpiresAt,
             x.CreatedAt,
             Shockers = x.ShockerMappings.Select(y => new
@@ -74,6 +105,7 @@ public sealed partial class PublicController
         {
             Id = publicShare.Id,
             Name = publicShare.Name,
+            Slug = publicShare.Slug,
             Author = publicShare.Author,
             CreatedOn = publicShare.CreatedAt,
             ExpiresOn = publicShare.ExpiresAt
