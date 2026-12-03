@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.Constants;
+using OpenShock.Common.OpenShockDb;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -166,5 +169,31 @@ public sealed class ShareLinksTests
         // User2 tries to delete user1's share
         var response = await client2.DeleteAsync($"/1/shares/links/{shareId}");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task CreateShareLink_AtLimit_Returns409_ExpiredSharesDoNotCount()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("sharelinkcap"),
+            TestHelper.UniqueEmail("sharelinkcap"), "SecurePassword123#");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            db.PublicShares.AddRange(Enumerable.Range(0, ApiHardLimits.MaxPublicSharesPerUser - 1)
+                .Select(i => new PublicShare { Id = Guid.CreateVersion7(), OwnerId = user.Id, Name = $"Share {i}" }));
+            db.PublicShares.Add(new PublicShare
+            {
+                Id = Guid.CreateVersion7(), OwnerId = user.Id, Name = "Expired", ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var lastAllowed = await client.PostAsync("/1/shares/links", TestHelper.JsonContent(new { name = "Last" }));
+        await Assert.That(lastAllowed.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var overLimit = await client.PostAsync("/1/shares/links", TestHelper.JsonContent(new { name = "Too many" }));
+        await Assert.That(overLimit.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
     }
 }

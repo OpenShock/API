@@ -31,4 +31,11 @@ public interface IDeviceUpdateService
     /// <param name="type"></param>
     /// <returns></returns>
     public Task UpdateDeviceForAllShared(Guid ownerId, Guid deviceId, DeviceUpdateType type);
+
+    /// <summary>
+    /// When anything about a public share is updated, sent to everyone connected to it
+    /// </summary>
+    /// <param name="publicShareId"></param>
+    /// <returns></returns>
+    public Task UpdatePublicShare(Guid publicShareId);
 }

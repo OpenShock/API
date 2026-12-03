@@ -14,6 +14,14 @@ public static class ControlLimitUtils
         return Math.Clamp(intensity, HardLimits.MinControlIntensity, max);
     }
 
+    /// <summary>
+    /// The tighter of two optional caps, where null means uncapped.
+    /// </summary>
+    public static byte? MinCap(byte? a, byte? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
+
+    /// <inheritdoc cref="MinCap(byte?, byte?)"/>
+    public static ushort? MinCap(ushort? a, ushort? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
+
     public static ushort ClampDuration(ushort duration, ushort? cap)
     {
         var max = Math.Max(cap ?? HardLimits.MaxControlDuration, HardLimits.MinControlDuration);

@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using OpenShock.Common.Constants;
 using OpenShock.Common.Problems.CustomProblems;
 using OpenShock.Internal.Common.Problems;
 
@@ -12,5 +13,7 @@ public static class ShareError
     
     public static OpenShockProblem ShareGetNoShares => new("Share.Get.NoShares", "You have no shares with the specified user, or the user doesnt exist", HttpStatusCode.NotFound);
     
+    public static OpenShockProblem ShockerShareLimitReached => new("Share.ShockerShareLimitReached", "Shocker has too many shares", HttpStatusCode.Conflict, $"A shocker can be shared with at most {ApiHardLimits.MaxUserSharesPerShocker} users");
+
     public static OpenShockProblem UserShareNotFound => new("Share.User.NotFound", "One or more user share was not found", HttpStatusCode.NotFound);
 }

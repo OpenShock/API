@@ -58,7 +58,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
             }
         }
 
-        var exists = await _db.PublicShares.AnyAsync(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow));
+        var exists = await _db.PublicShares.AnyAsync(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow) && x.Owner.UserDeactivation == null);
         if (!exists)
         {
             _logger.LogDebug("Aborting connection... public share not found");
@@ -114,7 +114,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
                     AdditionalItems = additionalItems
                 }
         };
-        await Groups.AddToGroupAsync(Context.ConnectionId, $"share-link-{param}");
+        await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(id));
         await Clients.Caller.Welcome(user is null ? AuthType.Guest : AuthType.Authenticated);
     }
 
@@ -125,6 +125,8 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         return _controlSender.ControlPublicShare(shocks, CustomData.CachedControlLogSender, CustomData.User?.Id,
             _userHub.Clients, CustomData.PublicShareId, Context.ConnectionAborted);
     }
+
+    public static string GroupName(Guid publicShareId) => $"share-link-{publicShareId}";
 
     private CustomDataHolder CustomData => (CustomDataHolder)Context.Items[PublicShareCustomData]!;
     private const string PublicShareCustomData = "ShareLinkCustomData";

@@ -36,7 +36,19 @@ public sealed partial class DevicesController
                 RfId = x.RfId,
                 CreatedOn = x.CreatedAt,
                 Model = x.Model,
-                IsPaused = x.IsPaused
+                IsPaused = x.IsPaused,
+                Permissions = new ShockerPermissions
+                {
+                    Vibrate = x.AllowVibrate,
+                    Sound = x.AllowSound,
+                    Shock = x.AllowShock,
+                    Live = x.AllowLiveControl
+                },
+                Limits = new ShockerLimits
+                {
+                    Intensity = x.MaxIntensity,
+                    Duration = x.MaxDuration
+                }
             })
             .AsAsyncEnumerable();
 
