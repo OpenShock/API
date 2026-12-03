@@ -8,8 +8,13 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.Constants;
+using OpenShock.Common.Hubs;
+using OpenShock.Common.Models;
+using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Redis;
 using OpenShock.Common.Services.Session;
+using StackExchange.Redis;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -166,6 +171,82 @@ public sealed class SignalRUserHubTests
         await AssertConnectionClosesAsync(tokenConnection);
     }
 
+    [Test]
+    public async Task SessionExpiring_ClosesItsOpenConnection()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickexpire"), TestHelper.UniqueEmail("hubkickexpire"), "SecurePassword123#");
+        await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+
+        // Let the session reach the end of its lifetime in Redis, as an unused one does.
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var key = $"{typeof(LoginSession).FullName}:{HubConnectionTracker.GetSessionId(user.SessionToken)}";
+        await Assert.That(await redis.KeyExpireAsync(key, TimeSpan.FromMilliseconds(100))).IsTrue();
+
+        await AssertConnectionClosesAsync(connection);
+    }
+
+    [Test]
+    public async Task DeletingAnAccount_ClosesItsSessionAndApiTokenConnections()
+    {
+        var admin = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickadmin"), TestHelper.UniqueEmail("hubkickadmin"), "SecurePassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickdelete"), TestHelper.UniqueEmail("hubkickdelete"), "SecurePassword123#");
+        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-kick-deleted-account");
+        await using var sessionConnection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+        await using var tokenConnection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            var adminUser = await db.Users.FirstAsync(u => u.Id == admin.Id);
+            adminUser.Roles = [RoleType.Admin];
+            await db.SaveChangesAsync();
+
+            await scope.ServiceProvider.GetRequiredService<IAccountService>().DeleteAccountAsync(admin.Id, user.Id);
+            await Assert.That(await db.Users.AnyAsync(u => u.Id == user.Id)).IsFalse();
+        }
+
+        await AssertConnectionClosesAsync(sessionConnection);
+        await AssertConnectionClosesAsync(tokenConnection);
+    }
+
+    [Test]
+    public async Task EditingOrPausingAnApiToken_KeepsItsConnectionOpen()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubtokenedit"), TestHelper.UniqueEmail("hubtokenedit"), "SecurePassword123#");
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-token-edited");
+        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var paused = await client.PatchAsync($"/2/tokens/{tokenId}/paused", TestHelper.JsonContent(new { paused = true }));
+        await Assert.That(paused.IsSuccessStatusCode).IsTrue();
+
+        // The update is announced on the same channel as a deletion; a token that still exists is kept.
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
+        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
+    }
+
+    // --- Public share guests hold nothing that can be revoked and are not affected by the checks ---
+
+    [Test]
+    public async Task PublicShareHub_Guest_CanConnectAndKeepCalling()
+    {
+        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubguestowner"), TestHelper.UniqueEmail("hubguestowner"), "SecurePassword123#");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
+        var created = await client.PostAsync("/1/shares/links", TestHelper.JsonContent(new { name = "guest hub" }));
+        await Assert.That(created.IsSuccessStatusCode).IsTrue();
+        using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var shareId = json.RootElement.GetProperty("data").GetGuid();
+
+        await using var connection = await ConnectAsync(null, null, $"/1/hubs/share/link/{shareId}?name=Guest");
+
+        await connection.InvokeAsync("Control", Array.Empty<Control>());
+        await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+        await connection.InvokeAsync("Control", Array.Empty<Control>());
+
+        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
+    }
+
     // --- The fallback: a connection whose revocation was never announced stops at its next periodic check ---
 
     [Test]
@@ -315,19 +396,19 @@ public sealed class SignalRUserHubTests
     /// Opens a real hub connection against the in-process test server. The hub only allows WebSockets, which
     /// the test server offers through its own client rather than through an HttpMessageHandler.
     /// </summary>
-    private async Task<HubConnection> ConnectAsync(string headerName, string headerValue)
+    private async Task<HubConnection> ConnectAsync(string? headerName, string? headerValue, string path = "/1/hubs/user")
     {
         var server = WebApplicationFactory.Server;
 
         var connection = new HubConnectionBuilder()
-            .WithUrl(new Uri(server.BaseAddress, "/1/hubs/user"), options =>
+            .WithUrl(new Uri(server.BaseAddress, path), options =>
             {
                 options.Transports = HttpTransportType.WebSockets;
                 options.SkipNegotiation = true;
                 options.WebSocketFactory = async (context, cancellationToken) =>
                 {
                     var client = server.CreateWebSocketClient();
-                    client.ConfigureRequest = request => request.Headers[headerName] = headerValue;
+                    if (headerName is not null) client.ConfigureRequest = request => request.Headers[headerName] = headerValue;
                     return await client.ConnectAsync(context.Uri, cancellationToken);
                 };
             })
