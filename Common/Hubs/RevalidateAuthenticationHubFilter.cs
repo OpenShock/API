@@ -96,29 +96,15 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
         return await next(invocationContext);
     }
 
-    /// <summary>
-    /// Checks the connection against the database and records the result. A check that raced an invalidation
-    /// (an API token edit) read the old row, so it is thrown away and done again.
-    /// </summary>
+    /// <summary>Checks the connection against the database and records the result.</summary>
     private static async Task<bool> ValidateAsync(HubCallerContext context, TrackedHubConnection? tracked, IServiceProvider services)
     {
-        const int maxAttempts = 3;
+        var (valid, apiToken) = await IsStillAuthenticated(context, services);
+        if (!valid) return false;
 
-        for (var attempt = 1; ; attempt++)
-        {
-            var generation = tracked?.Generation ?? 0;
-
-            var (valid, apiToken) = await IsStillAuthenticated(context, services);
-            if (!valid) return false;
-
-            if (tracked is null || tracked.TryMarkValidated(generation))
-            {
-                if (apiToken is not null) context.Items[HubCallerContextExtensions.CurrentApiTokenKey] = apiToken;
-                return true;
-            }
-
-            if (attempt == maxAttempts) throw new HubException("Authentication changed while it was checked, try again");
-        }
+        tracked?.MarkValidated();
+        if (apiToken is not null) context.Items[HubCallerContextExtensions.CurrentApiTokenKey] = apiToken;
+        return true;
     }
 
     private static async Task<(bool Valid, ApiToken? ApiToken)> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)

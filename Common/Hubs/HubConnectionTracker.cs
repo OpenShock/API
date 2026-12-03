@@ -110,14 +110,8 @@ public sealed class HubConnectionTracker
 
 public sealed class TrackedHubConnection
 {
-    private readonly Lock _lock = new();
-
-    // 0 means "not validated": Stopwatch timestamps are never 0 in practice, and a false "not validated"
-    // only costs one extra check.
+    // 0 means "not validated": Stopwatch timestamps are never 0 in practice.
     private long _lastValidated;
-
-    // Bumped by every invalidation, so a check that read the database before one cannot be recorded after it.
-    private long _generation;
 
     public TrackedHubConnection(HubCallerContext context, Guid? userId, string? sessionId, Guid? apiTokenId)
     {
@@ -132,40 +126,13 @@ public sealed class TrackedHubConnection
     public string? SessionId { get; }
     public Guid? ApiTokenId { get; }
 
-    /// <summary>Taken before a check reads the database, and handed to <see cref="TryMarkValidated"/> after.</summary>
-    public long Generation
-    {
-        get { lock (_lock) return _generation; }
-    }
-
     public bool WasValidatedWithin(TimeSpan interval)
     {
-        lock (_lock)
-        {
-            return _lastValidated != 0 && Stopwatch.GetElapsedTime(_lastValidated) < interval;
-        }
+        var lastValidated = Interlocked.Read(ref _lastValidated);
+        return lastValidated != 0 && Stopwatch.GetElapsedTime(lastValidated) < interval;
     }
 
-    /// <summary>Records a successful check, unless the connection was invalidated since it started.</summary>
-    /// <param name="generation">The <see cref="Generation"/> from before the check read the database.</param>
-    /// <returns>False when the check is stale and what it read must not be used.</returns>
-    public bool TryMarkValidated(long generation)
-    {
-        lock (_lock)
-        {
-            if (generation != _generation) return false;
+    public void MarkValidated() => Interlocked.Exchange(ref _lastValidated, Stopwatch.GetTimestamp());
 
-            _lastValidated = Stopwatch.GetTimestamp();
-            return true;
-        }
-    }
-
-    public void Invalidate()
-    {
-        lock (_lock)
-        {
-            _generation++;
-            _lastValidated = 0;
-        }
-    }
+    public void Invalidate() => Interlocked.Exchange(ref _lastValidated, 0);
 }
