@@ -35,7 +35,8 @@ public interface IRedisPubService
 
     /// <summary>
     /// Who may use a public share changed. Notifies every instance so open connections to it are closed.
-    /// Best-effort: a connection that misses it is caught by its next periodic check.
+    /// Best-effort: a connection that misses it is checked on its first hub call once the revalidation interval
+    /// has passed since its last check. An idle connection is not checked, but cannot control anything either.
     /// </summary>
     Task SendPublicShareAccessRevoked(Guid publicShareId);
 

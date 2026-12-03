@@ -1,3 +1,4 @@
+using StackExchange.Redis;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Connections;
@@ -120,6 +121,57 @@ public sealed class PublicSharePasswordTests
         var response = await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock",
             TestHelper.JsonContent(new { password = Password }));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
+    }
+
+    [Test]
+    public async Task Unlock_ParallelWrongPasswords_NeverGetPastTheLimit()
+    {
+        var (_, shareId) = await CreateShareWithShocker("pwparallel", Password);
+        using var visitor = WebApplicationFactory.CreateClient();
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, PublicShareAccessService.MaxFailedAttempts + 10).Select(_ =>
+            visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock", TestHelper.JsonContent(new { password = "nope-nope" }))));
+
+        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.Unauthorized)).IsEqualTo(PublicShareAccessService.MaxFailedAttempts);
+        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.TooManyRequests)).IsEqualTo(10);
+    }
+
+    [Test]
+    public async Task Unlock_WrongPassword_StartsAnExpiringLockoutWindow()
+    {
+        var (_, shareId) = await CreateShareWithShocker("pwwindow", Password);
+        using var visitor = WebApplicationFactory.CreateClient();
+
+        await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock", TestHelper.JsonContent(new { password = "nope-nope" }));
+
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var ttl = await redis.KeyTimeToLiveAsync($"public-share-unlock-failures:{shareId}");
+        await Assert.That(ttl).IsNotNull();
+        await Assert.That(ttl!.Value).IsLessThanOrEqualTo(PublicShareAccessService.FailedAttemptWindow);
+    }
+
+    [Test]
+    public async Task Unlock_CorrectPasswords_DoNotCountTowardsTheLockout()
+    {
+        var (_, shareId) = await CreateShareWithShocker("pwnocount", Password);
+        using var visitor = WebApplicationFactory.CreateClient();
+
+        for (var i = 0; i <= PublicShareAccessService.MaxFailedAttempts; i++)
+        {
+            var response = await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock", TestHelper.JsonContent(new { password = Password }));
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        }
+    }
+
+    [Test]
+    public async Task Unlock_WhitespacePassword_CanBeEntered()
+    {
+        const string spaces = "     ";
+        var (_, shareId) = await CreateShareWithShocker("pwspaces", spaces);
+        using var visitor = WebApplicationFactory.CreateClient();
+
+        var token = await Unlock(visitor, shareId, spaces);
+        await Assert.That(token).IsNotEmpty();
     }
 
     [Test]

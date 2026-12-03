@@ -59,6 +59,8 @@ public sealed class HubConnectionTracker
     {
         var tracked = _connections.GetOrAdd(context.ConnectionId, _ => new TrackedHubConnection(context, userId: null, sessionId: null, apiTokenId: null));
         tracked.AttachPublicShare(publicShareId, passwordStamp);
+        // A logged in connection was already checked, but not against the share: the next call has to.
+        tracked.Invalidate();
         return tracked;
     }
 

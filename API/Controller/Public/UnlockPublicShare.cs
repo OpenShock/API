@@ -46,13 +46,11 @@ public sealed partial class PublicController
         if (share is null) return Problem(PublicShareError.PublicShareNotFound);
         if (share.PasswordHash is null || share.PasswordStamp is not { } stamp) return Problem(PublicShareError.NotPasswordProtected);
 
-        if (await publicShareAccess.IsLockedOutAsync(publicShareId)) return Problem(PublicShareError.TooManyPasswordAttempts);
+        if (!await publicShareAccess.TryReserveAttemptAsync(publicShareId)) return Problem(PublicShareError.TooManyPasswordAttempts);
 
-        if (!HashingUtils.VerifyPassword(body.Password, share.PasswordHash).Verified)
-        {
-            await publicShareAccess.RecordFailedAttemptAsync(publicShareId);
-            return Problem(PublicShareError.PasswordIncorrect);
-        }
+        if (!HashingUtils.VerifyPassword(body.Password, share.PasswordHash).Verified) return Problem(PublicShareError.PasswordIncorrect);
+
+        await publicShareAccess.ReleaseAttemptAsync(publicShareId);
 
         var token = await publicShareAccess.IssueTokenAsync(publicShareId, stamp);
         return Ok(new PublicShareUnlockResponse

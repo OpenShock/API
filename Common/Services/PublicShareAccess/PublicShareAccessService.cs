@@ -17,11 +17,15 @@ public interface IPublicShareAccessService
     /// <summary>Whether the token unlocks this share at its current password stamp.</summary>
     Task<bool> IsTokenValidAsync(Guid publicShareId, Guid passwordStamp, string? token);
 
-    /// <summary>Whether too many incorrect passwords were entered for this share recently.</summary>
-    Task<bool> IsLockedOutAsync(Guid publicShareId);
+    /// <summary>
+    /// Counts a password attempt towards the share's lockout, before the password is checked, so parallel
+    /// guesses cannot get past the limit.
+    /// </summary>
+    /// <returns>False when too many incorrect passwords were entered for this share recently.</returns>
+    Task<bool> TryReserveAttemptAsync(Guid publicShareId);
 
-    /// <summary>Counts an incorrect password towards the share's lockout.</summary>
-    Task RecordFailedAttemptAsync(Guid publicShareId);
+    /// <summary>Gives a reserved attempt back once the password turned out correct: only incorrect ones count.</summary>
+    Task ReleaseAttemptAsync(Guid publicShareId);
 }
 
 public sealed class PublicShareAccessService : IPublicShareAccessService
@@ -59,18 +63,29 @@ public sealed class PublicShareAccessService : IPublicShareAccessService
         return value.HasValue && (string?)value == TokenValue(publicShareId, passwordStamp);
     }
 
-    public async Task<bool> IsLockedOutAsync(Guid publicShareId)
+    public async Task<bool> TryReserveAttemptAsync(Guid publicShareId)
     {
-        var value = await _redis.StringGetAsync(FailedAttemptsKey(publicShareId));
-        return value.TryParse(out long count) && count >= MaxFailedAttempts;
+        var count = (long)await _redis.ScriptEvaluateAsync(ReserveAttemptScript,
+            [FailedAttemptsKey(publicShareId)], [(long)FailedAttemptWindow.TotalMilliseconds]);
+        return count <= MaxFailedAttempts;
     }
 
-    public async Task RecordFailedAttemptAsync(Guid publicShareId)
-    {
-        var key = FailedAttemptsKey(publicShareId);
-        var count = await _redis.StringIncrementAsync(key);
-        if (count == 1) await _redis.KeyExpireAsync(key, FailedAttemptWindow);
-    }
+    public Task ReleaseAttemptAsync(Guid publicShareId)
+        => _redis.ScriptEvaluateAsync(ReleaseAttemptScript, [FailedAttemptsKey(publicShareId)]);
+
+    // The window starts with the first attempt and is not extended by later ones. Increment and expiry happen
+    // together, so a counter can never be left without an expiry.
+    private const string ReserveAttemptScript = """
+        local count = redis.call('INCR', KEYS[1])
+        if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+        return count
+        """;
+
+    // Only decrements a counter that still exists, so one that expired in between is not recreated without an expiry.
+    private const string ReleaseAttemptScript = """
+        if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('DECR', KEYS[1]) end
+        return 0
+        """;
 
     private static RedisKey TokenKey(string token) => $"public-share-unlock:{HashingUtils.HashToken(token)}";
     private static string TokenValue(Guid publicShareId, Guid passwordStamp) => $"{publicShareId}:{passwordStamp}";

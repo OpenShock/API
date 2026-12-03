@@ -5,7 +5,8 @@ namespace OpenShock.API.Models.Requests;
 
 public sealed class PublicShareUnlock
 {
-    [Required(AllowEmptyStrings = false)]
-    [MaxLength(ApiHardLimits.PublicSharePasswordMaxLength)]
+    // Whitespace is allowed: share passwords may consist of spaces.
+    [Required(AllowEmptyStrings = true)]
+    [StringLength(ApiHardLimits.PublicSharePasswordMaxLength, MinimumLength = 1)]
     public required string Password { get; init; }
 }
