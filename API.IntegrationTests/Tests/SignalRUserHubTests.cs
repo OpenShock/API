@@ -210,7 +210,7 @@ public sealed class SignalRUserHubTests
     }
 
     [Test]
-    public async Task EditingOrPausingAnApiToken_KeepsItsConnectionOpen()
+    public async Task PausingAnApiToken_ClosesItsConnection()
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubtokenedit"), TestHelper.UniqueEmail("hubtokenedit"), "SecurePassword123#");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-token-edited");
@@ -220,10 +220,7 @@ public sealed class SignalRUserHubTests
         var paused = await client.PatchAsync($"/2/tokens/{tokenId}/paused", TestHelper.JsonContent(new { paused = true }));
         await Assert.That(paused.IsSuccessStatusCode).IsTrue();
 
-        // The update is announced on the same channel as a deletion; a token that still exists is kept.
-        await Task.Delay(TimeSpan.FromSeconds(1));
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
+        await AssertConnectionClosesAsync(connection);
     }
 
     // --- Public share guests hold nothing that can be revoked and are not affected by the checks ---

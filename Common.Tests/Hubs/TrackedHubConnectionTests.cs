@@ -23,13 +23,4 @@ public sealed class TrackedHubConnectionTests
         await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsTrue();
     }
 
-    [Test]
-    public async Task Invalidate_ClearsTheCheck()
-    {
-        var connection = Create();
-        connection.MarkValidated();
-        connection.Invalidate();
-
-        await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsFalse();
-    }
 }

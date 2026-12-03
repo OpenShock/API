@@ -65,28 +65,6 @@ public sealed class HubConnectionTracker
     /// <returns>How many connections were closed.</returns>
     public int AbortApiToken(Guid tokenId) => Abort(c => c.ApiTokenId == tokenId);
 
-    public bool HasApiTokenConnections(Guid tokenId)
-    {
-        foreach (var connection in _connections.Values)
-        {
-            if (connection.ApiTokenId == tokenId) return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Makes the connections using this API token read it from the database again on their next call, so a
-    /// change to its permissions, pause state or limits applies from then on.
-    /// </summary>
-    public void InvalidateApiToken(Guid tokenId)
-    {
-        foreach (var connection in _connections.Values)
-        {
-            if (connection.ApiTokenId == tokenId) connection.Invalidate();
-        }
-    }
-
     /// <summary>The id a session is stored under in Redis: the hash of its token (old tokens are stored as they are).</summary>
     public static string GetSessionId(string sessionToken)
         => sessionToken.Length == AuthConstants.GeneratedTokenLength ? HashingUtils.HashToken(sessionToken) : sessionToken;
@@ -133,6 +111,4 @@ public sealed class TrackedHubConnection
     }
 
     public void MarkValidated() => Interlocked.Exchange(ref _lastValidated, Stopwatch.GetTimestamp());
-
-    public void Invalidate() => Interlocked.Exchange(ref _lastValidated, 0);
 }
