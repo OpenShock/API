@@ -47,21 +47,25 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
     {
         var tracked = _tracker.Track(context.Context);
 
-        // The connection was authenticated before it was tracked. A revocation announced in between found
-        // nothing to close, so look once now that announcements can reach it.
-        if (tracked is not null)
+        try
         {
-            if (!await IsStillAuthenticated(context.Context, context.ServiceProvider))
+            // The connection was authenticated before it was tracked. A revocation announced in between found
+            // nothing to close, so look once now that announcements can reach it.
+            if (tracked is not null && !await ValidateAsync(context.Context, tracked, context.ServiceProvider))
             {
                 _tracker.Untrack(context.Context.ConnectionId);
                 context.Context.Abort();
                 return;
             }
 
-            tracked.MarkValidated();
+            await next(context);
         }
-
-        await next(context);
+        catch
+        {
+            // SignalR does not call OnDisconnectedAsync when connecting throws.
+            _tracker.Untrack(context.Context.ConnectionId);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -82,28 +86,51 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
 
         if (tracked is null || !tracked.WasValidatedWithin(_options.Value.Interval))
         {
-            if (!await IsStillAuthenticated(context, invocationContext.ServiceProvider))
+            if (!await ValidateAsync(context, tracked, invocationContext.ServiceProvider))
             {
                 context.Abort();
                 throw new HubException("Authentication is no longer valid");
             }
-
-            tracked?.MarkValidated();
         }
 
         return await next(invocationContext);
     }
 
-    private static async Task<bool> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)
+    /// <summary>
+    /// Checks the connection against the database and records the result. A check that raced an invalidation
+    /// (an API token edit) read the old row, so it is thrown away and done again.
+    /// </summary>
+    private static async Task<bool> ValidateAsync(HubCallerContext context, TrackedHubConnection? tracked, IServiceProvider services)
+    {
+        const int maxAttempts = 3;
+
+        for (var attempt = 1; ; attempt++)
+        {
+            var generation = tracked?.Generation ?? 0;
+
+            var (valid, apiToken) = await IsStillAuthenticated(context, services);
+            if (!valid) return false;
+
+            if (tracked is null || tracked.TryMarkValidated(generation))
+            {
+                if (apiToken is not null) context.Items[HubCallerContextExtensions.CurrentApiTokenKey] = apiToken;
+                return true;
+            }
+
+            if (attempt == maxAttempts) throw new HubException("Authentication changed while it was checked, try again");
+        }
+    }
+
+    private static async Task<(bool Valid, ApiToken? ApiToken)> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)
     {
         var user = context.User;
 
         // Anonymous connection (a public share guest): nothing was granted that could have been revoked.
-        if (user is null) return true;
+        if (user is null) return (true, null);
 
         if (user.HasOpenShockApiTokenIdentity())
         {
-            if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return false;
+            if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return (false, null);
 
             var db = services.GetRequiredService<OpenShockContext>();
             var token = await db.ApiTokens
@@ -112,28 +139,26 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
                     x.Id == tokenId &&
                     (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
                     x.User.UserDeactivation == null, context.ConnectionAborted);
-            if (token is null) return false;
-
-            context.Items[HubCallerContextExtensions.CurrentApiTokenKey] = token;
-            return true;
+            return (token is not null, token);
         }
 
         if (user.TryGetOpenShockUserIdentity() is { } identity)
         {
-            if (context.GetHttpContext() is not { } httpContext || !httpContext.TryGetUserSessionToken(out var sessionToken)) return false;
+            if (context.GetHttpContext() is not { } httpContext || !httpContext.TryGetUserSessionToken(out var sessionToken)) return (false, null);
 
             // Sessions are deleted on logout, on deactivation and on a password reset.
             var sessionService = services.GetRequiredService<ISessionService>();
             var session = await sessionService.GetSessionByTokenAsync(sessionToken);
-            if (session is null || session.UserId != identity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier)) return false;
+            if (session is null || session.UserId != identity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier)) return (false, null);
 
             // That deletion happens in Redis after the database commit and can fail, leaving the session
             // behind. The account itself is the authority, as it is when a session authenticates a request.
             var db = services.GetRequiredService<OpenShockContext>();
-            return await db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, context.ConnectionAborted);
+            var active = await db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, context.ConnectionAborted);
+            return (active, null);
         }
 
-        return true;
+        return (true, null);
     }
 }
 

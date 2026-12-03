@@ -482,7 +482,7 @@ public sealed class AccountService : IAccountService
         await transaction.CommitAsync();
 
         // The user's audit log goes with the account, so the deletion can only be recorded here.
-        _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}], reason: {Reason}", userId, executingUserId, reason);
+        _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
         await NotifyUserAuthRevokedAsync(userId);
 
