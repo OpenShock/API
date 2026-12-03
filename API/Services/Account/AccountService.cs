@@ -93,6 +93,13 @@ public sealed class AccountService : IAccountService
         }
     }
 
+    private async Task<bool> IsPrivilegedAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        // Queries over the role_type[] column cannot be translated, so the roles are checked here.
+        var roles = await _db.Users.Where(u => u.Id == userId).Select(u => u.Roles).FirstOrDefaultAsync(cancellationToken);
+        return roles is not null && roles.Any(r => r is RoleType.Staff or RoleType.Admin or RoleType.System);
+    }
+
     private Task<bool> IsUserNameBlacklisted(string username, CancellationToken cancellationToken)
         => _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken);
 
@@ -349,13 +356,7 @@ public sealed class AccountService : IAccountService
     {
         if (executingUserId != userId)
         {
-            var isPrivileged = await _db.Users
-                            .Where(u => u.Id == executingUserId)
-                            .SelectMany(u => u.Roles)
-                            .AnyAsync(r =>
-                                r == RoleType.Staff ||
-                                r == RoleType.Admin ||
-                                r == RoleType.System, cancellationToken);
+            var isPrivileged = await IsPrivilegedAsync(executingUserId, cancellationToken);
             if (!isPrivileged)
             {
                 return new Unauthorized();
@@ -420,13 +421,7 @@ public sealed class AccountService : IAccountService
 
         if (!isSelfReactivation)
         {
-            var isPrivileged = await _db.Users
-                            .Where(u => u.Id == executingUserId)
-                            .SelectMany(u => u.Roles)
-                            .AnyAsync(r =>
-                                r == RoleType.Staff ||
-                                r == RoleType.Admin ||
-                                r == RoleType.System, cancellationToken);
+            var isPrivileged = await IsPrivilegedAsync(executingUserId, cancellationToken);
             if (!isPrivileged)
             {
                 return new Unauthorized();
@@ -462,13 +457,7 @@ public sealed class AccountService : IAccountService
     /// <inheritdoc />
     public async Task<Union4<Success, CannotDeletePrivilegedAccount, Unauthorized, NotFound>> DeleteAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default)
     {
-        var isPrivileged = await _db.Users
-                        .Where(u => u.Id == executingUserId)
-                        .SelectMany(u => u.Roles)
-                        .AnyAsync(r =>
-                            r == RoleType.Staff ||
-                            r == RoleType.Admin ||
-                            r == RoleType.System, cancellationToken);
+        var isPrivileged = await IsPrivilegedAsync(executingUserId, cancellationToken);
         if (!isPrivileged)
         {
             return new Unauthorized();
@@ -490,14 +479,10 @@ public sealed class AccountService : IAccountService
 
         await _db.SaveChangesAsync();
 
-        await _auditService.LogAsync(
-            userId,
-            action: AuditAction.AccountDeleted,
-            actorId: executingUserId,
-            reason: reason
-        );
-
         await transaction.CommitAsync();
+
+        // The user's audit log goes with the account, so the deletion can only be recorded here.
+        _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}], reason: {Reason}", userId, executingUserId, reason);
 
         await NotifyUserAuthRevokedAsync(userId);
 
