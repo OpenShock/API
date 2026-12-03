@@ -83,6 +83,13 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
         // queued calls are still draining: the check below turns those away.
         var tracked = _tracker.Get(context.ConnectionId);
 
+        // A public share connection only leaves the tracker when it is being closed, so there is nothing to check.
+        if (tracked is null && HubConnectionTracker.GetPublicShareConnection(context) is not null)
+        {
+            context.Abort();
+            throw new HubException("Access to this public share is no longer valid");
+        }
+
         if (tracked is null || !tracked.WasValidatedWithin(_options.Value.Interval))
         {
             if (!await ValidateAsync(context, tracked, invocationContext.ServiceProvider))
@@ -100,8 +107,25 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
     {
         if (!await IsStillAuthenticated(context, services)) return false;
 
+        if (tracked?.PublicShareId is { } publicShareId && !await IsPublicShareStillAccessible(publicShareId, tracked.PasswordStamp, context, services)) return false;
+
         tracked?.MarkValidated();
         return true;
+    }
+
+    /// <summary>
+    /// A public share connection may go on while the share exists, has not expired, its owner is active and its
+    /// password was not set or changed since the visitor got in. Covers what the Redis message can miss.
+    /// </summary>
+    private static Task<bool> IsPublicShareStillAccessible(Guid publicShareId, Guid? passwordStamp, HubCallerContext context, IServiceProvider services)
+    {
+        var db = services.GetRequiredService<OpenShockContext>();
+        var now = DateTime.UtcNow;
+        return db.PublicShares.AnyAsync(x =>
+            x.Id == publicShareId &&
+            (x.ExpiresAt == null || x.ExpiresAt > now) &&
+            x.Owner.UserDeactivation == null &&
+            x.PasswordStamp == passwordStamp, context.ConnectionAborted);
     }
 
     private static async Task<bool> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)

@@ -31,6 +31,7 @@ using OpenShock.Common.Services.BatchUpdate;
 using OpenShock.Common.Services.Configuration;
 using OpenShock.Common.Services.Geo;
 using OpenShock.Common.Services.RedisPubSub;
+using OpenShock.Common.Services.PublicShareAccess;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Services.Webhook;
 using OpenShock.Common.Utils;
@@ -316,6 +317,7 @@ public static class OpenShockServiceHelper
         services.AddSingleton<ControlMetrics>();
         services.AddScoped<IConfigurationService, ConfigurationService>();
         services.AddScoped<ISessionService, SessionService>();
+        services.AddSingleton<IPublicShareAccessService, PublicShareAccessService>();
         services.AddScoped<IAuditService, AuditService>();
         services.AddScoped<IAutomationTokenService, AutomationTokenService>();
 

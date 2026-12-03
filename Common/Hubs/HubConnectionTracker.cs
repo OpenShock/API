@@ -50,7 +50,34 @@ public sealed class HubConnectionTracker
         return null;
     }
 
+    /// <summary>
+    /// Starts tracking a public share connection, or marks an already tracked (logged in) one as such, so it is
+    /// closed when the share's access changes.
+    /// </summary>
+    /// <param name="passwordStamp">The share's password stamp the visitor got in with, null when it had no password.</param>
+    public TrackedHubConnection TrackPublicShare(HubCallerContext context, Guid publicShareId, Guid? passwordStamp)
+    {
+        var tracked = _connections.GetOrAdd(context.ConnectionId, _ => new TrackedHubConnection(context, userId: null, sessionId: null, apiTokenId: null));
+        tracked.AttachPublicShare(publicShareId, passwordStamp);
+        // A logged in connection was already checked, but not against the share: the next call has to.
+        tracked.ResetValidation();
+        // Kept on the connection too, so a call that arrives after a revocation untracked it can be told apart
+        // from an anonymous connection that was never tracked.
+        context.Items[PublicShareConnectionKey] = tracked;
+        return tracked;
+    }
+
+    /// <summary>The public share connection as it was tracked, also after it was untracked.</summary>
+    public static TrackedHubConnection? GetPublicShareConnection(HubCallerContext context)
+        => context.Items.TryGetValue(PublicShareConnectionKey, out var tracked) ? tracked as TrackedHubConnection : null;
+
+    private static readonly object PublicShareConnectionKey = new();
+
     public void Untrack(string connectionId) => _connections.TryRemove(connectionId, out _);
+
+    /// <summary>Closes the connections to this public share.</summary>
+    /// <returns>How many connections were closed.</returns>
+    public int AbortPublicShare(Guid publicShareId) => Abort(c => c.PublicShareId == publicShareId);
 
     /// <summary>Closes the connections that authenticated with this session.</summary>
     /// <param name="sessionId">The id the session is stored under, see <see cref="GetSessionId"/>.</param>
@@ -104,6 +131,18 @@ public sealed class TrackedHubConnection
     public string? SessionId { get; }
     public Guid? ApiTokenId { get; }
 
+    /// <summary>The public share this connection controls, null for other hubs.</summary>
+    public Guid? PublicShareId { get; private set; }
+
+    /// <summary>The share's password stamp when this connection was let in, null when it had no password.</summary>
+    public Guid? PasswordStamp { get; private set; }
+
+    public void AttachPublicShare(Guid publicShareId, Guid? passwordStamp)
+    {
+        PublicShareId = publicShareId;
+        PasswordStamp = passwordStamp;
+    }
+
     public bool WasValidatedWithin(TimeSpan interval)
     {
         var lastValidated = Interlocked.Read(ref _lastValidated);
@@ -111,4 +150,7 @@ public sealed class TrackedHubConnection
     }
 
     public void MarkValidated() => Interlocked.Exchange(ref _lastValidated, Stopwatch.GetTimestamp());
+
+    /// <summary>Makes the next call check the connection again.</summary>
+    public void ResetValidation() => Interlocked.Exchange(ref _lastValidated, 0);
 }

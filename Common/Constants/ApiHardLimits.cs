@@ -41,6 +41,8 @@ public static class ApiHardLimits
 
     public const int PublicShareSlugMinLength = 2;
     public const int PublicShareSlugMaxLength = 32;
+    public const int PublicSharePasswordMinLength = 4;
+    public const int PublicSharePasswordMaxLength = 128;
 
     public const int UserProfilePronounsMaxLength = 32;
     public const int UserProfileBioMaxLength = 1000;

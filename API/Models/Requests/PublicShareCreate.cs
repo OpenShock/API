@@ -16,4 +16,10 @@ public sealed class PublicShareCreate
     /// </summary>
     [StringLength(ApiHardLimits.PublicShareSlugMaxLength, MinimumLength = ApiHardLimits.PublicShareSlugMinLength)]
     public string? Slug { get; init; } = null;
+
+    /// <summary>
+    /// Optional password visitors must enter before they can see or control the shockers.
+    /// </summary>
+    [StringLength(ApiHardLimits.PublicSharePasswordMaxLength, MinimumLength = ApiHardLimits.PublicSharePasswordMinLength)]
+    public string? Password { get; init; } = null;
 }

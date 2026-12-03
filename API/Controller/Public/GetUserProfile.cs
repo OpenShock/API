@@ -48,7 +48,8 @@ public sealed partial class PublicController
                     {
                         Id = x.DefaultPublicShare.Id,
                         Name = x.DefaultPublicShare.Name,
-                        Slug = x.DefaultPublicShare.Slug
+                        Slug = x.DefaultPublicShare.Slug,
+                        PasswordProtected = x.DefaultPublicShare.PasswordHash != null
                     }
                     : null
             })

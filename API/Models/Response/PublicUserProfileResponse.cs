@@ -14,6 +14,7 @@ public sealed class PublicUserProfilePublicShare
     public required Guid Id { get; init; }
     public required string Name { get; init; }
     public required string? Slug { get; init; }
+    public required bool PasswordProtected { get; init; }
 }
 
 public sealed class PublicUserProfileDetails

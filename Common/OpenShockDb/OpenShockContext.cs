@@ -558,6 +558,11 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .UseCollation("C")
                 .HasMaxLength(ApiHardLimits.PublicShareSlugMaxLength)
                 .HasColumnName("slug");
+            entity.Property(e => e.PasswordHash)
+                .UseCollation("C")
+                .HasMaxLength(ApiHardLimits.PasswordHashMaxLength)
+                .HasColumnName("password_hash");
+            entity.Property(e => e.PasswordStamp).HasColumnName("password_stamp");
             entity.Property(e => e.OwnerId).HasColumnName("owner_id");
 
             entity.HasOne(d => d.Owner).WithMany(p => p.OwnedPublicShares)
