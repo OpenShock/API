@@ -38,6 +38,11 @@ public sealed class RedisPubService : IRedisPubService
         return _subscriber.PublishAsync(RedisChannels.UserAuthRevoked, userId.ToString());
     }
 
+    public Task SendPublicShareAccessRevoked(Guid publicShareId)
+    {
+        return _subscriber.PublishAsync(RedisChannels.PublicShareAccessRevoked, publicShareId.ToString());
+    }
+
     public Task SendEmailOutboxPending()
     {
         // Payload-less wake-up nudge; the consumer reads the actual rows from the database.

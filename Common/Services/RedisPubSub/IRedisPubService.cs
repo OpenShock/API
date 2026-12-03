@@ -34,6 +34,12 @@ public interface IRedisPubService
     Task SendUserAuthRevoked(Guid userId);
 
     /// <summary>
+    /// Who may use a public share changed. Notifies every instance so open connections to it are closed.
+    /// Best-effort: a connection that misses it is caught by its next periodic check.
+    /// </summary>
+    Task SendPublicShareAccessRevoked(Guid publicShareId);
+
+    /// <summary>
     /// Notifies the email outbox consumer that one or more messages were just enqueued, so it drains
     /// them without waiting for its next safety-net poll. Best-effort: a lost notification only delays
     /// delivery until the next poll, it cannot lose the email (the row is already durably committed).

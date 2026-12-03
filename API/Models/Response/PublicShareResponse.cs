@@ -10,6 +10,16 @@ public sealed class PublicShareResponse
     public DateTime? ExpiresOn { get; init; }
     public required PublicShareAuthor Author { get; init; }
 
+    /// <summary>
+    /// Visitors have to enter a password before they can see or control the shockers.
+    /// </summary>
+    public required bool PasswordProtected { get; init; }
+
+    /// <summary>
+    /// The share is password protected and this request did not unlock it: <see cref="Devices"/> is empty.
+    /// </summary>
+    public required bool PasswordRequired { get; init; }
+
     public IList<PublicShareDevice> Devices { get; init; } =
         new List<PublicShareDevice>();
 }

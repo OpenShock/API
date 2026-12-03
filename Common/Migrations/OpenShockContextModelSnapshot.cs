@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201014156_ShareLinkSlugsAndUserProfiles";
+    public override string LastMigrationId => "20261203012615_PublicSharePasswords";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -703,6 +703,16 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("OwnerId")
                     .HasColumnType("uuid")
                     .HasColumnName("owner_id");
+
+                b.Property<string>("PasswordHash")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("password_hash")
+                    .UseCollation("C");
+
+                b.Property<Guid?>("PasswordStamp")
+                    .HasColumnType("uuid")
+                    .HasColumnName("password_stamp");
 
                 b.Property<string>("Slug")
                     .HasMaxLength(32)

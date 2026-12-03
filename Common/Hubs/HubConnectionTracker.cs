@@ -50,7 +50,23 @@ public sealed class HubConnectionTracker
         return null;
     }
 
+    /// <summary>
+    /// Starts tracking a public share connection, or marks an already tracked (logged in) one as such, so it is
+    /// closed when the share's access changes.
+    /// </summary>
+    /// <param name="passwordStamp">The share's password stamp the visitor got in with, null when it had no password.</param>
+    public TrackedHubConnection TrackPublicShare(HubCallerContext context, Guid publicShareId, Guid? passwordStamp)
+    {
+        var tracked = _connections.GetOrAdd(context.ConnectionId, _ => new TrackedHubConnection(context, userId: null, sessionId: null, apiTokenId: null));
+        tracked.AttachPublicShare(publicShareId, passwordStamp);
+        return tracked;
+    }
+
     public void Untrack(string connectionId) => _connections.TryRemove(connectionId, out _);
+
+    /// <summary>Closes the connections to this public share.</summary>
+    /// <returns>How many connections were closed.</returns>
+    public int AbortPublicShare(Guid publicShareId) => Abort(c => c.PublicShareId == publicShareId);
 
     /// <summary>Closes the connections that authenticated with this session.</summary>
     /// <param name="sessionId">The id the session is stored under, see <see cref="GetSessionId"/>.</param>
@@ -126,6 +142,18 @@ public sealed class TrackedHubConnection
     public Guid? UserId { get; }
     public string? SessionId { get; }
     public Guid? ApiTokenId { get; }
+
+    /// <summary>The public share this connection controls, null for other hubs.</summary>
+    public Guid? PublicShareId { get; private set; }
+
+    /// <summary>The share's password stamp when this connection was let in, null when it had no password.</summary>
+    public Guid? PasswordStamp { get; private set; }
+
+    public void AttachPublicShare(Guid publicShareId, Guid? passwordStamp)
+    {
+        PublicShareId = publicShareId;
+        PasswordStamp = passwordStamp;
+    }
 
     public bool WasValidatedWithin(TimeSpan interval)
     {

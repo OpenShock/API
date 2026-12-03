@@ -82,7 +82,8 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
 
         if (tracked is null || !tracked.WasValidatedWithin(_options.Value.Interval))
         {
-            if (!await IsStillAuthenticated(context, invocationContext.ServiceProvider))
+            if (!await IsStillAuthenticated(context, invocationContext.ServiceProvider)
+                || (tracked?.PublicShareId is { } publicShareId && !await IsPublicShareStillAccessible(publicShareId, tracked.PasswordStamp, context, invocationContext.ServiceProvider)))
             {
                 context.Abort();
                 throw new HubException("Authentication is no longer valid");
@@ -92,6 +93,21 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
         }
 
         return await next(invocationContext);
+    }
+
+    /// <summary>
+    /// A public share connection may go on while the share exists, has not expired, its owner is active and its
+    /// password was not set or changed since the visitor got in. Covers what the Redis message can miss.
+    /// </summary>
+    private static Task<bool> IsPublicShareStillAccessible(Guid publicShareId, Guid? passwordStamp, HubCallerContext context, IServiceProvider services)
+    {
+        var db = services.GetRequiredService<OpenShockContext>();
+        var now = DateTime.UtcNow;
+        return db.PublicShares.AnyAsync(x =>
+            x.Id == publicShareId &&
+            (x.ExpiresAt == null || x.ExpiresAt > now) &&
+            x.Owner.UserDeactivation == null &&
+            x.PasswordStamp == passwordStamp, context.ConnectionAborted);
     }
 
     private static async Task<bool> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)

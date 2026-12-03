@@ -24,6 +24,12 @@ public static class RedisChannels
     public static readonly RedisChannel SessionRevoked = new("session-revoked", RedisChannel.PatternMode.Literal);
 
     /// <summary>
+    /// Fired when who may use a public share changed (its password was set or changed, or it was deleted). The
+    /// payload is the share id. Open connections to it are closed; visitors have to get in again.
+    /// </summary>
+    public static readonly RedisChannel PublicShareAccessRevoked = new("public-share-access-revoked", RedisChannel.PatternMode.Literal);
+
+    /// <summary>
     /// Fired when an account may no longer be used at all (deactivated or deleted). The payload is the user
     /// id. Every open connection of that user is closed, whatever it authenticated with.
     /// </summary>

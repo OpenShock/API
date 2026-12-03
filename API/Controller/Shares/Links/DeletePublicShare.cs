@@ -8,6 +8,7 @@ using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
@@ -27,7 +28,7 @@ public sealed partial class ShareLinksController
     [TokenPermission(PermissionType.Publicshares_Edit)]
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
-    public async Task<IActionResult> DeletePublicShare([FromRoute] Guid publicShareId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
+    public async Task<IActionResult> DeletePublicShare([FromRoute] Guid publicShareId, [FromServices] IDeviceUpdateService deviceUpdateService, [FromServices] IRedisPubService redisPubService, CancellationToken cancellationToken)
     {
         var result = await _db.PublicShares
             .Where(x => x.Id == publicShareId && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow))
@@ -37,6 +38,7 @@ public sealed partial class ShareLinksController
         if (result <= 0) return Problem(PublicShareError.PublicShareNotFound);
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
+        await redisPubService.SendPublicShareAccessRevoked(publicShareId);
         return LegacyEmptyOk("Deleted public share");
     }
 }

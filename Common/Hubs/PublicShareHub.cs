@@ -5,6 +5,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services;
+using OpenShock.Common.Services.PublicShareAccess;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Constants;
@@ -17,6 +18,8 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
     private readonly IHubContext<UserHub, IUserHub> _userHub;
     private readonly ISessionService _sessionService;
     private readonly IControlSender _controlSender;
+    private readonly HubConnectionTracker _connectionTracker;
+    private readonly IPublicShareAccessService _publicShareAccess;
     private readonly ILogger<PublicShareHub> _logger;
     /// <summary>
     /// Permissions of the API token this connection authenticated with, or null for a session
@@ -26,8 +29,14 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         ? Context.User.GetApiTokenPermissions()
         : null;
 
-    public PublicShareHub(OpenShockContext db, IHubContext<UserHub, IUserHub> userHub, ISessionService sessionService, IControlSender controlSender, ILogger<PublicShareHub> logger)
+    /// <summary>Query parameter carrying the unlock token of a password-protected share.</summary>
+    public const string UnlockTokenQueryName = "unlockToken";
+
+    public PublicShareHub(OpenShockContext db, IHubContext<UserHub, IUserHub> userHub, ISessionService sessionService, IControlSender controlSender,
+        HubConnectionTracker connectionTracker, IPublicShareAccessService publicShareAccess, ILogger<PublicShareHub> logger)
     {
+        _connectionTracker = connectionTracker;
+        _publicShareAccess = publicShareAccess;
         _db = db;
         _userHub = userHub;
         _sessionService = sessionService;
@@ -58,12 +67,26 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
             }
         }
 
-        var exists = await _db.PublicShares.AnyAsync(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow) && x.Owner.UserDeactivation == null);
-        if (!exists)
+        var share = await _db.PublicShares
+            .Where(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow) && x.Owner.UserDeactivation == null)
+            .Select(x => new { x.OwnerId, HasPassword = x.PasswordHash != null, x.PasswordStamp })
+            .FirstOrDefaultAsync();
+        if (share is null)
         {
             _logger.LogDebug("Aborting connection... public share not found");
             Context.Abort();
             return;
+        }
+
+        if (share.HasPassword && user?.Id != share.OwnerId)
+        {
+            var unlockToken = httpContext.Request.Query[UnlockTokenQueryName].FirstOrDefault();
+            if (share.PasswordStamp is not { } stamp || !await _publicShareAccess.IsTokenValidAsync(id, stamp, unlockToken))
+            {
+                _logger.LogDebug("Aborting connection... public share is password protected and was not unlocked");
+                Context.Abort();
+                return;
+            }
         }
         
         // TODO: Add token auth
@@ -114,6 +137,9 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
                     AdditionalItems = additionalItems
                 }
         };
+        // Closed when the share's password is set or changed, or the share is deleted.
+        _connectionTracker.TrackPublicShare(Context, id, share.PasswordStamp).MarkValidated();
+
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(id));
         await Clients.Caller.Welcome(user is null ? AuthType.Guest : AuthType.Authenticated);
     }

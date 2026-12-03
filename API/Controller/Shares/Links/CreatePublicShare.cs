@@ -8,6 +8,7 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
@@ -49,6 +50,8 @@ public sealed partial class ShareLinksController
             OwnerId = CurrentUser.Id,
             Name = body.Name,
             Slug = slug,
+            PasswordHash = body.Password is null ? null : HashingUtils.HashPassword(body.Password),
+            PasswordStamp = body.Password is null ? null : Guid.CreateVersion7(),
             ExpiresAt = body.ExpiresOn is null ? null : DateTime.SpecifyKind(body.ExpiresOn.Value, DateTimeKind.Utc)
         };
         _db.PublicShares.Add(entity);

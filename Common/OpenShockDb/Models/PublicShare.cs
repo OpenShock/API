@@ -15,6 +15,16 @@ public sealed class PublicShare
 
     public DateTime? ExpiresAt { get; set; }
 
+    /// <summary>
+    /// Optional password visitors must enter before they can see or control the shockers.
+    /// </summary>
+    public string? PasswordHash { get; set; }
+
+    /// <summary>
+    /// Changes whenever the password is set or changed, invalidating every unlock issued before.
+    /// </summary>
+    public Guid? PasswordStamp { get; set; }
+
     public DateTime CreatedAt { get; init; }
 
     // Navigations

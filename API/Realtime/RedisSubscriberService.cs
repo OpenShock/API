@@ -59,6 +59,7 @@ public sealed class RedisSubscriberService : IHostedService, IAsyncDisposable
         await _subscriber.SubscribeAsync(RedisChannels.SessionRevoked, HandleSessionRevoked);
         await _subscriber.SubscribeAsync(RedisChannels.UserAuthRevoked, HandleUserAuthRevoked);
         await _subscriber.SubscribeAsync(RedisChannels.ApiTokenUpdateAll, HandleApiTokenUpdate);
+        await _subscriber.SubscribeAsync(RedisChannels.PublicShareAccessRevoked, HandlePublicShareAccessRevoked);
     }
 
     private void HandleSessionRevoked(RedisChannel _, RedisValue message)
@@ -76,6 +77,14 @@ public sealed class RedisSubscriberService : IHostedService, IAsyncDisposable
 
         var closed = _hubConnections.AbortUser(userId);
         if (closed > 0) _logger.LogDebug("Closed {Count} hub connection(s) of user [{UserId}]", closed, userId);
+    }
+
+    private void HandlePublicShareAccessRevoked(RedisChannel _, RedisValue message)
+    {
+        if (!Guid.TryParse((string?)message, out var publicShareId)) return;
+
+        var closed = _hubConnections.AbortPublicShare(publicShareId);
+        if (closed > 0) _logger.LogDebug("Closed {Count} connection(s) to public share [{PublicShareId}]", closed, publicShareId);
     }
 
     private void HandleApiTokenUpdate(RedisChannel channel, RedisValue _)
