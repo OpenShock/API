@@ -5,6 +5,7 @@ using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis;
 using OpenShock.Common.Services.Audit;
 using OpenShock.Common.Services.Geo;
+using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Utils;
 using Redis.OM;
@@ -20,16 +21,19 @@ public sealed class SessionService : ISessionService
 {
     private readonly IRedisCollection<LoginSession> _loginSessions;
     private readonly IAuditService _auditService;
+    private readonly IRedisPubService _redisPubService;
 
     /// <summary>
     /// DI constructor
     /// </summary>
     /// <param name="redisConnectionProvider"></param>
     /// <param name="auditService"></param>
-    public SessionService(IRedisConnectionProvider redisConnectionProvider, IAuditService auditService)
+    /// <param name="redisPubService">Announces deleted sessions so open connections using them are closed.</param>
+    public SessionService(IRedisConnectionProvider redisConnectionProvider, IAuditService auditService, IRedisPubService redisPubService)
     {
         _loginSessions = redisConnectionProvider.RedisCollection<LoginSession>(false);
         _auditService = auditService;
+        _redisPubService = redisPubService;
     }
 
     public async Task<CreateSessionResult> CreateSessionAsync(Guid userId, string userAgent, IPAddress ipAddress, Guid? actorId, IpEnrichmentData? enrichment = null)
@@ -100,6 +104,7 @@ public sealed class SessionService : ISessionService
         if (session is null) return false;
 
         await _loginSessions.DeleteAsync(session);
+        await _redisPubService.SendSessionRevoked(session.Id);
         return true;
     }
 
@@ -109,6 +114,7 @@ public sealed class SessionService : ISessionService
         if (session is null) return false;
 
         await _loginSessions.DeleteAsync(session);
+        await _redisPubService.SendSessionRevoked(session.Id);
         return true;
     }
 
@@ -118,12 +124,18 @@ public sealed class SessionService : ISessionService
 
         await _loginSessions.DeleteAsync(sessions);
 
+        foreach (var session in sessions)
+        {
+            await _redisPubService.SendSessionRevoked(session.Id);
+        }
+
         return sessions.Count;
     }
 
     public async Task DeleteSessionAsync(LoginSession loginSession)
     {
         await _loginSessions.DeleteAsync(loginSession);
+        await _redisPubService.SendSessionRevoked(loginSession.Id);
     }
 
     public async Task LogoutSessionAsync(LoginSession loginSession)
@@ -138,5 +150,6 @@ public sealed class SessionService : ISessionService
         );
 
         await _loginSessions.DeleteAsync(loginSession);
+        await _redisPubService.SendSessionRevoked(loginSession.Id);
     }
 }
