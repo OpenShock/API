@@ -133,10 +133,17 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
             if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return false;
 
             var db = services.GetRequiredService<OpenShockContext>();
-            return await db.ApiTokens.AnyAsync(x =>
-                x.Id == tokenId &&
-                (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
-                x.User.UserDeactivation == null, context.ConnectionAborted);
+            var current = await db.ApiTokens
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x =>
+                    x.Id == tokenId &&
+                    (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
+                    x.User.UserDeactivation == null, context.ConnectionAborted);
+            if (current is null) return false;
+
+            // The connection keeps the token it opened with. A change whose close message never reached it
+            // would otherwise leave it on the old pause state, permissions or limits.
+            return context.GetHttpContext()?.GetItemByType<ApiToken>() is { } connectedWith && GrantsTheSame(connectedWith, current);
         }
 
         if (user.TryGetOpenShockUserIdentity() is { } identity)
@@ -157,6 +164,16 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
 
         return true;
     }
+
+    private static bool GrantsTheSame(ApiToken a, ApiToken b) =>
+        a.ShockerControlPaused == b.ShockerControlPaused &&
+        a.Permissions.SequenceEqual(b.Permissions) &&
+        a.ShockerControlIntensityMin == b.ShockerControlIntensityMin &&
+        a.ShockerControlIntensityMax == b.ShockerControlIntensityMax &&
+        a.ShockerControlIntensityMode == b.ShockerControlIntensityMode &&
+        a.ShockerControlDurationMin == b.ShockerControlDurationMin &&
+        a.ShockerControlDurationMax == b.ShockerControlDurationMax &&
+        a.ShockerControlDurationMode == b.ShockerControlDurationMode;
 }
 
 public sealed class HubRevalidationOptions

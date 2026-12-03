@@ -327,6 +327,23 @@ public sealed class SignalRUserHubTests
     }
 
     [Test]
+    public async Task Invoke_AfterApiTokenPausedWithoutAnnouncement_FailsAndClosesConnection()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokpause"), TestHelper.UniqueEmail("hubrevaltokpause"), "SecurePassword123#");
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-paused");
+        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
+        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await db.ApiTokens.Where(t => t.Id == tokenId).ExecuteUpdateAsync(s => s.SetProperty(t => t.ShockerControlPaused, true));
+        }
+
+        await AssertInvokeFailsAndConnectionClosesAsync(connection);
+    }
+
+    [Test]
     public async Task Invoke_AfterApiTokenExpired_FailsAndClosesConnection()
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokexp"), TestHelper.UniqueEmail("hubrevaltokexp"), "SecurePassword123#");
