@@ -126,9 +126,14 @@ public sealed class HubConnectionTracker
 
 public sealed class TrackedHubConnection
 {
+    private readonly Lock _lock = new();
+
     // 0 means "not validated": Stopwatch timestamps are never 0 in practice, and a false "not validated"
     // only costs one extra check.
     private long _lastValidated;
+
+    // Bumped by every invalidation, so a check that read the database before one cannot be recorded after it.
+    private long _generation;
 
     public TrackedHubConnection(HubCallerContext context, Guid? userId, string? sessionId, Guid? apiTokenId)
     {
@@ -155,13 +160,40 @@ public sealed class TrackedHubConnection
         PasswordStamp = passwordStamp;
     }
 
-    public bool WasValidatedWithin(TimeSpan interval)
+    /// <summary>Taken before a check reads the database, and handed to <see cref="TryMarkValidated"/> after.</summary>
+    public long Generation
     {
-        var last = Volatile.Read(ref _lastValidated);
-        return last != 0 && Stopwatch.GetElapsedTime(last) < interval;
+        get { lock (_lock) return _generation; }
     }
 
-    public void MarkValidated() => Volatile.Write(ref _lastValidated, Stopwatch.GetTimestamp());
+    public bool WasValidatedWithin(TimeSpan interval)
+    {
+        lock (_lock)
+        {
+            return _lastValidated != 0 && Stopwatch.GetElapsedTime(_lastValidated) < interval;
+        }
+    }
 
-    public void Invalidate() => Volatile.Write(ref _lastValidated, 0);
+    /// <summary>Records a successful check, unless the connection was invalidated since it started.</summary>
+    /// <param name="generation">The <see cref="Generation"/> from before the check read the database.</param>
+    /// <returns>False when the check is stale and what it read must not be used.</returns>
+    public bool TryMarkValidated(long generation)
+    {
+        lock (_lock)
+        {
+            if (generation != _generation) return false;
+
+            _lastValidated = Stopwatch.GetTimestamp();
+            return true;
+        }
+    }
+
+    public void Invalidate()
+    {
+        lock (_lock)
+        {
+            _generation++;
+            _lastValidated = 0;
+        }
+    }
 }

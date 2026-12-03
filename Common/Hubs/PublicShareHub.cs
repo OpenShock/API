@@ -137,8 +137,9 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
                     AdditionalItems = additionalItems
                 }
         };
-        // Closed when the share's password is set or changed, or the share is deleted.
-        _connectionTracker.TrackPublicShare(Context, id, share.PasswordStamp).MarkValidated();
+        // Closed when the share's password is set or changed, or the share is deleted. Left unvalidated so the
+        // first call checks the share again, covering a change made since it was read above.
+        _connectionTracker.TrackPublicShare(Context, id, share.PasswordStamp);
 
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(id));
         await Clients.Caller.Welcome(user is null ? AuthType.Guest : AuthType.Authenticated);

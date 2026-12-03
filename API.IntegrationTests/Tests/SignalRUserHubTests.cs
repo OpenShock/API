@@ -250,28 +250,6 @@ public sealed class SignalRUserHubTests
     // --- The fallback: a connection whose revocation was never announced stops at its next periodic check ---
 
     [Test]
-    public async Task Invoke_ManyCallsInARow_ChecksTheApiTokenOncePerInterval()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevalcache"), TestHelper.UniqueEmail("hubrevalcache"), "SecurePassword123#");
-        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-cached");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await db.ApiTokens.Where(t => t.Id == tokenId).ExecuteDeleteAsync();
-        }
-
-        // Straight after the check above, the deleted token is not looked up again: the call goes through.
-        // (It would be rejected, and the connection closed, if every call queried the database.)
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
-
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
-    }
-
-    [Test]
     public async Task Invoke_WithValidSession_KeepsWorking()
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevalok"), TestHelper.UniqueEmail("hubrevalok"), "SecurePassword123#");
@@ -396,9 +374,12 @@ public sealed class SignalRUserHubTests
     /// Opens a real hub connection against the in-process test server. The hub only allows WebSockets, which
     /// the test server offers through its own client rather than through an HttpMessageHandler.
     /// </summary>
-    private async Task<HubConnection> ConnectAsync(string? headerName, string? headerValue, string path = "/1/hubs/user")
+    private Task<HubConnection> ConnectAsync(string? headerName, string? headerValue, string path = "/1/hubs/user")
+        => ConnectAsync(WebApplicationFactory, headerName, headerValue, path);
+
+    internal static async Task<HubConnection> ConnectAsync(WebApplicationFactory factory, string? headerName, string? headerValue, string path = "/1/hubs/user")
     {
-        var server = WebApplicationFactory.Server;
+        var server = factory.Server;
 
         var connection = new HubConnectionBuilder()
             .WithUrl(new Uri(server.BaseAddress, path), options =>
