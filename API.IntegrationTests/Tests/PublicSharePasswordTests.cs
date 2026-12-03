@@ -210,6 +210,25 @@ public sealed class PublicSharePasswordTests
     }
 
     [Test]
+    public async Task Lockout_CorrectPassword_DoesNotStartTheWindow()
+    {
+        var access = WebApplicationFactory.Services.GetRequiredService<IPublicShareAccessService>();
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var shareId = Guid.NewGuid();
+        var key = $"public-share-unlock-failures:{shareId}";
+
+        var correct = await access.TryReserveAttemptAsync(shareId);
+        await access.ReleaseAttemptAsync(shareId, correct!);
+        await Assert.That(await redis.KeyExistsAsync(key)).IsFalse();
+
+        // The first incorrect password starts a full window.
+        await access.TryReserveAttemptAsync(shareId);
+        var ttl = await redis.KeyTimeToLiveAsync(key);
+        await Assert.That(ttl).IsNotNull();
+        await Assert.That(ttl!.Value).IsGreaterThan(PublicShareAccessService.FailedAttemptWindow - TimeSpan.FromMinutes(1));
+    }
+
+    [Test]
     public async Task Unlock_TokenIsOnlyValidForItsShare()
     {
         var (_, shareId) = await CreateShareWithShocker("pwscope", Password);

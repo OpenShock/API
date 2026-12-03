@@ -93,8 +93,10 @@ public sealed class PublicShareAccessService : IPublicShareAccessService
         return redis.call('HGET', KEYS[1], 'window')
         """;
 
+    // A window holding no incorrect password is dropped, so the window starts with the first incorrect one.
     private const string ReleaseAttemptScript = """
-        if redis.call('HGET', KEYS[1], 'window') == ARGV[1] then redis.call('HINCRBY', KEYS[1], 'count', -1) end
+        if redis.call('HGET', KEYS[1], 'window') ~= ARGV[1] then return 0 end
+        if redis.call('HINCRBY', KEYS[1], 'count', -1) <= 0 then redis.call('DEL', KEYS[1]) end
         return 0
         """;
 
