@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.API.Services.Account;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
@@ -453,6 +454,25 @@ public sealed class PublicSharePasswordTests
         }
 
         await AssertConnectionClosesAsync(connection);
+    }
+
+    [Test]
+    public async Task Hub_DeactivatingTheOwner_ClosesGuestsAndLoggedInVisitors()
+    {
+        var (owner, shareId) = await CreateShareWithShocker("pwhubownerdeact", password: null);
+        var visitor = await TestHelper.CreateAndLoginUser(WebApplicationFactory,
+            TestHelper.UniqueUsername("pwhubownerdeactv"), TestHelper.UniqueEmail("pwhubownerdeactv"), "SecurePassword123#");
+        await using var guestConnection = await ConnectAsync(shareId, unlockToken: null);
+        await using var visitorConnection = await ConnectAsync(shareId, unlockToken: null, sessionToken: visitor.SessionToken);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IAccountService>()
+                .DeactivateAccountAsync(owner.Id, owner.Id, deleteLater: false);
+        }
+
+        await AssertConnectionClosesAsync(guestConnection);
+        await AssertConnectionClosesAsync(visitorConnection);
     }
 
     // --- Helpers ---
