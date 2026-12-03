@@ -53,7 +53,12 @@ public sealed class AdminUserLifecycleTests
         await SetRoles(otherAdmin.Id, [RoleType.Admin]);
 
         var response = await admin.DeleteAsync($"/1/admin/users/{otherAdmin.Id}");
-        await Assert.That(response.IsSuccessStatusCode).IsFalse();
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.Deactivate.DeniedPrivileged");
+
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.Users.AnyAsync(u => u.Id == otherAdmin.Id)).IsTrue();
     }
 
     private async Task<HttpClient> CreateAdminClient(string prefix)
