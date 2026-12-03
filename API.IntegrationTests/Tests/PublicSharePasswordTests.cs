@@ -175,6 +175,41 @@ public sealed class PublicSharePasswordTests
     }
 
     [Test]
+    public async Task Lockout_RejectedAttempts_AreNotCounted()
+    {
+        var access = WebApplicationFactory.Services.GetRequiredService<IPublicShareAccessService>();
+        var shareId = Guid.NewGuid();
+
+        for (var i = 0; i < PublicShareAccessService.MaxFailedAttempts - 1; i++)
+            await Assert.That(await access.TryReserveAttemptAsync(shareId)).IsNotNull();
+
+        // The last attempt is a correct password still being checked when another one is rejected.
+        var inFlight = await access.TryReserveAttemptAsync(shareId);
+        await Assert.That(inFlight).IsNotNull();
+        await Assert.That(await access.TryReserveAttemptAsync(shareId)).IsNull();
+        await access.ReleaseAttemptAsync(shareId, inFlight!);
+
+        await Assert.That(await access.TryReserveAttemptAsync(shareId)).IsNotNull();
+    }
+
+    [Test]
+    public async Task Lockout_ReleaseFromAnEndedWindow_DoesNotCountAgainstTheNextOne()
+    {
+        var access = WebApplicationFactory.Services.GetRequiredService<IPublicShareAccessService>();
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var shareId = Guid.NewGuid();
+
+        var stale = await access.TryReserveAttemptAsync(shareId);
+        await redis.KeyDeleteAsync($"public-share-unlock-failures:{shareId}");
+
+        for (var i = 0; i < PublicShareAccessService.MaxFailedAttempts; i++)
+            await Assert.That(await access.TryReserveAttemptAsync(shareId)).IsNotNull();
+
+        await access.ReleaseAttemptAsync(shareId, stale!);
+        await Assert.That(await access.TryReserveAttemptAsync(shareId)).IsNull();
+    }
+
+    [Test]
     public async Task Unlock_TokenIsOnlyValidForItsShare()
     {
         var (_, shareId) = await CreateShareWithShocker("pwscope", Password);

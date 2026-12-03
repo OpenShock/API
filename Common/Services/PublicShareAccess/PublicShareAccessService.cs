@@ -21,11 +21,17 @@ public interface IPublicShareAccessService
     /// Counts a password attempt towards the share's lockout, before the password is checked, so parallel
     /// guesses cannot get past the limit.
     /// </summary>
-    /// <returns>False when too many incorrect passwords were entered for this share recently.</returns>
-    Task<bool> TryReserveAttemptAsync(Guid publicShareId);
+    /// <returns>
+    /// The reservation, to hand to <see cref="ReleaseAttemptAsync"/>, or null when too many incorrect passwords were
+    /// entered for this share recently. A rejected attempt is not counted.
+    /// </returns>
+    Task<string?> TryReserveAttemptAsync(Guid publicShareId);
 
-    /// <summary>Gives a reserved attempt back once the password turned out correct: only incorrect ones count.</summary>
-    Task ReleaseAttemptAsync(Guid publicShareId);
+    /// <summary>
+    /// Gives a reserved attempt back once the password turned out correct: only incorrect ones count. Does nothing
+    /// when the window it was reserved in has ended.
+    /// </summary>
+    Task ReleaseAttemptAsync(Guid publicShareId, string reservation);
 }
 
 public sealed class PublicShareAccessService : IPublicShareAccessService
@@ -63,27 +69,32 @@ public sealed class PublicShareAccessService : IPublicShareAccessService
         return value.HasValue && (string?)value == TokenValue(publicShareId, passwordStamp);
     }
 
-    public async Task<bool> TryReserveAttemptAsync(Guid publicShareId)
+    public async Task<string?> TryReserveAttemptAsync(Guid publicShareId)
     {
-        var count = (long)await _redis.ScriptEvaluateAsync(ReserveAttemptScript,
-            [FailedAttemptsKey(publicShareId)], [(long)FailedAttemptWindow.TotalMilliseconds]);
-        return count <= MaxFailedAttempts;
+        var result = await _redis.ScriptEvaluateAsync(ReserveAttemptScript, [FailedAttemptsKey(publicShareId)],
+            [(long)FailedAttemptWindow.TotalMilliseconds, MaxFailedAttempts, Guid.NewGuid().ToString("N")]);
+        return result.IsNull ? null : (string?)result;
     }
 
-    public Task ReleaseAttemptAsync(Guid publicShareId)
-        => _redis.ScriptEvaluateAsync(ReleaseAttemptScript, [FailedAttemptsKey(publicShareId)]);
+    public Task ReleaseAttemptAsync(Guid publicShareId, string reservation)
+        => _redis.ScriptEvaluateAsync(ReleaseAttemptScript, [FailedAttemptsKey(publicShareId)], [reservation]);
 
-    // The window starts with the first attempt and is not extended by later ones. Increment and expiry happen
-    // together, so a counter can never be left without an expiry.
+    // The counter is a hash of the attempt count and the id of its window. The window starts with the first attempt
+    // and is not extended by later ones; it gets its expiry in the same operation that creates it. The reservation
+    // is the window id, so a release only counts against the window it was reserved in.
     private const string ReserveAttemptScript = """
-        local count = redis.call('INCR', KEYS[1])
-        if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
-        return count
+        local count = tonumber(redis.call('HGET', KEYS[1], 'count') or '0')
+        if count >= tonumber(ARGV[2]) then return false end
+        if redis.call('EXISTS', KEYS[1]) == 0 then
+            redis.call('HSET', KEYS[1], 'window', ARGV[3])
+            redis.call('PEXPIRE', KEYS[1], ARGV[1])
+        end
+        redis.call('HINCRBY', KEYS[1], 'count', 1)
+        return redis.call('HGET', KEYS[1], 'window')
         """;
 
-    // Only decrements a counter that still exists, so one that expired in between is not recreated without an expiry.
     private const string ReleaseAttemptScript = """
-        if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('DECR', KEYS[1]) end
+        if redis.call('HGET', KEYS[1], 'window') == ARGV[1] then redis.call('HINCRBY', KEYS[1], 'count', -1) end
         return 0
         """;
 
