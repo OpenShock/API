@@ -60,7 +60,7 @@ public sealed class HubConnectionTracker
         var tracked = _connections.GetOrAdd(context.ConnectionId, _ => new TrackedHubConnection(context, userId: null, sessionId: null, apiTokenId: null));
         tracked.AttachPublicShare(publicShareId, passwordStamp);
         // A logged in connection was already checked, but not against the share: the next call has to.
-        tracked.Invalidate();
+        tracked.ResetValidation();
         return tracked;
     }
 
@@ -82,28 +82,6 @@ public sealed class HubConnectionTracker
     /// <summary>Closes the connections that authenticated with this API token.</summary>
     /// <returns>How many connections were closed.</returns>
     public int AbortApiToken(Guid tokenId) => Abort(c => c.ApiTokenId == tokenId);
-
-    public bool HasApiTokenConnections(Guid tokenId)
-    {
-        foreach (var connection in _connections.Values)
-        {
-            if (connection.ApiTokenId == tokenId) return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Makes the connections using this API token read it from the database again on their next call, so a
-    /// change to its permissions, pause state or limits applies from then on.
-    /// </summary>
-    public void InvalidateApiToken(Guid tokenId)
-    {
-        foreach (var connection in _connections.Values)
-        {
-            if (connection.ApiTokenId == tokenId) connection.Invalidate();
-        }
-    }
 
     /// <summary>The id a session is stored under in Redis: the hash of its token (old tokens are stored as they are).</summary>
     public static string GetSessionId(string sessionToken)
@@ -128,14 +106,8 @@ public sealed class HubConnectionTracker
 
 public sealed class TrackedHubConnection
 {
-    private readonly Lock _lock = new();
-
-    // 0 means "not validated": Stopwatch timestamps are never 0 in practice, and a false "not validated"
-    // only costs one extra check.
+    // 0 means "not validated": Stopwatch timestamps are never 0 in practice.
     private long _lastValidated;
-
-    // Bumped by every invalidation, so a check that read the database before one cannot be recorded after it.
-    private long _generation;
 
     public TrackedHubConnection(HubCallerContext context, Guid? userId, string? sessionId, Guid? apiTokenId)
     {
@@ -162,40 +134,14 @@ public sealed class TrackedHubConnection
         PasswordStamp = passwordStamp;
     }
 
-    /// <summary>Taken before a check reads the database, and handed to <see cref="TryMarkValidated"/> after.</summary>
-    public long Generation
-    {
-        get { lock (_lock) return _generation; }
-    }
-
     public bool WasValidatedWithin(TimeSpan interval)
     {
-        lock (_lock)
-        {
-            return _lastValidated != 0 && Stopwatch.GetElapsedTime(_lastValidated) < interval;
-        }
+        var lastValidated = Interlocked.Read(ref _lastValidated);
+        return lastValidated != 0 && Stopwatch.GetElapsedTime(lastValidated) < interval;
     }
 
-    /// <summary>Records a successful check, unless the connection was invalidated since it started.</summary>
-    /// <param name="generation">The <see cref="Generation"/> from before the check read the database.</param>
-    /// <returns>False when the check is stale and what it read must not be used.</returns>
-    public bool TryMarkValidated(long generation)
-    {
-        lock (_lock)
-        {
-            if (generation != _generation) return false;
+    public void MarkValidated() => Interlocked.Exchange(ref _lastValidated, Stopwatch.GetTimestamp());
 
-            _lastValidated = Stopwatch.GetTimestamp();
-            return true;
-        }
-    }
-
-    public void Invalidate()
-    {
-        lock (_lock)
-        {
-            _generation++;
-            _lastValidated = 0;
-        }
-    }
+    /// <summary>Makes the next call check the connection again.</summary>
+    public void ResetValidation() => Interlocked.Exchange(ref _lastValidated, 0);
 }

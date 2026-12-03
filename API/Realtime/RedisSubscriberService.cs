@@ -93,33 +93,9 @@ public sealed class RedisSubscriberService : IHostedService, IAsyncDisposable
         if (channelName is null || !channelName.StartsWith(RedisChannels.ApiTokenUpdatePrefix, StringComparison.Ordinal)) return;
         if (!Guid.TryParse(channelName.AsSpan(RedisChannels.ApiTokenUpdatePrefix.Length), out var tokenId)) return;
 
-        // Most token changes concern no connection on this instance: no database round trip for those.
-        if (!_hubConnections.HasApiTokenConnections(tokenId)) return;
-
-        OsTask.Run(() => ApplyApiTokenUpdate(tokenId));
-    }
-
-    /// <summary>
-    /// The same channel announces an edit and a deletion, so look: a token that is gone closes its
-    /// connections, one that changed makes them read it again on their next call.
-    /// </summary>
-    private async Task ApplyApiTokenUpdate(Guid tokenId)
-    {
-        await using var db = await _dbContextFactory.CreateDbContextAsync();
-
-        var stillValid = await db.ApiTokens.AnyAsync(x =>
-            x.Id == tokenId &&
-            (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
-            x.User.UserDeactivation == null);
-
-        if (stillValid)
-        {
-            _hubConnections.InvalidateApiToken(tokenId);
-            return;
-        }
-
+        // An edit or pause closes the connections too: the client reconnects with the token as it is now.
         var closed = _hubConnections.AbortApiToken(tokenId);
-        _logger.LogDebug("Closed {Count} hub connection(s) of revoked API token [{TokenId}]", closed, tokenId);
+        if (closed > 0) _logger.LogDebug("Closed {Count} hub connection(s) of changed API token [{TokenId}]", closed, tokenId);
     }
 
     private void HandleKeyExpired(RedisChannel _, RedisValue message)

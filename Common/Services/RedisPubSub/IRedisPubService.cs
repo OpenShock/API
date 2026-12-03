@@ -22,7 +22,7 @@ public interface IRedisPubService
 
     /// <summary>
     /// A login session was deleted. Notifies every instance so open connections that authenticated with it
-    /// are closed. Best-effort: a connection that misses it is caught by its next periodic check.
+    /// are closed.
     /// </summary>
     /// <param name="sessionId">The id the session was stored under.</param>
     Task SendSessionRevoked(string sessionId);

@@ -7,26 +7,20 @@ public sealed class TrackedHubConnectionTests
     private static TrackedHubConnection Create() => new(null!, Guid.NewGuid(), sessionId: null, apiTokenId: Guid.NewGuid());
 
     [Test]
-    public async Task TryMarkValidated_RecordsTheCheck()
+    public async Task NewConnection_IsNotValidated()
     {
         var connection = Create();
 
-        await Assert.That(connection.TryMarkValidated(connection.Generation)).IsTrue();
-        await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsTrue();
+        await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsFalse();
     }
 
     [Test]
-    public async Task TryMarkValidated_AfterAnInvalidation_DiscardsTheStaleCheck()
+    public async Task MarkValidated_RecordsTheCheck()
     {
         var connection = Create();
-        connection.TryMarkValidated(connection.Generation);
+        connection.MarkValidated();
 
-        var generation = connection.Generation;
-        connection.Invalidate();
-
-        await Assert.That(connection.TryMarkValidated(generation)).IsFalse();
-        await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsFalse();
-
-        await Assert.That(connection.TryMarkValidated(connection.Generation)).IsTrue();
+        await Assert.That(connection.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsTrue();
     }
+
 }

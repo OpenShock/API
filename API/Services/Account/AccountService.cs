@@ -76,23 +76,6 @@ public sealed class AccountService : IAccountService
         }
     }
 
-    /// <summary>
-    /// Tells every instance the account may no longer be used, so its open connections are closed, the ones
-    /// that authenticated with an API token included. Deliberately swallows failures: the change is already
-    /// committed, and a connection that misses the message is caught by its next periodic check.
-    /// </summary>
-    private async Task NotifyUserAuthRevokedAsync(Guid userId)
-    {
-        try
-        {
-            await _redisPubService.SendUserAuthRevoked(userId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to announce revoked access for user ID: [{Id}]; open connections close on their next check", userId);
-        }
-    }
-
     private async Task<bool> IsPrivilegedAsync(Guid userId, CancellationToken cancellationToken)
     {
         // Queries over the role_type[] column cannot be translated, so the roles are checked here.
@@ -398,7 +381,7 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await _redisPubService.SendUserAuthRevoked(userId);
 
         // Remove all login sessions
         await _sessionService.DeleteSessionsByUserIdAsync(userId);
@@ -484,7 +467,7 @@ public sealed class AccountService : IAccountService
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await _redisPubService.SendUserAuthRevoked(userId);
 
         return new Success();
     }

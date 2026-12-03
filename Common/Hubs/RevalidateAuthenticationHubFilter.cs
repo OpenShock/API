@@ -26,9 +26,8 @@ namespace OpenShock.Common.Hubs;
 /// <see cref="HubRevalidationOptions.Interval"/> per connection, and never for an idle one.
 /// </para>
 /// <para>
-/// For an API token the row read here is handed to the hub method through
-/// <see cref="HubCallerContextExtensions.GetCurrentApiToken"/>. A change to the token invalidates the
-/// connection's last check, so its permissions, pause state and control limits are read again on the next call.
+/// Any change to an API token closes its connections, so a client picks up new permissions, pause state and
+/// control limits when it reconnects.
 /// </para>
 /// </remarks>
 public sealed class RevalidateAuthenticationHubFilter : IHubFilter
@@ -96,31 +95,15 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
         return await next(invocationContext);
     }
 
-    /// <summary>
-    /// Checks the connection against the database and records the result. A check that raced an invalidation
-    /// (an API token edit) read the old row, so it is thrown away and done again.
-    /// </summary>
+    /// <summary>Checks the connection against the database and records the result.</summary>
     private static async Task<bool> ValidateAsync(HubCallerContext context, TrackedHubConnection? tracked, IServiceProvider services)
     {
-        const int maxAttempts = 3;
+        if (!await IsStillAuthenticated(context, services)) return false;
 
-        for (var attempt = 1; ; attempt++)
-        {
-            var generation = tracked?.Generation ?? 0;
+        if (tracked?.PublicShareId is { } publicShareId && !await IsPublicShareStillAccessible(publicShareId, tracked.PasswordStamp, context, services)) return false;
 
-            var (valid, apiToken) = await IsStillAuthenticated(context, services);
-            if (!valid) return false;
-
-            if (tracked?.PublicShareId is { } publicShareId && !await IsPublicShareStillAccessible(publicShareId, tracked.PasswordStamp, context, services)) return false;
-
-            if (tracked is null || tracked.TryMarkValidated(generation))
-            {
-                if (apiToken is not null) context.Items[HubCallerContextExtensions.CurrentApiTokenKey] = apiToken;
-                return true;
-            }
-
-            if (attempt == maxAttempts) throw new HubException("Authentication changed while it was checked, try again");
-        }
+        tracked?.MarkValidated();
+        return true;
     }
 
     /// <summary>
@@ -138,44 +121,41 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
             x.PasswordStamp == passwordStamp, context.ConnectionAborted);
     }
 
-    private static async Task<(bool Valid, ApiToken? ApiToken)> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)
+    private static async Task<bool> IsStillAuthenticated(HubCallerContext context, IServiceProvider services)
     {
         var user = context.User;
 
         // Anonymous connection (a public share guest): nothing was granted that could have been revoked.
-        if (user is null) return (true, null);
+        if (user is null) return true;
 
         if (user.HasOpenShockApiTokenIdentity())
         {
-            if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return (false, null);
+            if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return false;
 
             var db = services.GetRequiredService<OpenShockContext>();
-            var token = await db.ApiTokens
-                .AsNoTracking()
-                .FirstOrDefaultAsync(x =>
-                    x.Id == tokenId &&
-                    (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
-                    x.User.UserDeactivation == null, context.ConnectionAborted);
-            return (token is not null, token);
+            return await db.ApiTokens.AnyAsync(x =>
+                x.Id == tokenId &&
+                (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow) &&
+                x.User.UserDeactivation == null, context.ConnectionAborted);
         }
 
         if (user.TryGetOpenShockUserIdentity() is { } identity)
         {
-            if (context.GetHttpContext() is not { } httpContext || !httpContext.TryGetUserSessionToken(out var sessionToken)) return (false, null);
+            if (context.GetHttpContext() is not { } httpContext || !httpContext.TryGetUserSessionToken(out var sessionToken)) return false;
 
             // Sessions are deleted on logout, on deactivation and on a password reset.
             var sessionService = services.GetRequiredService<ISessionService>();
             var session = await sessionService.GetSessionByTokenAsync(sessionToken);
-            if (session is null || session.UserId != identity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier)) return (false, null);
+            if (session is null || session.UserId != identity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier)) return false;
 
             // That deletion happens in Redis after the database commit and can fail, leaving the session
             // behind. The account itself is the authority, as it is when a session authenticates a request.
             var db = services.GetRequiredService<OpenShockContext>();
             var active = await db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, context.ConnectionAborted);
-            return (active, null);
+            return active;
         }
 
-        return (true, null);
+        return true;
     }
 }
 
@@ -187,16 +167,4 @@ public sealed class HubRevalidationOptions
     /// when an API token expired on its own.
     /// </summary>
     public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(1);
-}
-
-public static class HubCallerContextExtensions
-{
-    internal static readonly object CurrentApiTokenKey = new();
-
-    /// <summary>
-    /// The API token this connection authenticated with, as it was in the database when the connection was
-    /// last checked. Null for a session or anonymous connection.
-    /// </summary>
-    public static ApiToken? GetCurrentApiToken(this HubCallerContext context)
-        => context.Items.TryGetValue(CurrentApiTokenKey, out var token) ? token as ApiToken : null;
 }
