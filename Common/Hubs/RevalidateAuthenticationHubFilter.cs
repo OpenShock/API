@@ -100,7 +100,8 @@ public sealed class RevalidateAuthenticationHubFilter : IHubFilter
     {
         if (!await IsStillAuthenticated(context, services)) return false;
 
-        if (tracked?.PublicShareId is { } publicShareId && !await IsPublicShareStillAccessible(publicShareId, tracked.PasswordStamp, context, services)) return false;
+        if ((tracked ?? HubConnectionTracker.GetPublicShareConnection(context)) is { PublicShareId: { } publicShareId } shareConnection
+            && !await IsPublicShareStillAccessible(publicShareId, shareConnection.PasswordStamp, context, services)) return false;
 
         tracked?.MarkValidated();
         return true;

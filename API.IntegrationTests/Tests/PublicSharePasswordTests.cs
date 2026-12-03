@@ -114,8 +114,9 @@ public sealed class PublicSharePasswordTests
 
         for (var i = 0; i < PublicShareAccessService.MaxFailedAttempts; i++)
         {
-            await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock",
+            var wrong = await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock",
                 TestHelper.JsonContent(new { password = "nope-nope" }));
+            await Assert.That(wrong.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
         }
 
         var response = await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock",
@@ -322,6 +323,11 @@ public sealed class PublicSharePasswordTests
 
         await AssertCannotConnectAsync(shareId, unlockToken: null);
         await AssertCannotConnectAsync(shareId, unlockToken: "not-a-real-token-not-a-real-tok");
+
+        // The same route admits a valid token, so the rejections above came from the password check.
+        using var visitor = WebApplicationFactory.CreateClient();
+        await using var connection = await ConnectAsync(shareId, await Unlock(visitor, shareId, Password));
+        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
 
     [Test]
@@ -406,6 +412,8 @@ public sealed class PublicSharePasswordTests
         using var visitor = WebApplicationFactory.CreateClient();
         var token = await Unlock(visitor, shareId, Password);
         await using var connection = await ConnectAsync(shareId, token);
+        // Checked once here, so the call below has to be a re-check.
+        await connection.InvokeAsync("Control", Array.Empty<Control>());
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
@@ -519,7 +527,24 @@ public sealed class PublicSharePasswordTests
         return json.RootElement.Clone();
     }
 
+    /// <summary>Connects and waits until the hub admitted the connection (it sends Welcome after its checks).</summary>
     private async Task<HubConnection> ConnectAsync(Guid shareId, string? unlockToken, string? sessionToken = null)
+    {
+        var (connection, welcomed) = BuildConnection(shareId, unlockToken, sessionToken);
+        try
+        {
+            await connection.StartAsync();
+            await welcomed.WaitAsync(TimeSpan.FromSeconds(30));
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private (HubConnection Connection, Task Welcomed) BuildConnection(Guid shareId, string? unlockToken, string? sessionToken = null)
     {
         var server = WebApplicationFactory.Server;
         var path = $"/1/hubs/share/link/{shareId}?name=Guest";
@@ -541,26 +566,23 @@ public sealed class PublicSharePasswordTests
             })
             .Build();
 
-        await connection.StartAsync();
-        return connection;
+        var welcomed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.On<JsonElement>("Welcome", _ => welcomed.TrySetResult());
+        return (connection, welcomed.Task);
     }
 
-    /// <summary>The server aborts a rejected connection right after the handshake, or the handshake fails.</summary>
+    /// <summary>
+    /// The handshake succeeds, then the hub rejects the connection in its admission checks: it closes without
+    /// being welcomed. Any other failure, such as a broken route, fails the test.
+    /// </summary>
     private async Task AssertCannotConnectAsync(Guid shareId, string? unlockToken)
     {
-        HubConnection? connection = null;
-        try
-        {
-            connection = await ConnectAsync(shareId, unlockToken);
-        }
-        catch
-        {
-            return;
-        }
-
+        var (connection, welcomed) = BuildConnection(shareId, unlockToken);
         await using (connection)
         {
+            await connection.StartAsync();
             await AssertConnectionClosesAsync(connection);
+            await Assert.That(welcomed.IsCompleted).IsFalse();
         }
     }
 

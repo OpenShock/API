@@ -61,8 +61,17 @@ public sealed class HubConnectionTracker
         tracked.AttachPublicShare(publicShareId, passwordStamp);
         // A logged in connection was already checked, but not against the share: the next call has to.
         tracked.ResetValidation();
+        // Kept on the connection too: a revocation untracks it, and its queued calls still have to be checked
+        // against the share while they drain.
+        context.Items[PublicShareConnectionKey] = tracked;
         return tracked;
     }
+
+    /// <summary>The public share connection as it was tracked, also after a revocation untracked it.</summary>
+    public static TrackedHubConnection? GetPublicShareConnection(HubCallerContext context)
+        => context.Items.TryGetValue(PublicShareConnectionKey, out var tracked) ? tracked as TrackedHubConnection : null;
+
+    private static readonly object PublicShareConnectionKey = new();
 
     public void Untrack(string connectionId) => _connections.TryRemove(connectionId, out _);
 
