@@ -94,17 +94,12 @@ public static class OpenShockServiceHelper
     public static IServiceCollection AddOpenShockDB(this IServiceCollection services, DatabaseOptions options)
     {
         // <---- Postgres EF Core ---->
-        services.AddDbContextPool<OpenShockContext>(builder =>
-            OpenShockContext.ConfigureOptionsBuilder(builder, options.Conn, options.Debug));
+        // One pool of contexts. The factory hands them out, and the scoped context a request injects is
+        // one of them, returned to the pool when its scope ends. Both are configured in one place, so a
+        // context from the factory maps the enums and JSON the same way an injected one does.
         services.AddPooledDbContextFactory<OpenShockContext>(builder =>
-        {
-            builder.UseNpgsql(options.Conn);
-            if (options.Debug)
-            {
-                builder.EnableSensitiveDataLogging();
-                builder.EnableDetailedErrors();
-            }
-        });
+            OpenShockContext.ConfigureOptionsBuilder(builder, options.Conn, options.Debug));
+        services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<OpenShockContext>>().CreateDbContext());
 
         // Readiness for the database we just registered. Deliberately its own connection rather than
         // the pooled EF context: this must answer "is Postgres up", not "is EF's pool warm".
