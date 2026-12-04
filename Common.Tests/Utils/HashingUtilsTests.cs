@@ -180,4 +180,24 @@ public sealed class HashingUtilsTests
         // Whether verified depends on bcrypt, but NeedsRehash should be true
         await Assert.That(result.NeedsRehash).IsTrue();
     }
+
+    // --- VerifyPasswordFake ---
+
+    // The delay faked for an account that does not exist is drawn from how long real checks took. It has
+    // to stay in their range: recorded in the wrong unit it once came out a hundred times longer, so a
+    // sign-in with an unknown name hung for the better part of a minute.
+    [Test]
+    public async Task VerifyPasswordFake_TakesAboutAsLongAsARealCheck_NotAHundredTimesLonger()
+    {
+        var hash = HashingUtils.HashPassword("SomePassword123#");
+        var realCheck = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 5; i++) HashingUtils.VerifyPassword("SomePassword123#", hash);
+        var slowestRealCheck = realCheck.Elapsed;
+
+        var fake = System.Diagnostics.Stopwatch.StartNew();
+        await HashingUtils.VerifyPasswordFake();
+
+        // Five real checks together are far more than one faked one should ever take, with room for noise.
+        await Assert.That(fake.Elapsed).IsLessThan(slowestRealCheck * 3 + TimeSpan.FromSeconds(1));
+    }
 }
