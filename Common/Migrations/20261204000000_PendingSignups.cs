@@ -80,7 +80,8 @@ public partial class _20261204000000_PendingSignups : Migration
         // API token, and any with more than one OAuth identity. An unactivated account cannot sign in and
         // should own nothing, and a second identity can only be linked while signed in, so the latter
         // should not exist, and are not something to delete unseen if they do: a pending signup carries one
-        // identity, the others would be lost.
+        // identity, the others would be lost. The same goes for an account with neither a password nor an
+        // identity: there is nothing to resume it with, so it is not moved, and only what was moved is deleted.
         migrationBuilder.Sql("""
             WITH unactivated AS (
                 SELECT u.id, u.email, u.name, u.password_hash, u.created_by_automation_token_id
@@ -104,8 +105,9 @@ public partial class _20261204000000_PendingSignups : Migration
                     LIMIT 1
                 ) AS c ON TRUE
                 WHERE NULLIF(u.password_hash, '') IS NOT NULL OR c.provider_key IS NOT NULL
+                RETURNING id
             )
-            DELETE FROM users AS u USING unactivated AS p WHERE u.id = p.id;
+            DELETE FROM users AS u USING moved AS m WHERE u.id = m.id;
             """);
     }
 

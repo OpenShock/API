@@ -15,6 +15,12 @@ public static class TransactionLockExtensions
     /// ask for the same name. It is released when the transaction commits or rolls back, and asking again
     /// inside the same transaction succeeds. The name is hashed to the 64 bit key such a lock takes, so two
     /// names can in theory collide; that costs a refusal that was not needed, never a missed lock.
+    /// <para>
+    /// Names are told apart the way the database tells usernames and addresses apart (the <c>ndcoll</c>
+    /// collation: case and the different ways of writing one accented letter do not matter), because the
+    /// hash of a text under such a collation is the hash of what it compares as. So two spellings the
+    /// database would treat as one value ask for the same lock, without the caller having to fold them.
+    /// </para>
     /// </remarks>
     /// <param name="database"></param>
     /// <param name="name">What to lock. Prefix it with its purpose so unrelated uses cannot meet.</param>
@@ -28,7 +34,7 @@ public static class TransactionLockExtensions
 
         // SqlQuery reads a scalar from a column named Value.
         return await database
-            .SqlQuery<bool>($"""SELECT pg_try_advisory_xact_lock(hashtextextended({name}, 0)) AS "Value" """)
+            .SqlQuery<bool>($"""SELECT pg_try_advisory_xact_lock(hashtextextended({name} COLLATE "ndcoll", 0)) AS "Value" """)
             .SingleAsync(cancellationToken);
     }
 

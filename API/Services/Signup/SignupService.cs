@@ -45,7 +45,7 @@ public sealed class SignupService : ISignupService
     public static string ActivationEmailLockName(string email) => "activation-email:" + email;
 
     /// <summary>Name of the transaction lock that serializes everyone taking one username.</summary>
-    private static string UsernameLockName(string username) => "signup-username:" + username.ToLowerInvariant();
+    private static string UsernameLockName(string username) => "signup-username:" + username;
 
     /// <inheritdoc />
     public async Task<SignupResult> SignUpAsync(string email, string username, string password, CancellationToken cancellationToken = default)

@@ -26,7 +26,7 @@ var builder = OpenShockApplication.CreateDefaultBuilder<Program>(args);
 var redisOptions = builder.RegisterRedisOptions();
 var databaseOptions = builder.RegisterDatabaseOptions();
 builder.RegisterMetricsOptions();
-builder.RegisterFrontendOptions();
+var frontendOptions = builder.RegisterFrontendOptions();
 builder.RegisterGeoOptions();
 builder.RegisterAccountOptions();
 // The API never sends mail, but it must know whether anything ever will: with mail disabled there is
@@ -39,7 +39,20 @@ builder.Services
     .AddOpenShockServices(auth =>
     {
         auth.AddCookie(OAuthConstants.FlowScheme, o => {
-            o.Cookie.Name = OAuthConstants.FlowCookieName;
+            // The flow cookie says which provider identity the browser just signed in with, so it must not be
+            // one a sibling subdomain can plant: someone could put their own there and send a visitor through
+            // the handoff with it. Over HTTPS it gets the __Host- prefix, which browsers only accept from this
+            // exact host, and the unprefixed name is not read at all.
+            if (frontendOptions.CookieSecure)
+            {
+                o.Cookie.Name = OAuthConstants.FlowSecureCookieName;
+                o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                o.Cookie.Path = "/";
+            }
+            else
+            {
+                o.Cookie.Name = OAuthConstants.FlowCookieName;
+            }
             o.ExpireTimeSpan = TimeSpan.FromMinutes(10);
             o.SlidingExpiration = false;
         });

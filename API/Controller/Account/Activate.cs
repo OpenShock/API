@@ -71,6 +71,7 @@ public sealed partial class AccountController
     /// <response code="400">This browser holds no pending signup</response>
     [HttpGet("activate")]
     [ApiVersion(1)]
+    [TrustedOrigin]
     [ResponseCache(NoStore = true)]
     [ProducesResponseType<PendingActivationResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // AccountActivationNotFound

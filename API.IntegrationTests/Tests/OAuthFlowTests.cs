@@ -43,6 +43,25 @@ public sealed class OAuthFlowTests
         await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
     }
 
+    // Over HTTPS the flow cookie only counts under its __Host- name, which a browser accepts from this
+    // host alone. Under the plain name it is what a sibling subdomain could have planted.
+    [Test]
+    public async Task Handoff_FlowCookieWithoutHostPrefix_IsIgnored()
+    {
+        var externalId = NewExternalId();
+        var email = TestHelper.UniqueEmail("oauth-handoff-planted");
+        await CreatePendingOAuthSignupAsync(email, "oauthhandoffplanted", externalId);
+        var planted = MintFlowCookie(externalId).Replace(OAuthConstants.FlowSecureCookieName + "=", OAuthConstants.FlowCookieName + "=");
+
+        using var client = CreateClient();
+        var response = await HandoffAsync(client, planted);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
+        await Assert.That(response.Headers.Location!.ToString()).Contains("oauthFlowNotStarted");
+        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
+    }
+
     // The identity that started a signup, coming back: it holds the signup's credential, so this browser
     // holds the signup from now on. It is still not signed in, the address was never shown to be theirs.
     [Test]

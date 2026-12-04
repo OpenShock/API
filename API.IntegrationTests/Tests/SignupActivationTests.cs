@@ -907,6 +907,46 @@ public sealed class SignupActivationTests
         await Assert.That((await FindByEmailAsync(WebApplicationFactory, email)).Count).IsEqualTo(0);
     }
 
+    // Reading is refused as well: the answer says which address and username the signup is for.
+    [Test]
+    public async Task GetPendingActivation_FromAPageThatIsNotTheFrontend_Returns403()
+    {
+        var email = TestHelper.UniqueEmail("origin-status");
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("originstatus"));
+
+        using var client = CreateClient();
+        var request = new HttpRequestMessage(HttpMethod.Get, "/1/account/activate");
+        request.Headers.Add("Cookie", MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+        request.Headers.Add("Origin", "https://evil.openshock.app");
+        var response = await client.SendAsync(request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await response.Content.ReadAsStringAsync()).DoesNotContain(email);
+    }
+
+    // The database treats a name in another case, or with an accented letter written another way, as the
+    // same username. They have to be the same lock too, or two requests could each take "the" name at the
+    // same moment.
+    [Test]
+    [Arguments("caf\u00e9", "cafe\u0301")]
+    [Arguments("caf\u00e9", "CAF\u00c9")]
+    public async Task UsernameLock_NameTheDatabaseTreatsAsTheSame_IsTheSameLock(string held, string asked)
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+
+        await using var holderScope = WebApplicationFactory.Services.CreateAsyncScope();
+        var holder = holderScope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await using var holderTransaction = await holder.Database.BeginTransactionAsync();
+        await Assert.That(await holder.Database.TryLockForTransactionAsync("lock-test:" + held + suffix)).IsTrue();
+
+        await using var otherScope = WebApplicationFactory.Services.CreateAsyncScope();
+        var other = otherScope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await using var otherTransaction = await other.Database.BeginTransactionAsync();
+
+        await Assert.That(await other.Database.TryLockForTransactionAsync("lock-test:" + asked + suffix)).IsFalse();
+        await Assert.That(await other.Database.TryLockForTransactionAsync("lock-test:other" + suffix)).IsTrue();
+    }
+
     [Test]
     public async Task Activate_FromAPageThatIsNotTheFrontend_Returns403_AndCreatesNoAccount()
     {
