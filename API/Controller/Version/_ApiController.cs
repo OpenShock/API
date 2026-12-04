@@ -10,6 +10,7 @@ using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
 using OpenShock.Common.Options;
 using OpenShock.Internal.Common.Utils;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.Version;
 
@@ -19,6 +20,7 @@ namespace OpenShock.API.Controller.Version;
 /// </summary>
 [ApiController]
 [Tags("Meta")]
+[OpenApiAudience(OpenApiAudience.Sdk)]
 [Route("/{version:apiVersion}")]
 public sealed partial class VersionController : OpenShockControllerBase
 {

@@ -8,6 +8,7 @@ using OpenShock.Common.Errors;
 using OpenShock.Common.Models;
 using OpenShock.Common.Redis;
 using OpenShock.Internal.Common.Problems;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.Device;
 
@@ -23,6 +24,7 @@ public sealed partial class DeviceController
     [HttpGet("pair/{pairCode}", Name = "Pair")]
     [ApiVersion(1)]
     [AllowAnonymous]
+    [OpenApiAudience(OpenApiAudience.Sdk)]
     [EnableRateLimiting("auth")]
     [EndpointName("PairDeviceByCode")]
     [ProducesResponseType<LegacyDataResponse<string>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
 using OpenShock.Common.HealthChecks;
 using OpenShock.Common.Middleware;
+using OpenShock.Common.OpenApi;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Options;
 using OpenShock.Common.Redis;
@@ -27,7 +28,8 @@ namespace OpenShock.Common;
 
 public static class OpenShockMiddlewareHelper
 {
-    public static async Task<IApplicationBuilder> UseCommonOpenShockMiddleware(this WebApplication app, string? pathBase = null)
+    public static async Task<IApplicationBuilder> UseCommonOpenShockMiddleware(this WebApplication app, string? pathBase = null,
+        bool openApiAudienceDocuments = false)
     {
         // Networks allowed to reach the operational endpoints (metrics, health). Defaults to the
         // private ranges, so in-cluster scrapers and container probes work without configuration.
@@ -136,12 +138,18 @@ public static class OpenShockMiddlewareHelper
         });
         
         app.MapOpenApi(OpenShockServiceHelper.OpenApiDocumentPath);
+        // The complete frontend document, which only a host that registered it asks for (see OpenApiAudiences)
+        if (openApiAudienceDocuments) app.MapOpenApi(OpenApiAudiences.DocumentPathPattern);
 
         app.MapScalarApiReference("/scalar/viewer", options =>
-                options
-                    .WithOpenApiRoutePattern(OpenShockServiceHelper.OpenApiDocumentPath)
-                    .AddDocument(OpenShockServiceHelper.OpenApiDocumentName, "OpenShock API")
-                );
+        {
+            options
+                .WithOpenApiRoutePattern(OpenShockServiceHelper.OpenApiDocumentPath)
+                .AddDocument(OpenShockServiceHelper.OpenApiDocumentName, "OpenShock API (SDK)", isDefault: true);
+
+            if (openApiAudienceDocuments)
+                options.AddDocument(OpenApiAudiences.FrontendDocumentName, "OpenShock API (complete, frontend)", OpenApiAudiences.DocumentPathPattern);
+        });
         
         // Reports whether every dependency this host needs to serve is reachable. The LCG gates its
         // self-onlining on the same set, so a probe sees exactly what the gateway acts on.

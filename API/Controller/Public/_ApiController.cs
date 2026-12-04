@@ -1,10 +1,12 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using OpenShock.Common;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.Public;
 
 [ApiController]
+[OpenApiAudience(OpenApiAudience.Sdk)]
 [Route("/{version:apiVersion}/public")]
 public sealed partial class PublicController : OpenShockControllerBase
 {

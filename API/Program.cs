@@ -15,6 +15,7 @@ using OpenShock.API.Services.UserService;
 using OpenShock.Common;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Hubs;
+using OpenShock.Common.OpenApi;
 using OpenShock.Common.Services;
 using OpenShock.Common.Services.Device;
 using OpenShock.Common.Services.Ota;
@@ -137,8 +138,10 @@ builder.Services
     })
     .AddOpenShockSignalR(redisOptions);
 
-// XML documentation comments are applied by a source generator that intercepts this call, so it has to be made here in the host
-builder.Services.AddOpenApi(OpenShockServiceHelper.OpenApiDocumentName, OpenShockServiceHelper.ConfigureOpenApi);
+// XML documentation comments are applied by a source generator that intercepts these calls, so they have to be made here in the host.
+// The SDK document (the default, served at /openapi.json) has what third-party clients call; the frontend document has everything.
+builder.Services.AddOpenApi(OpenShockServiceHelper.OpenApiDocumentName, OpenApiAudiences.ConfigureSdkDocument);
+builder.Services.AddOpenApi(OpenApiAudiences.FrontendDocumentName, OpenApiAudiences.ConfigureFrontendDocument);
 
 builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IControlSender, ControlSender>();
@@ -168,7 +171,7 @@ if (args.Contains("migrate"))
 // shared host). Empty by default -> served at root, unchanged behavior.
 var apiPathBase = builder.Configuration.GetValue<string>("OpenShock:Api:PathBase");
 
-await app.UseCommonOpenShockMiddleware(apiPathBase);
+await app.UseCommonOpenShockMiddleware(apiPathBase, openApiAudienceDocuments: true);
 
 if (!databaseOptions.SkipMigration)
 {
