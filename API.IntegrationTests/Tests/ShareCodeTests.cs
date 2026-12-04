@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -81,7 +82,7 @@ public sealed class ShareCodeTests
             var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
             var users = Enumerable.Range(0, ApiHardLimits.MaxUserSharesPerShocker).Select(_ =>
             {
-                var name = TestHelper.UniqueUsername("sharecapfill");
+                var name = UniqueNames.Username("sharecapfill");
                 return new User { Id = Guid.CreateVersion7(), Name = name, Email = $"{name}@test.org", PasswordHash = "x" };
             }).ToArray();
             db.Users.AddRange(users);
@@ -106,7 +107,7 @@ public sealed class ShareCodeTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private async Task<Guid> CreateShareCode(Guid shockerId, ShockerShareCode? code)
     {

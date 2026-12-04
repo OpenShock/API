@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -46,7 +47,7 @@ public sealed class AuthorizationTests
     [Arguments("POST", "/1/tokens")]
     public async Task ApiToken_OnSessionOnlyEndpoint_Returns401(string method, string url)
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("apitoksess"), TestHelper.UniqueEmail("apitoksess"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("apitoksess"), UniqueNames.Email("apitoksess"), Password);
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "SessionOnlyTest", [.. Enum.GetValues<PermissionType>()]);
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
@@ -80,7 +81,7 @@ public sealed class AuthorizationTests
     [Test]
     public async Task HubToken_OnSessionOnlyEndpoint_Returns401()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("hubwrong"), TestHelper.UniqueEmail("hubwrong"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("hubwrong"), UniqueNames.Email("hubwrong"), Password);
         var (_, hubToken) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, userId, "WrongHub");
         using var client = TestHelper.CreateHubTokenClient(WebApplicationFactory, hubToken);
 
@@ -230,7 +231,7 @@ public sealed class AuthorizationTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private HttpClient CreateSessionAndApiTokenClient(string sessionToken, string apiToken)
     {

@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -20,8 +21,8 @@ public sealed class MailDisabledTests
     public async Task V2Signup_MailDisabled_ActivatesAccount_EnqueuesNoEmail_AndCanLogInImmediately()
     {
         using var client = WebApplicationFactory.CreateClient();
-        var email = TestHelper.UniqueEmail("mail-disabled");
-        var username = TestHelper.UniqueUsername("maildisabled");
+        var email = UniqueNames.Email("mail-disabled");
+        var username = UniqueNames.Username("maildisabled");
 
         var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
         {

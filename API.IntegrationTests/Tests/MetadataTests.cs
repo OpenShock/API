@@ -1,6 +1,7 @@
 ﻿using System.Net;
 using System.Text.Json;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -38,7 +39,7 @@ public sealed class MetadataTests
     [Test]
     public async Task GetMetadata_WithSession_ReportsUserAuthenticated()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("metadata"), TestHelper.UniqueEmail("metadata"), "SecurePassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("metadata"), UniqueNames.Email("metadata"), "SecurePassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         using var doc = JsonDocument.Parse(await client.GetStringAsync("/1"));

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -47,5 +48,5 @@ public sealed class SessionsTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), "SecurePassword123#");
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), "SecurePassword123#");
 }

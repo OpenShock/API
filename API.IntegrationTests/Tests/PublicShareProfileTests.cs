@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -14,8 +15,8 @@ public sealed class PublicShareProfileTests
 
     private async Task<(AuthenticatedUser User, HttpClient Client)> CreateUser(string prefix)
     {
-        var username = TestHelper.UniqueUsername(prefix);
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, TestHelper.UniqueEmail(prefix), "SecurePassword123#");
+        var username = UniqueNames.Username(prefix);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, UniqueNames.Email(prefix), "SecurePassword123#");
         return (user, TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken));
     }
 

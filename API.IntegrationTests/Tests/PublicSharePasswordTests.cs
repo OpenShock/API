@@ -1,3 +1,4 @@
+using OpenShock.IntegrationTests.Shared;
 using StackExchange.Redis;
 using System.Net;
 using System.Text.Json;
@@ -253,8 +254,8 @@ public sealed class PublicSharePasswordTests
     public async Task SettingThePassword_OfSomeoneElsesShare_Returns404()
     {
         var (_, shareId) = await CreateShareWithShocker("pwforeign", password: null);
-        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("pwforeigno"),
-            TestHelper.UniqueEmail("pwforeigno"), "SecurePassword123#");
+        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("pwforeigno"),
+            UniqueNames.Email("pwforeigno"), "SecurePassword123#");
         using var otherClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, other.SessionToken);
 
         var response = await otherClient.PutAsync($"/1/shares/links/{shareId}/password",
@@ -379,7 +380,7 @@ public sealed class PublicSharePasswordTests
     {
         var (_, shareId) = await CreateShareWithShocker("pwhublogout", password: null);
         var visitor = await TestHelper.CreateAndLoginUser(WebApplicationFactory,
-            TestHelper.UniqueUsername("pwhublogoutv"), TestHelper.UniqueEmail("pwhublogoutv"), "SecurePassword123#");
+            UniqueNames.Username("pwhublogoutv"), UniqueNames.Email("pwhublogoutv"), "SecurePassword123#");
         await using var connection = await ConnectAsync(shareId, unlockToken: null, sessionToken: visitor.SessionToken);
 
         using var visitorClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, visitor.SessionToken);
@@ -394,7 +395,7 @@ public sealed class PublicSharePasswordTests
     {
         var (owner, shareId) = await CreateShareWithShocker("pwhubownerdeact", password: null);
         var visitor = await TestHelper.CreateAndLoginUser(WebApplicationFactory,
-            TestHelper.UniqueUsername("pwhubownerdeactv"), TestHelper.UniqueEmail("pwhubownerdeactv"), "SecurePassword123#");
+            UniqueNames.Username("pwhubownerdeactv"), UniqueNames.Email("pwhubownerdeactv"), "SecurePassword123#");
         await using var guestConnection = await ConnectAsync(shareId, unlockToken: null);
         await using var visitorConnection = await ConnectAsync(shareId, unlockToken: null, sessionToken: visitor.SessionToken);
 
@@ -413,8 +414,8 @@ public sealed class PublicSharePasswordTests
     private async Task<(AuthenticatedUser Owner, Guid ShareId)> CreateShareWithShocker(string prefix,
         string? password, string? slug = null)
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix),
-            TestHelper.UniqueEmail(prefix), "SecurePassword123#");
+        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix),
+            UniqueNames.Email(prefix), "SecurePassword123#");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id, "pw hub");
 
         var shockerId = Guid.CreateVersion7();

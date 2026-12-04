@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -78,7 +79,7 @@ public sealed class ShareLinksTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private static async Task<Guid> CreateShare(HttpClient client, string name)
     {

@@ -8,6 +8,7 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -30,7 +31,7 @@ public sealed class AutomationTokenTests
     {
         var (tokenId, secret) = await CreateAutomationTokenInDb();
         using var client = CreateAutomationClient(secret);
-        var email = TestHelper.UniqueEmail("autosignup");
+        var email = UniqueNames.Email("autosignup");
 
         var response = await PostSignupWithInvalidTurnstileAsync(client, "autosignup", email);
 
@@ -114,7 +115,7 @@ public sealed class AutomationTokenTests
     public async Task NormalApiToken_TokenIsHonored()
     {
         var (_, secret) = await CreateAutomationTokenInDb();
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("autonormalapi"), TestHelper.UniqueEmail("autonormalapi"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("autonormalapi"), UniqueNames.Email("autonormalapi"), Password);
         var (_, apiToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId);
 
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, apiToken);
@@ -131,8 +132,8 @@ public sealed class AutomationTokenTests
     public async Task Login_ForNormalAccount_BypassesTurnstileAndAudits()
     {
         var (_, secret) = await CreateAutomationTokenInDb();
-        var email = TestHelper.UniqueEmail("autologin");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("autologin"), email, Password);
+        var email = UniqueNames.Email("autologin");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("autologin"), email, Password);
         using var client = CreateAutomationClient(secret);
 
         var response = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
@@ -194,8 +195,8 @@ public sealed class AutomationTokenTests
     public async Task PasswordReset_ForNormalAccount_StartsResetAndAudits()
     {
         var (_, secret) = await CreateAutomationTokenInDb();
-        var email = TestHelper.UniqueEmail("autoreset");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("autoreset"), email, Password);
+        var email = UniqueNames.Email("autoreset");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("autoreset"), email, Password);
         using var client = CreateAutomationClient(secret);
 
         var response = await client.PostAsync("/2/account/password-reset", TestHelper.JsonContent(new
@@ -311,7 +312,7 @@ public sealed class AutomationTokenTests
     {
         var (tokenId, _) = await CreateAutomationTokenInDb();
         var createdId = await CreateUserCreatedByToken(tokenId, "autodelcreated", []);
-        var unrelatedId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("autodelunrelated"), TestHelper.UniqueEmail("autodelunrelated"), Password);
+        var unrelatedId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("autodelunrelated"), UniqueNames.Email("autodelunrelated"), Password);
         using var client = await CreateAdminClient("autodelete");
 
         var response = await client.DeleteAsync($"/1/admin/automationTokens/{tokenId}");
@@ -331,9 +332,9 @@ public sealed class AutomationTokenTests
     private static Task<HttpResponseMessage> PostSignupWithInvalidTurnstileAsync(HttpClient client, string prefix, string? email = null) =>
         client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
         {
-            username = TestHelper.UniqueUsername(prefix),
+            username = UniqueNames.Username(prefix),
             password = Password,
-            email = email ?? TestHelper.UniqueEmail(prefix),
+            email = email ?? UniqueNames.Email(prefix),
             turnstileResponse = "invalid-token"
         }));
 
@@ -364,7 +365,7 @@ public sealed class AutomationTokenTests
 
     private async Task<AuthenticatedUser> CreateUserWithRoles(string prefix, List<RoleType> roles)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -375,7 +376,7 @@ public sealed class AutomationTokenTests
 
     private async Task<Guid> CreateUserCreatedByToken(Guid tokenId, string prefix, List<RoleType> roles)
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();

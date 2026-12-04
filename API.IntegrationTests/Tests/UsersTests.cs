@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -16,8 +17,8 @@ public sealed class UsersTests
     [Test]
     public async Task GetSelf_ReturnsCurrentUserInfo()
     {
-        var username = TestHelper.UniqueUsername("userself");
-        var email = TestHelper.UniqueEmail("userself");
+        var username = UniqueNames.Username("userself");
+        var email = UniqueNames.Email("userself");
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, email, Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
@@ -40,9 +41,9 @@ public sealed class UsersTests
     [Test]
     public async Task LookupByName_ReturnsTheNamedUserWithoutTheirEmail_And404ForAnUnknownName()
     {
-        var targetName = TestHelper.UniqueUsername("lookupme");
-        var targetId = await TestHelper.CreateUserInDb(WebApplicationFactory, targetName, TestHelper.UniqueEmail("lookupme"), Password);
-        var caller = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("lookupcaller"), TestHelper.UniqueEmail("lookupcaller"), Password);
+        var targetName = UniqueNames.Username("lookupme");
+        var targetId = await TestHelper.CreateUserInDb(WebApplicationFactory, targetName, UniqueNames.Email("lookupme"), Password);
+        var caller = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("lookupcaller"), UniqueNames.Email("lookupcaller"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, caller.SessionToken);
 
         var response = await client.GetAsync($"/1/users/by-name/{targetName}");
@@ -53,7 +54,7 @@ public sealed class UsersTests
         await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo(targetName);
         await Assert.That(doc.RootElement.TryGetProperty("email", out _)).IsFalse();
 
-        var unknown = await client.GetAsync($"/1/users/by-name/{TestHelper.UniqueUsername("nobody")}");
+        var unknown = await client.GetAsync($"/1/users/by-name/{UniqueNames.Username("nobody")}");
         await Assert.That(unknown.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 }

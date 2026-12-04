@@ -25,6 +25,7 @@ namespace OpenShock.Cron.IntegrationTests;
 /// </summary>
 public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAsyncInitializer
 {
+    // Injected so the database is started and migrated before the host boots; the host reads PostgresFixture.ConnectionString.
     [ClassDataSource<PostgresFixture>(Shared = SharedType.PerTestSession)]
     public required PostgresFixture PostgreSql { get; init; }
 
@@ -63,7 +64,7 @@ public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAs
             { "ASPNETCORE_UNDER_INTEGRATION_TEST", "1" },
 
             // The shared fixture has already migrated the database
-            { "OPENSHOCK__DB__CONN", PostgreSql.ConnectionString },
+            { "OPENSHOCK__DB__CONN", PostgresFixture.ConnectionString },
             { "OPENSHOCK__DB__SKIPMIGRATION", "true" },
             { "OPENSHOCK__DB__DEBUG", "false" },
 

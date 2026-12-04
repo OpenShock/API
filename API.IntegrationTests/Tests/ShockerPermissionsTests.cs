@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -178,7 +179,7 @@ public sealed class ShockerPermissionsTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private static Task<HttpResponseMessage> SetLimits(HttpClient client, Guid shockerId, int? intensity, int? duration) =>
         SetPermissions(client, shockerId, shock: true, live: true, intensity, duration);

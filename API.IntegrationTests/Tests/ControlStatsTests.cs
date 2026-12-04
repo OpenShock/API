@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -18,8 +19,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task SendControl_IsCountedInStats_RightAway()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("stats"),
-            TestHelper.UniqueEmail("stats"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("stats"),
+            UniqueNames.Email("stats"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Stats Shocker");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
@@ -74,8 +75,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task LiveControl_IsCountedSeparately_WithRecordedPeakIntensity()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statslive"),
-            TestHelper.UniqueEmail("statslive"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statslive"),
+            UniqueNames.Email("statslive"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Live");
         var now = DateTime.UtcNow;
 
@@ -97,8 +98,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Insert_RetriedWithSameIds_IsCountedOnce()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsretry"),
-            TestHelper.UniqueEmail("statsretry"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsretry"),
+            UniqueNames.Email("statsretry"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, userId, "Retry");
         ShockerControlLog[] logs = [Log(userId, shockerId, userId, DateTime.UtcNow, live: true)];
 
@@ -115,8 +116,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Insert_ForOwnerDeletedBeforeFlush_IsDropped()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsgone"),
-            TestHelper.UniqueEmail("statsgone"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsgone"),
+            UniqueNames.Email("statsgone"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, userId, "Gone");
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
@@ -134,8 +135,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingShockers_KeepsTheirStats_CombinedIntoOneEntry()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsdel"),
-            TestHelper.UniqueEmail("statsdel"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsdel"),
+            UniqueNames.Email("statsdel"), Password);
         var shockerA = await CreateShocker(WebApplicationFactory, user.Id, "A");
         var shockerB = await CreateShocker(WebApplicationFactory, user.Id, "B");
         var kept = await CreateShocker(WebApplicationFactory, user.Id, "Kept");
@@ -172,10 +173,10 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingAController_KeepsTheirStats()
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsctlown"),
-            TestHelper.UniqueEmail("statsctlown"), Password);
-        var controllerId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsctl"),
-            TestHelper.UniqueEmail("statsctl"), Password);
+        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsctlown"),
+            UniqueNames.Email("statsctlown"), Password);
+        var controllerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsctl"),
+            UniqueNames.Email("statsctl"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, owner.Id, "Controlled");
 
         await Insert(WebApplicationFactory, Log(owner.Id, shockerId, controllerId, DateTime.UtcNow));
@@ -200,11 +201,11 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingTheOwner_DeletesTheirLogs_AndTheirStatsForControllers()
     {
-        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsownd"),
-            TestHelper.UniqueEmail("statsownd"), Password);
+        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsownd"),
+            UniqueNames.Email("statsownd"), Password);
         var controller = await TestHelper.CreateAndLoginUser(WebApplicationFactory,
-            TestHelper.UniqueUsername("statsownctl"),
-            TestHelper.UniqueEmail("statsownctl"), Password);
+            UniqueNames.Username("statsownctl"),
+            UniqueNames.Email("statsownctl"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, ownerId, "Owned");
 
         await Insert(WebApplicationFactory,
@@ -230,8 +231,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Stats_GroupsDaysInRequestedTimeZone_AndFiltersRange()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statstz"),
-            TestHelper.UniqueEmail("statstz"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statstz"),
+            UniqueNames.Email("statstz"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Tz");
         var day = MaterializedPast.Date;
 
@@ -256,8 +257,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Stats_HalfHourOffsetTimeZone_SplitsDaysAtLocalMidnight()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statskol"),
-            TestHelper.UniqueEmail("statskol"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statskol"),
+            UniqueNames.Email("statskol"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Kolkata");
         var day = MaterializedPast.Date;
 
@@ -283,8 +284,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Stats_InvalidTimeZoneOrRange_Returns400()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsbad"),
-            TestHelper.UniqueEmail("statsbad"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsbad"),
+            UniqueNames.Email("statsbad"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var badTz = await client.GetAsync("/1/users/self/control-stats?tz=Not/AZone");

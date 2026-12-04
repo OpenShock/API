@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -102,8 +103,8 @@ public sealed class PublicShareControlTests
 
     private async Task<(AuthenticatedUser Owner, Guid ShareId, Guid ShockerId)> CreateShareWithShocker(string prefix)
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix),
-            TestHelper.UniqueEmail(prefix), Password);
+        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix),
+            UniqueNames.Email(prefix), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, owner.Id, "Shared");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);

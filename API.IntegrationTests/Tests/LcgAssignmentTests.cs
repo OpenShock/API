@@ -7,6 +7,7 @@ using OpenShock.API.Models.Response;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis;
 using OpenShock.Common.Services.Geo;
+using OpenShock.IntegrationTests.Shared;
 using Redis.OM.Contracts;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -39,7 +40,7 @@ public sealed class LcgAssignmentTests
     [Before(Test)]
     public async Task Setup()
     {
-        _userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("lcg"), TestHelper.UniqueEmail("lcg"), "SecurePassword123#");
+        _userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("lcg"), UniqueNames.Email("lcg"), "SecurePassword123#");
         (_, _hubToken) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, _userId);
     }
 

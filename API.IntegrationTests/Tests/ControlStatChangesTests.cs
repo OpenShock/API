@@ -7,6 +7,7 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -199,7 +200,7 @@ public sealed class ControlStatChangesTests
     }
 
     private Task<Guid> CreateUser(string prefix) => TestHelper.CreateUserInDb(WebApplicationFactory,
-        TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private async Task<HttpClient> CreateTokenClient(List<AutomationTokenType> types)
     {

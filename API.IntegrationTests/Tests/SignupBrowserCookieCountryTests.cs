@@ -2,6 +2,7 @@ using System.Net;
 using Microsoft.AspNetCore.Mvc.Testing;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -49,7 +50,7 @@ public sealed class SignupBrowserCookieCountryTests
     [Test]
     public async Task Activate_CookieFromASignupOfUnknownCountry_IsAcceptedAnywhere()
     {
-        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("country-none"), TestHelper.UniqueUsername("countrynone"));
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, UniqueNames.Email("country-none"), UniqueNames.Username("countrynone"));
         var code = await MailCodeAsync(WebApplicationFactory, pendingId);
 
         var response = await PostActivateAsync(code, MintSignupBrowserCookie(WebApplicationFactory, pendingId), "DE");
@@ -69,10 +70,10 @@ public sealed class SignupBrowserCookieCountryTests
     /// <summary>Signs up through the API, and stands in for the Cron job that mails the activation code.</summary>
     private async Task<(string Email, string Code, string Cookie)> SignUpAndGetCodeAsync(string prefix, string countryCode)
     {
-        var email = TestHelper.UniqueEmail(prefix);
+        var email = UniqueNames.Email(prefix);
 
         using var client = CreateClient(countryCode);
-        var response = await PostSignupAsync(client, email, TestHelper.UniqueUsername(prefix));
+        var response = await PostSignupAsync(client, email, UniqueNames.Username(prefix));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);

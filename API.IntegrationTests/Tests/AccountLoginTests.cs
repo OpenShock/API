@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -25,8 +26,8 @@ public sealed class AccountLoginTests
     [Arguments(false)]
     public async Task V2Login_Success_ReturnsTheAccount_AndSetsTheSessionCookie(bool byEmail)
     {
-        var username = TestHelper.UniqueUsername("loginv2");
-        var email = TestHelper.UniqueEmail("login-v2");
+        var username = UniqueNames.Username("loginv2");
+        var email = UniqueNames.Email("login-v2");
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, Password);
 
         using var client = CreateClient();
@@ -42,8 +43,8 @@ public sealed class AccountLoginTests
     [Test]
     public async Task V2Login_InvalidTurnstile_Returns403()
     {
-        var email = TestHelper.UniqueEmail("login-v2-turnstile");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginv2ts"), email, Password);
+        var email = UniqueNames.Email("login-v2-turnstile");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("loginv2ts"), email, Password);
 
         using var client = CreateClient();
         var response = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
@@ -61,8 +62,8 @@ public sealed class AccountLoginTests
     [Test]
     public async Task V2Login_InvalidCredentials_Returns401()
     {
-        var email = TestHelper.UniqueEmail("login-v2-bad");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginv2bad"), email, Password);
+        var email = UniqueNames.Email("login-v2-bad");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("loginv2bad"), email, Password);
 
         using var client = CreateClient();
         var response = await PostLoginAsync(client, email, "WrongPassword123#");
@@ -77,8 +78,8 @@ public sealed class AccountLoginTests
     [Test]
     public async Task V2Login_UnactivatedAccount_CorrectPassword_ReturnsNotActivated_AndNoSession()
     {
-        var email = TestHelper.UniqueEmail("login-notactivated");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginnotactivated"), email, Password, activated: false);
+        var email = UniqueNames.Email("login-notactivated");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("loginnotactivated"), email, Password, activated: false);
 
         using var client = CreateClient();
         var response = await PostLoginAsync(client, email, Password);
@@ -96,7 +97,7 @@ public sealed class AccountLoginTests
     [Test]
     public async Task Logout_EndsTheSession_AndRemovesTheCookie()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("logoutuser"), TestHelper.UniqueEmail("logout-user"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("logoutuser"), UniqueNames.Email("logout-user"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
         await Assert.That((await client.GetAsync("/1/account")).StatusCode).IsEqualTo(HttpStatusCode.OK);
 

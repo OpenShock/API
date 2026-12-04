@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -45,7 +46,7 @@ public sealed class OAuthConnectionTests
     [Test]
     public async Task RemoveOAuthConnection_AccountWithPassword_RemovesIt()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("oauthpw"), TestHelper.UniqueEmail("oauth-pw"), "OwnerPassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("oauthpw"), UniqueNames.Email("oauth-pw"), "OwnerPassword123#");
         await AddOAuthConnectionAsync(user.Id, "discord");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
@@ -57,7 +58,7 @@ public sealed class OAuthConnectionTests
 
     private async Task<AuthenticatedUser> CreatePasswordlessUserAsync(string prefix, params string[] providers)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), "Placeholder123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), "Placeholder123#");
         foreach (var provider in providers) await AddOAuthConnectionAsync(user.Id, provider);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();

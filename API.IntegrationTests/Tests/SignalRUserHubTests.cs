@@ -12,6 +12,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis;
+using OpenShock.IntegrationTests.Shared;
 using StackExchange.Redis;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -266,7 +267,7 @@ public sealed class SignalRUserHubTests
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), "SecurePassword123#");
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), "SecurePassword123#");
 
     /// <summary>Opens a session connection and makes one call on it, so it has been checked once.</summary>
     private async Task<HubConnection> ConnectCheckedSessionAsync(AuthenticatedUser user)

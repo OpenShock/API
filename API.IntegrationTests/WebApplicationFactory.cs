@@ -19,6 +19,7 @@ namespace OpenShock.API.IntegrationTests;
 // so this factory deliberately boots no Cron host, no SMTP server, and no delivery loop.
 public class WebApplicationFactory : WebApplicationFactory<Program>
 {
+    // Injected so the database is started and migrated before the host boots; the host reads PostgresFixture.ConnectionString.
     [ClassDataSource<PostgresFixture>(Shared = SharedType.PerTestSession)]
     public required PostgresFixture PostgreSql { get; init; }
 
@@ -53,7 +54,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
         {
             { "ASPNETCORE_UNDER_INTEGRATION_TEST", "1" },
 
-            { "OPENSHOCK__DB__CONN", PostgreSql.ConnectionString },
+            { "OPENSHOCK__DB__CONN", PostgresFixture.ConnectionString },
             // PostgresFixture migrates the shared database once per test session. Every factory
             // variant boots its own host against that same database, and concurrent EF migrators
             // corrupt each other, so no host migrates on boot here.

@@ -9,6 +9,7 @@ using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -44,8 +45,8 @@ public sealed class MailTests
     [Test]
     public async Task V2PasswordReset_EnqueuesResetOutbox()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-v2");
-        var username = TestHelper.UniqueUsername("mailpwresetv2");
+        var email = UniqueNames.Email("mail-pwreset-v2");
+        var username = UniqueNames.Username("mailpwresetv2");
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "OldPassword123#");
 
         using var client = WebApplicationFactory.CreateClient();
@@ -72,8 +73,8 @@ public sealed class MailTests
     [Test]
     public async Task PasswordResetComplete_ActivatedAccount_KeepsOAuthConnectionsAndApiTokens()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-recovery");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetrecov"), email, "OldPassword123#");
+        var email = UniqueNames.Email("mail-pwreset-recovery");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetrecov"), email, "OldPassword123#");
         await AddOAuthConnectionAsync(userId, "discord");
         await AddOAuthConnectionAsync(userId, "google");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId);
@@ -108,7 +109,7 @@ public sealed class MailTests
     public async Task EmailChangeVerify_FromAnotherAccountsSession_Returns400_AndLeavesEmail()
     {
         var (user, token, _) = await CreateUserWithPendingEmailChangeAsync("mail-verify-other");
-        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailverifysecond"), TestHelper.UniqueEmail("mail-verify-second"), "SecurePassword123#");
+        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("mailverifysecond"), UniqueNames.Email("mail-verify-second"), "SecurePassword123#");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, other.SessionToken);
         var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
@@ -136,7 +137,7 @@ public sealed class MailTests
     public async Task EmailChangeVerify_AddressHeldByActivatedAccount_Returns409_AndLeavesEmail()
     {
         var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-taken");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailverifytaken"), newEmail, "HolderPassword123#");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailverifytaken"), newEmail, "HolderPassword123#");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
         var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
@@ -147,8 +148,8 @@ public sealed class MailTests
 
     private async Task<(AuthenticatedUser User, string Token, string NewEmail)> CreateUserWithPendingEmailChangeAsync(string prefix)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix.Replace("-", "")), TestHelper.UniqueEmail(prefix + "-old"), "SecurePassword123#");
-        var newEmail = TestHelper.UniqueEmail(prefix + "-new");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix.Replace("-", "")), UniqueNames.Email(prefix + "-old"), "SecurePassword123#");
+        var newEmail = UniqueNames.Email(prefix + "-new");
         var token = "email-change-" + Guid.NewGuid().ToString("N");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
@@ -178,8 +179,8 @@ public sealed class MailTests
     [Test]
     public async Task PasswordResetComplete_RevokesExistingSessions()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-sessions");
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetsess"), email, "OldPassword123#");
+        var email = UniqueNames.Email("mail-pwreset-sessions");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("mailpwresetsess"), email, "OldPassword123#");
 
         var response = await CompleteSeededPasswordResetAsync(user.Id);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -239,7 +240,7 @@ public sealed class MailTests
     [Test]
     public async Task PasswordResetCheck_OnlyTheRightSecretOfAnOpenReset_IsValid()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetcheck"), TestHelper.UniqueEmail("mail-pwreset-check"), "OldPassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetcheck"), UniqueNames.Email("mail-pwreset-check"), "OldPassword123#");
         var (resetId, secret) = await SeedPasswordResetAsync(userId);
 
         using var client = WebApplicationFactory.CreateClient();
@@ -251,8 +252,8 @@ public sealed class MailTests
     [Test]
     public async Task PasswordResetComplete_WrongSecret_Returns404_AndKeepsThePassword()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-wrongsecret");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetwrong"), email, "OldPassword123#");
+        var email = UniqueNames.Email("mail-pwreset-wrongsecret");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetwrong"), email, "OldPassword123#");
         var (resetId, secret) = await SeedPasswordResetAsync(userId);
 
         var response = await CompletePasswordResetAsync(resetId, secret + "-wrong");
@@ -266,8 +267,8 @@ public sealed class MailTests
     [Test]
     public async Task PasswordResetComplete_UsedLink_CannotBeUsedAgain()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-reuse");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetreuse"), email, "OldPassword123#");
+        var email = UniqueNames.Email("mail-pwreset-reuse");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetreuse"), email, "OldPassword123#");
         var (resetId, secret) = await SeedPasswordResetAsync(userId);
 
         await Assert.That((await CompletePasswordResetAsync(resetId, secret)).StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -285,9 +286,9 @@ public sealed class MailTests
     [Test]
     public async Task ChangeEmail_EnqueuesVerificationAndNotice()
     {
-        var oldEmail = TestHelper.UniqueEmail("mail-chgemail-notice-old");
-        var newEmail = TestHelper.UniqueEmail("mail-chgemail-notice-new");
-        var username = TestHelper.UniqueUsername("mailchgemailnotice");
+        var oldEmail = UniqueNames.Email("mail-chgemail-notice-old");
+        var newEmail = UniqueNames.Email("mail-chgemail-notice-new");
+        var username = UniqueNames.Username("mailchgemailnotice");
         const string password = "SecurePassword123#";
 
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, oldEmail, password);
@@ -321,9 +322,9 @@ public sealed class MailTests
     [Test]
     public async Task ChangeEmail_WrongPassword_Returns403_AndEnqueuesNothing()
     {
-        var oldEmail = TestHelper.UniqueEmail("mail-chgemail-badpwd-old");
-        var newEmail = TestHelper.UniqueEmail("mail-chgemail-badpwd-new");
-        var username = TestHelper.UniqueUsername("mailchgemailbadpwd");
+        var oldEmail = UniqueNames.Email("mail-chgemail-badpwd-old");
+        var newEmail = UniqueNames.Email("mail-chgemail-badpwd-new");
+        var username = UniqueNames.Username("mailchgemailbadpwd");
 
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, oldEmail, "CorrectPassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
@@ -345,8 +346,8 @@ public sealed class MailTests
     [Test]
     public async Task ChangeEmail_Unchanged_Returns400_AndEnqueuesNothing()
     {
-        var email = TestHelper.UniqueEmail("mail-chgemail-unchanged");
-        var username = TestHelper.UniqueUsername("mailchgemailunchanged");
+        var email = UniqueNames.Email("mail-chgemail-unchanged");
+        var username = UniqueNames.Username("mailchgemailunchanged");
         const string password = "SecurePassword123#";
 
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, email, password);
@@ -368,10 +369,10 @@ public sealed class MailTests
     [Test]
     public async Task ChangeEmail_AlreadyInUse_Returns409()
     {
-        var takenEmail = TestHelper.UniqueEmail("mail-chgemail-taken-existing");
-        var ownEmail = TestHelper.UniqueEmail("mail-chgemail-taken-own");
-        var takenUser = TestHelper.UniqueUsername("mailchgemailtaken1");
-        var ownUser = TestHelper.UniqueUsername("mailchgemailtaken2");
+        var takenEmail = UniqueNames.Email("mail-chgemail-taken-existing");
+        var ownEmail = UniqueNames.Email("mail-chgemail-taken-own");
+        var takenUser = UniqueNames.Username("mailchgemailtaken1");
+        var ownUser = UniqueNames.Username("mailchgemailtaken2");
         const string password = "SecurePassword123#";
 
         await TestHelper.CreateUserInDb(WebApplicationFactory, takenUser, takenEmail, password);

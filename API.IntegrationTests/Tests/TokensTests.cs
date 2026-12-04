@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -277,7 +278,7 @@ public sealed class TokensTests
     [Test]
     public async Task DeleteToken_ApiTokenDeletingItself_Succeeds()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("tokdelself"), TestHelper.UniqueEmail("tokdelself"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("tokdelself"), UniqueNames.Email("tokdelself"), Password);
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "DeleteMyself");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
@@ -290,7 +291,7 @@ public sealed class TokensTests
     [Test]
     public async Task DeleteToken_ApiTokenDeletingAnotherTokenOfItsOwner_Returns403AndKeepsIt()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("tokdelsib"), TestHelper.UniqueEmail("tokdelsib"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("tokdelsib"), UniqueNames.Email("tokdelsib"), Password);
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "Caller");
         var (siblingId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "Sibling");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
@@ -305,12 +306,12 @@ public sealed class TokensTests
     // --- Helpers ---
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     /// <summary>A token owned by one user, and a session client of another user.</summary>
     private async Task<(Guid TokenId, HttpClient CallerClient)> CreateOtherUsersTokenAndCallerClient(string prefix)
     {
-        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername(prefix + "own"), TestHelper.UniqueEmail(prefix + "own"), Password);
+        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username(prefix + "own"), UniqueNames.Email(prefix + "own"), Password);
         var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, ownerId, "OwnersToken", [PermissionType.Shockers_Use]);
         var caller = await CreateUser(prefix + "oth");
         return (tokenId, TestHelper.CreateAuthenticatedClient(WebApplicationFactory, caller.SessionToken));

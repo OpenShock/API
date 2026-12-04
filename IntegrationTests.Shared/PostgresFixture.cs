@@ -30,12 +30,8 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     private static readonly Lazy<Task> Started = new(StartAsync);
 
     /// <summary>Connection string of the migrated database, which the container does not create by itself.</summary>
-    public string ConnectionString => DatabaseConnectionString;
-
-    private static string DatabaseConnectionString =>
+    public static string ConnectionString =>
         new NpgsqlConnectionStringBuilder(SharedContainer.GetConnectionString()) { Database = "openshock" }.ConnectionString;
-
-    public PostgreSqlContainer Container => SharedContainer;
 
     /// <summary>Starts and migrates the database once; later calls wait for the same start.</summary>
     public static Task WarmUpAsync() => Started.Value;
@@ -45,7 +41,7 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
         await SharedContainer.StartAsync();
 
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
-        await new ApplicationBuilder(services).ApplyPendingOpenShockMigrations(new DatabaseOptions { Conn = DatabaseConnectionString });
+        await new ApplicationBuilder(services).ApplyPendingOpenShockMigrations(new DatabaseOptions { Conn = ConnectionString });
     }
 
     public Task InitializeAsync() => WarmUpAsync();

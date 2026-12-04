@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -17,8 +18,8 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task GetSelf_ReturnsCurrentUserInfo_WithoutLegacyWrapper()
     {
-        var username = TestHelper.UniqueUsername("accself");
-        var email = TestHelper.UniqueEmail("acc-self");
+        var username = UniqueNames.Username("accself");
+        var email = UniqueNames.Email("acc-self");
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, email, Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
@@ -40,8 +41,8 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task GetSelf_WithApiToken_ReturnsUserInfo()
     {
-        var username = TestHelper.UniqueUsername("accselfapi");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, TestHelper.UniqueEmail("acc-self-api"), Password);
+        var username = UniqueNames.Username("accselfapi");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, UniqueNames.Email("acc-self-api"), Password);
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "AccountSelfApiToken");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
@@ -58,8 +59,8 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task ChangePassword_Success_NewPasswordSignsIn_AndTheOldOneNoLonger()
     {
-        var email = TestHelper.UniqueEmail("chg-pwd");
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("chgpwd"), email, "OldPassword123#");
+        var email = UniqueNames.Email("chg-pwd");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("chgpwd"), email, "OldPassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/password", TestHelper.JsonContent(new
@@ -82,7 +83,7 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task ChangePassword_WrongCurrentPassword_Returns403()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("chgpwdbad"), TestHelper.UniqueEmail("chg-pwd-bad"), "CorrectPassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("chgpwdbad"), UniqueNames.Email("chg-pwd-bad"), "CorrectPassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/password", TestHelper.JsonContent(new
@@ -99,9 +100,9 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task ChangeUsername_Success_RenamesTheAccount()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("oldname"), TestHelper.UniqueEmail("chg-uname"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("oldname"), UniqueNames.Email("chg-uname"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var newName = TestHelper.UniqueUsername("newname");
+        var newName = UniqueNames.Username("newname");
 
         var response = await client.PostAsync("/1/account/username", TestHelper.JsonContent(new
         {
@@ -116,9 +117,9 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task ChangeUsername_Taken_Returns409()
     {
-        var takenName = TestHelper.UniqueUsername("takenname");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, takenName, TestHelper.UniqueEmail("taken-name"), Password);
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("wantsname"), TestHelper.UniqueEmail("wants-name"), Password);
+        var takenName = UniqueNames.Username("takenname");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, takenName, UniqueNames.Email("taken-name"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("wantsname"), UniqueNames.Email("wants-name"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/username", TestHelper.JsonContent(new

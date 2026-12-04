@@ -5,6 +5,7 @@ using Npgsql;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -21,8 +22,8 @@ public sealed class DatabaseConstraintTests
     [Test]
     public async Task Email_LookupAndUniquenessIgnoreCase()
     {
-        var email = TestHelper.UniqueEmail("dbemail");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("dbemail"), email, "SecurePassword123#");
+        var email = UniqueNames.Email("dbemail");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbemail"), email, "SecurePassword123#");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -33,7 +34,7 @@ public sealed class DatabaseConstraintTests
 
         db.Users.Add(new User
         {
-            Name = TestHelper.UniqueUsername("dbemail"),
+            Name = UniqueNames.Username("dbemail"),
             Email = email.ToUpperInvariant(),
             PasswordHash = null,
             ActivatedAt = DateTime.UtcNow
@@ -91,7 +92,7 @@ public sealed class DatabaseConstraintTests
     {
         // Left to Npgsql's own JSON mapping, the runtime type is serialized without its discriminator and reads
         // back as the base type
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("dbaudit"), TestHelper.UniqueEmail("dbaudit"), "SecurePassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbaudit"), UniqueNames.Email("dbaudit"), "SecurePassword123#");
         var sessionId = Guid.CreateVersion7();
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
@@ -117,7 +118,7 @@ public sealed class DatabaseConstraintTests
     [Test]
     public async Task ApiToken_RejectsControlLimitsOutOfRange()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("dbtokenlimits"), TestHelper.UniqueEmail("dbtokenlimits"), "SecurePassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbtokenlimits"), UniqueNames.Email("dbtokenlimits"), "SecurePassword123#");
         var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
