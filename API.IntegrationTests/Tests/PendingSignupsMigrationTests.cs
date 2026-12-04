@@ -32,6 +32,7 @@ public sealed class PendingSignupsMigrationTests
         var ownsHub = Guid.CreateVersion7();
         var twoIdentities = Guid.CreateVersion7();
         var noCredential = Guid.CreateVersion7();
+        var invited = Guid.CreateVersion7();
         var passwordHash = HashingUtils.HashPassword("SeedPassword123#");
 
         await using (var db = CreateContext())
@@ -47,7 +48,10 @@ public sealed class PendingSignupsMigrationTests
                 NewUser(ownsHub, "migratehub", passwordHash, isActivated: false),
                 NewUser(twoIdentities, "migratetwoidentities", passwordHash: null, isActivated: false),
                 // Nothing to resume a signup with, so there is nothing to move it to.
-                NewUser(noCredential, "migratenocredential", passwordHash: null, isActivated: false));
+                NewUser(noCredential, "migratenocredential", passwordHash: null, isActivated: false),
+                NewUser(invited, "migrateinvited", passwordHash, isActivated: false));
+            // Anyone can invite any account. The invite would be deleted with it and not come back.
+            db.UserShareInvites.Add(new UserShareInvite { Id = Guid.CreateVersion7(), OwnerId = activated, RecipientUserId = invited });
             db.UserOAuthConnections.Add(new UserOAuthConnection { UserId = withOAuth, ProviderKey = "discord", ExternalId = "migrate-external-id", DisplayName = "External" });
             // A pending signup carries one identity, so moving this account would lose the other.
             db.UserOAuthConnections.AddRange(
@@ -78,6 +82,8 @@ public sealed class PendingSignupsMigrationTests
             await Assert.That(users).Contains(ownsHub);
             await Assert.That(users).Contains(twoIdentities);
             await Assert.That(users).Contains(noCredential);
+            await Assert.That(users).Contains(invited);
+            await Assert.That(await db.UserShareInvites.AsNoTracking().AnyAsync(i => i.RecipientUserId == invited)).IsTrue();
             await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == twoIdentities)).IsEqualTo(2);
 
             var pending = await db.PendingSignups.AsNoTracking().ToDictionaryAsync(p => p.Id);

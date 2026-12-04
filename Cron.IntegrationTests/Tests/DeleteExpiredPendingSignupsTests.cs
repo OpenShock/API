@@ -10,6 +10,9 @@ namespace OpenShock.Cron.IntegrationTests.Tests;
 /// <summary>
 /// Runs the pending-signup cleanup against real Postgres.
 /// </summary>
+// Shares its database with EmailOutboxDeliveryTests, which seeds an expired signup and reads it back: this
+// job would delete that row in between, so the two classes take turns.
+[NotInParallel("email-outbox")]
 public sealed class DeleteExpiredPendingSignupsTests
 {
     [ClassDataSource<CronApplicationFactory>(Shared = SharedType.PerTestSession)]
