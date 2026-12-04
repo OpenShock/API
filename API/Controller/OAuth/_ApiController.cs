@@ -6,6 +6,7 @@ using OpenShock.API.OAuth;
 using OpenShock.API.Services.Account;
 using OpenShock.Common;
 using OpenShock.Common.Results;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.OAuth;
 
@@ -14,6 +15,7 @@ namespace OpenShock.API.Controller.OAuth;
 /// </summary>
 [ApiController]
 [Tags("OAuth")]
+[OpenApiAudience(OpenApiAudience.Frontend)]
 [Route("/{version:apiVersion}/oauth")]
 public sealed partial class OAuthController : OpenShockControllerBase
 {

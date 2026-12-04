@@ -2,6 +2,7 @@
 using OpenShock.API.Services.Signup;
 using OpenShock.API.Services.Account;
 using OpenShock.Common;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.Account;
 
@@ -10,6 +11,7 @@ namespace OpenShock.API.Controller.Account;
 /// </summary>
 [ApiController]
 [Tags("Account")]
+[OpenApiAudience(OpenApiAudience.Frontend)]
 [Route("/{version:apiVersion}/account")]
 public sealed partial class AccountController : OpenShockControllerBase
 {

@@ -47,13 +47,14 @@ namespace OpenShock.Common;
 public static class OpenShockServiceHelper
 {
     /// <summary>
-    /// Name of the single OpenAPI document. It must be the framework's default ("v1"): <see cref="OpenApiDocumentPath"/> has no
-    /// <c>{documentName}</c> segment, so MapOpenApi serves the default document there. It never appears in a URL.
+    /// Name of the default OpenAPI document (in the API, the SDK one; see <see cref="OpenApi.OpenApiAudiences"/>). It must be the
+    /// framework's default ("v1"): <see cref="OpenApiDocumentPath"/> has no <c>{documentName}</c> segment, so MapOpenApi serves the
+    /// default document there.
     /// </summary>
     public const string OpenApiDocumentName = "v1";
 
     /// <summary>
-    /// Path the OpenAPI document is served at.
+    /// Path the default OpenAPI document is served at.
     /// </summary>
     public const string OpenApiDocumentPath = "/openapi.json";
 

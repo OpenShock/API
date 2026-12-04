@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using OpenShock.Common;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.OpenApi;
 
 namespace OpenShock.API.Controller.Integrations;
 
@@ -10,6 +11,7 @@ namespace OpenShock.API.Controller.Integrations;
 /// </summary>
 [ApiController]
 [Tags("Integrations")]
+[OpenApiAudience(OpenApiAudience.Sdk)]
 [Route("/{version:apiVersion}/integrations")]
 public sealed partial class IntegrationsController : OpenShockControllerBase
 {

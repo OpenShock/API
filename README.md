@@ -24,6 +24,15 @@ You can access our Open API Doc here:
 
 https://api.openshock.app/scalar/viewer
 
+The API is described by two OpenAPI documents, both listed in the viewer:
+
+| Document | URL | Contents |
+|----------|-----|----------|
+| SDK (default) | `/openapi.json` | Endpoints taking an API token or hub token, plus public anonymous ones (backend info, public shares, public profiles and stats, device pairing) |
+| Frontend | `/openapi/frontend.json` | Endpoints only the OpenShock frontend uses: session-only account, session and token management, signup, login, password reset, OAuth, and the admin endpoints |
+
+Build third-party clients from `/openapi.json`.
+
 # Configuration
 
 The API can be configured using the following environment variables.
