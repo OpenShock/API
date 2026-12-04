@@ -138,17 +138,17 @@ public static class OpenShockMiddlewareHelper
         });
         
         app.MapOpenApi(OpenShockServiceHelper.OpenApiDocumentPath);
-        // The frontend document, which only a host that registered it asks for (see OpenApiAudiences)
+        // The complete frontend document, which only a host that registered it asks for (see OpenApiAudiences)
         if (openApiAudienceDocuments) app.MapOpenApi(OpenApiAudiences.DocumentPathPattern);
 
         app.MapScalarApiReference("/scalar/viewer", options =>
         {
             options
                 .WithOpenApiRoutePattern(OpenShockServiceHelper.OpenApiDocumentPath)
-                .AddDocument(OpenShockServiceHelper.OpenApiDocumentName, "OpenShock API", isDefault: true);
+                .AddDocument(OpenShockServiceHelper.OpenApiDocumentName, "OpenShock API (SDK)", isDefault: true);
 
             if (openApiAudienceDocuments)
-                options.AddDocument(OpenApiAudiences.FrontendDocumentName, "OpenShock Frontend API", OpenApiAudiences.DocumentPathPattern);
+                options.AddDocument(OpenApiAudiences.FrontendDocumentName, "OpenShock API (complete, frontend)", OpenApiAudiences.DocumentPathPattern);
         });
         
         // Reports whether every dependency this host needs to serve is reachable. The LCG gates its

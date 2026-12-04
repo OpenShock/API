@@ -5,12 +5,11 @@ namespace OpenShock.API.IntegrationTests.Tests;
 
 public sealed class OpenApiDocumentTests
 {
-    private static readonly string[] DocumentPaths = ["/openapi.json", "/openapi/frontend.json"];
-
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    private async Task<string[]> GetPathsAsync(string documentPath)
+    /// <summary>Every operation in the document as "METHOD /path".</summary>
+    private async Task<string[]> GetOperationsAsync(string documentPath)
     {
         using var client = WebApplicationFactory.CreateClient();
 
@@ -19,18 +18,21 @@ public sealed class OpenApiDocumentTests
         await Assert.That(response.Content.Headers.ContentType?.MediaType).IsEqualTo("application/json");
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return doc.RootElement.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToArray();
+        return doc.RootElement.GetProperty("paths").EnumerateObject()
+            .SelectMany(path => path.Value.EnumerateObject().Select(method => $"{method.Name.ToUpperInvariant()} {path.Name}"))
+            .ToArray();
     }
 
     [Test]
     public async Task SdkDocument_HasTokenAndPublicEndpointsOnly()
     {
-        var paths = await GetPathsAsync("/openapi.json");
+        var operations = await GetOperationsAsync("/openapi.json");
+        var paths = operations.Select(operation => operation[(operation.IndexOf(' ') + 1)..]).ToArray();
 
-        await Assert.That(paths).Contains("/1/shockers/own"); // API token
-        await Assert.That(paths).Contains("/2/shockers/control"); // API token, newest version only
-        await Assert.That(paths).Contains("/1/device/self"); // hub token
-        await Assert.That(paths).Contains("/1/public/shares/links/{publicShareId}"); // anonymous, marked Sdk
+        await Assert.That(operations).Contains("GET /1/shockers/own"); // API token
+        await Assert.That(operations).Contains("POST /2/shockers/control"); // API token, newest version only
+        await Assert.That(operations).Contains("GET /1/device/self"); // hub token
+        await Assert.That(operations).Contains("GET /1/public/shares/links/{publicShareId}"); // anonymous, marked Sdk
 
         await Assert.That(paths).DoesNotContain("/2/account/login");
         await Assert.That(paths).DoesNotContain("/1/account/username/check");
@@ -39,32 +41,20 @@ public sealed class OpenApiDocumentTests
     }
 
     [Test]
-    public async Task FrontendDocument_HasSessionSignupAndAdminEndpoints()
+    public async Task FrontendDocument_IsSdkDocumentPlusFrontendOnlyAndAdminEndpoints()
     {
-        var paths = await GetPathsAsync("/openapi/frontend.json");
+        var sdk = await GetOperationsAsync("/openapi.json");
+        var frontend = await GetOperationsAsync("/openapi/frontend.json");
 
-        await Assert.That(paths).Contains("/2/account/signup");
-        await Assert.That(paths).Contains("/2/account/login");
-        await Assert.That(paths).Contains("/1/sessions");
-        await Assert.That(paths).Contains("/1/admin/users");
-        await Assert.That(paths).Contains("/1/admin/users/{userId}");
-        await Assert.That(paths).DoesNotContain("/1/shockers/own");
-    }
+        await Assert.That(sdk.Except(frontend)).IsEmpty();
 
-    [Test]
-    public async Task EveryOperationIsInExactlyOneDocument()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var operations = new List<string>();
-        foreach (var documentPath in DocumentPaths)
-        {
-            using var doc = JsonDocument.Parse(await client.GetStringAsync(documentPath));
-            operations.AddRange(doc.RootElement.GetProperty("paths").EnumerateObject()
-                .SelectMany(path => path.Value.EnumerateObject().Select(method => $"{method.Name.ToUpperInvariant()} {path.Name}")));
-        }
-
-        await Assert.That(operations.GroupBy(operation => operation).Where(group => group.Count() > 1).Select(group => group.Key)).IsEmpty();
+        var frontendOnly = frontend.Except(sdk).ToArray();
+        await Assert.That(frontendOnly).Contains("POST /2/account/signup");
+        await Assert.That(frontendOnly).Contains("POST /2/account/login");
+        await Assert.That(frontendOnly).Contains("DELETE /1/account"); // session only, while GET /1/account also takes an API token
+        await Assert.That(frontendOnly).Contains("GET /1/sessions");
+        await Assert.That(frontendOnly).Contains("GET /1/admin/users");
+        await Assert.That(frontendOnly).Contains("GET /1/admin/users/{userId}");
     }
 
     [Test]

@@ -139,9 +139,9 @@ builder.Services
     .AddOpenShockSignalR(redisOptions);
 
 // XML documentation comments are applied by a source generator that intercepts these calls, so they have to be made here in the host.
-// One document per audience (see OpenApiAudiences): the SDK one is the default, served at /openapi.json.
-builder.Services.AddOpenApi(OpenApiAudiences.DocumentName(OpenApiAudience.Sdk), OpenApiAudiences.Configure(OpenApiAudience.Sdk));
-builder.Services.AddOpenApi(OpenApiAudiences.DocumentName(OpenApiAudience.Frontend), OpenApiAudiences.Configure(OpenApiAudience.Frontend));
+// The SDK document (the default, served at /openapi.json) has what third-party clients call; the frontend document has everything.
+builder.Services.AddOpenApi(OpenShockServiceHelper.OpenApiDocumentName, OpenApiAudiences.ConfigureSdkDocument);
+builder.Services.AddOpenApi(OpenApiAudiences.FrontendDocumentName, OpenApiAudiences.ConfigureFrontendDocument);
 
 builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IControlSender, ControlSender>();

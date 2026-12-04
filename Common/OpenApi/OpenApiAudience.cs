@@ -7,7 +7,7 @@ using OpenShock.Common.Authentication.Attributes;
 namespace OpenShock.Common.OpenApi;
 
 /// <summary>
-/// Which OpenAPI document an endpoint is documented in. Every documented endpoint is in exactly one.
+/// Who calls an endpoint. Decides whether it is in the SDK document; the frontend document has every documented endpoint.
 /// </summary>
 public enum OpenApiAudience
 {
@@ -21,7 +21,7 @@ public enum OpenApiAudience
 }
 
 /// <summary>
-/// Puts an endpoint in the given OpenAPI document. Required on every documented anonymous endpoint, where nothing else says who
+/// Sets an endpoint's audience. Required on every documented anonymous endpoint, where nothing else says who
 /// calls it. On an authenticated endpoint it overrides the audience its authentication schemes imply. The action's wins over the
 /// controller's.
 /// </summary>
@@ -33,7 +33,10 @@ public sealed class OpenApiAudienceAttribute(OpenApiAudience audience) : Attribu
 
 public static class OpenApiAudiences
 {
-    /// <summary>The SDK document is the default one, served at <see cref="OpenShockServiceHelper.OpenApiDocumentPath"/>.</summary>
+    /// <summary>
+    /// Name of the complete document, every documented endpoint, which the frontend generates its client from. The SDK document,
+    /// its third-party subset, is the default one, served at <see cref="OpenShockServiceHelper.OpenApiDocumentPath"/>.
+    /// </summary>
     public const string FrontendDocumentName = "frontend";
 
     /// <summary>
@@ -42,22 +45,30 @@ public static class OpenApiAudiences
     /// </summary>
     public const string DocumentPathPattern = "/openapi/{documentName}.json";
 
-    public static string DocumentName(OpenApiAudience audience) => audience switch
-    {
-        OpenApiAudience.Sdk => OpenShockServiceHelper.OpenApiDocumentName,
-        OpenApiAudience.Frontend => FrontendDocumentName,
-        _ => throw new ArgumentOutOfRangeException(nameof(audience), audience, null)
-    };
-
     /// <summary>
-    /// <see cref="OpenShockServiceHelper.ConfigureOpenApi"/> restricted to the endpoints of one audience. Register one document per
-    /// audience with <c>services.AddOpenApi(DocumentName(audience), Configure(audience))</c>, in the host (see ConfigureOpenApi).
+    /// <see cref="OpenShockServiceHelper.ConfigureOpenApi"/> for the SDK document: only <see cref="OpenApiAudience.Sdk"/> endpoints.
+    /// Register it in the host (see ConfigureOpenApi) under <see cref="OpenShockServiceHelper.OpenApiDocumentName"/>.
     /// </summary>
-    public static Action<OpenApiOptions> Configure(OpenApiAudience audience) => options =>
+    public static void ConfigureSdkDocument(OpenApiOptions options)
     {
         OpenShockServiceHelper.ConfigureOpenApi(options);
-        options.ShouldInclude = description => Classify(description) == audience;
-    };
+        options.ShouldInclude = description => Classify(description) == OpenApiAudience.Sdk;
+    }
+
+    /// <summary>
+    /// <see cref="OpenShockServiceHelper.ConfigureOpenApi"/> for the frontend document: every documented endpoint. Each is still
+    /// classified, so this document fails to generate on an unmarked anonymous endpoint just like the SDK one.
+    /// Register it in the host (see ConfigureOpenApi) under <see cref="FrontendDocumentName"/>.
+    /// </summary>
+    public static void ConfigureFrontendDocument(OpenApiOptions options)
+    {
+        OpenShockServiceHelper.ConfigureOpenApi(options);
+        options.ShouldInclude = description =>
+        {
+            Classify(description);
+            return true;
+        };
+    }
 
     public static OpenApiAudience Classify(ApiDescription description)
         => Classify(description.ActionDescriptor.EndpointMetadata, $"{description.HttpMethod} /{description.RelativePath}");
