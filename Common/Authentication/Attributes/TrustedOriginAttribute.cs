@@ -35,7 +35,7 @@ public sealed class TrustedOriginAttribute : Attribute, IAuthorizationFilter
         // Anything but one well-formed origin is refused, "null" (a sandboxed or file page) included.
         if (origin.Count == 1
             && Uri.TryCreate(origin[0], UriKind.Absolute, out var originUri)
-            && (IsOwnOrigin(request, originUri) || frontendOptions.IsTrustedOrigin(originUri)))
+            && (IsOwnOrigin(request, originUri) || frontendOptions.IsFrontendOrigin(originUri)))
         {
             return;
         }

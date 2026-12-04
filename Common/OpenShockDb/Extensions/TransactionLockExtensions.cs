@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OpenShock.Common.OpenShockDb;
 
@@ -29,5 +30,38 @@ public static class TransactionLockExtensions
         return await database
             .SqlQuery<bool>($"""SELECT pg_try_advisory_xact_lock(hashtextextended({name}, 0)) AS "Value" """)
             .SingleAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Loads the row with primary key <paramref name="id"/> and locks it until the current transaction
+    /// ends, waiting for whoever holds it. Use it to make a check and the write that depends on it one
+    /// step per row: everyone else who locks the row waits, and then sees what was written.
+    /// </summary>
+    /// <remarks>
+    /// The entity is tracked, and read after the lock was granted, so it is the row as it now stands.
+    /// For an entity with a single-column primary key.
+    /// </remarks>
+    /// <returns>Null when there is no such row.</returns>
+    /// <exception cref="InvalidOperationException">There is no transaction for the lock to live in.</exception>
+    public static async Task<TEntity?> FindForUpdateAsync<TEntity, TKey>(this DbSet<TEntity> set, TKey id, CancellationToken cancellationToken = default)
+        where TEntity : class
+        where TKey : notnull
+    {
+        if (set.GetService<ICurrentDbContext>().Context.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("A row can only be locked inside a transaction");
+
+        // Table and column come from the model, never from a caller, and are quoted the way the provider does.
+        var sql = set.GetService<ISqlGenerationHelper>();
+        var table = sql.DelimitIdentifier(set.EntityType.GetTableName()!, set.EntityType.GetSchema());
+        var keyColumn = sql.DelimitIdentifier(set.EntityType.FindPrimaryKey()!.Properties.Single().GetColumnName());
+
+        // Not composed any further: the lock clause has to stay on the outermost query.
+#pragma warning disable EF1002 // Only model identifiers are put in the text; the id is a parameter.
+        var rows = await set
+            .FromSqlRaw($"SELECT * FROM {table} WHERE {keyColumn} = {{0}} FOR UPDATE", id)
+            .ToListAsync(cancellationToken);
+#pragma warning restore EF1002
+
+        return rows.FirstOrDefault();
     }
 }

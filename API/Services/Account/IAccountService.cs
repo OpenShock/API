@@ -20,16 +20,6 @@ public interface IAccountService
     public Task<Union3<Success, Unauthorized, NotFound>> ReactivateAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Activates an account that was left unactivated. Accounts are created activated now; this is for the
-    /// few from before that the PendingSignups migration left for a person to look at (privileged accounts,
-    /// and ones that own a hub or an API token), which nothing else can activate any more.
-    /// </summary>
-    /// <param name="executingUserId">Must be privileged.</param>
-    /// <param name="userId"></param>
-    /// <param name="cancellationToken"></param>
-    public Task<Union3<Success, Unauthorized, NotFound>> ActivateAccountAsync(Guid executingUserId, Guid userId, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Whether <paramref name="securityStamp"/> is still the account's. It changes whenever the password or
     /// the address does, so a stamp read before a credential was checked tells whether that check still
     /// stands.

@@ -80,8 +80,7 @@ public partial class _20261204000000_PendingSignups : Migration
         // API token, and any with more than one OAuth identity. An unactivated account cannot sign in and
         // should own nothing, and a second identity can only be linked while signed in, so the latter
         // should not exist, and are not something to delete unseen if they do: a pending signup carries one
-        // identity, the others would be lost. An admin can activate what is left
-        // (PUT /1/admin/users/{userId}/activate).
+        // identity, the others would be lost.
         migrationBuilder.Sql("""
             WITH unactivated AS (
                 SELECT u.id, u.email, u.name, u.password_hash, u.created_by_automation_token_id

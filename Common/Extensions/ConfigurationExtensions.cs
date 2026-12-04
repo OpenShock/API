@@ -133,7 +133,6 @@ public static class ConfigurationExtensions
             BaseUrl = section.GetValue<Uri>("BaseUrl") ?? throw new InvalidOperationException("Frontend BaseUrl is required (OpenShock:Frontend:BaseUrl)."),
             ShortUrl = section.GetValue<Uri>("ShortUrl") ?? throw new InvalidOperationException("Frontend ShortUrl is required (OpenShock:Frontend:ShortUrl)."),
             CookieDomains = ParseDomainList(section["CookieDomain"] ?? throw new InvalidOperationException("Frontend CookieDomain is required (OpenShock:Frontend:CookieDomain).")),
-            AdditionalTrustedOrigins = ParseOriginList(section["TrustedOrigins"]),
         };
         
         if (options.CookieDomains.Count == 0) throw new InvalidOperationException("At least one cookie domain must be configured (OpenShock:Frontend:CookieDomain).");
@@ -153,21 +152,6 @@ public static class ConfigurationExtensions
 
             if (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
                 throw new InvalidOperationException($"Frontend {name} must use http or https, got '{url.Scheme}' (OpenShock:Frontend:{name}).");
-        }
-
-        static Uri[] ParseOriginList(string? csv)
-        {
-            if (string.IsNullOrWhiteSpace(csv)) return [];
-
-            var origins = csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(entry => Uri.TryCreate(entry, UriKind.Absolute, out var origin)
-                    ? origin
-                    : throw new InvalidOperationException($"Frontend TrustedOrigins entry '{entry}' must be an absolute URL (OpenShock:Frontend:TrustedOrigins)."))
-                .ToArray();
-
-            foreach (var origin in origins) RequireHttpUrl(origin, "TrustedOrigins");
-
-            return origins;
         }
 
         static string[] ParseDomainList(string csv)

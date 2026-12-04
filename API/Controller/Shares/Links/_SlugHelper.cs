@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Validation;
 using OpenShock.Internal.Common.Problems;
@@ -27,7 +26,4 @@ public sealed partial class ShareLinksController
         var taken = await _db.PublicShares.AnyAsync(x => x.OwnerId == CurrentUser.Id && x.Slug == slug && x.Id != publicShareId, cancellationToken);
         return taken ? (null, PublicShareError.SlugTaken) : (slug, null);
     }
-
-    private static bool IsSlugConflict(DbUpdateException e) =>
-        e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 }

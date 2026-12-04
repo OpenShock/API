@@ -180,28 +180,6 @@ public sealed class AccountService : IAccountService
     }
 
     /// <inheritdoc />
-    public async Task<Union3<Success, Unauthorized, NotFound>> ActivateAccountAsync(Guid executingUserId, Guid userId, CancellationToken cancellationToken = default)
-    {
-        if (!await IsPrivilegedAsync(executingUserId, cancellationToken)) return new Unauthorized();
-
-        var now = DateTime.UtcNow;
-        var activated = await _db.Users
-            .Where(u => u.Id == userId && u.ActivatedAt == null)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.ActivatedAt, now), cancellationToken);
-
-        if (activated == 0)
-        {
-            // Already activated is not an error: the account is in the state that was asked for.
-            return await _db.Users.AnyAsync(u => u.Id == userId, cancellationToken) ? new Success() : new NotFound();
-        }
-
-        // The audit log has no action for this, so it is recorded here.
-        _logger.LogInformation("Account [{UserId}] activated by [{ActorId}]", userId, executingUserId);
-
-        return new Success();
-    }
-
-    /// <inheritdoc />
     public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default)
         => _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == securityStamp, cancellationToken);
 
@@ -498,7 +476,7 @@ public sealed class AccountService : IAccountService
         {
             await _db.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             // Another account took the name in the meantime; the unique index is the real arbiter.
             return new UsernameTaken();
@@ -550,7 +528,7 @@ public sealed class AccountService : IAccountService
         {
             await _db.SaveChangesAsync();
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" })
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             // Another account claimed the address between the availability check and this write; the
             // unique index is the real arbiter, so report the conflict the signature declares.
@@ -703,7 +681,7 @@ public sealed class AccountService : IAccountService
                     .SetProperty(u => u.SecurityStamp, newStamp));
             if (userRows == 0) return new NotFound();
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        catch (PostgresException ex) when (ex.IsUniqueViolation())
         {
             // A bulk update is not wrapped in a DbUpdateException the way SaveChanges wraps it.
             // Another account claimed this email between request creation and verification.

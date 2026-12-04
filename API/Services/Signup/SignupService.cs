@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
@@ -77,7 +76,7 @@ public sealed class SignupService : ISignupService
             {
                 await _db.SaveChangesAsync(cancellationToken);
             }
-            catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+            catch (DbUpdateException ex) when (ex.IsUniqueViolation())
             {
                 return Refuse("lost a race for the address or the username");
             }
@@ -163,7 +162,7 @@ public sealed class SignupService : ISignupService
 
             return user;
         }
-        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             return Refuse("lost a race for the address, the username or the OAuth identity");
         }
@@ -253,7 +252,7 @@ public sealed class SignupService : ISignupService
         {
             await _db.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException ex) when (IsUniqueViolation(ex))
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             // Lost a race for the address, the username or the OAuth identity. The failed insert took the
             // transaction with it, so the signup is deleted outside of it.
@@ -380,9 +379,6 @@ public sealed class SignupService : ISignupService
         return new AccountWithEmailOrUsernameExists();
     }
 
-    private static bool IsUniqueViolation(DbUpdateException exception)
-        => exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
-
     private async Task<bool> IsBlacklistedAsync(string email, string username, CancellationToken cancellationToken)
         => await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken)
            || await _db.EmailProviderBlacklists.IsBlacklistedAsync(email, cancellationToken);
@@ -403,12 +399,7 @@ public sealed class SignupService : ISignupService
     /// </summary>
     private async Task<PendingSignup?> LockLivePendingSignupAsync(Guid pendingSignupId, CancellationToken cancellationToken)
     {
-        // Not composed any further: the lock clause has to stay on the outermost query.
-        var locked = await _db.PendingSignups
-            .FromSql($"SELECT * FROM pending_signups WHERE id = {pendingSignupId} FOR UPDATE")
-            .ToListAsync(cancellationToken);
-
-        var pending = locked.FirstOrDefault();
+        var pending = await _db.PendingSignups.FindForUpdateAsync(pendingSignupId, cancellationToken);
         if (pending is null || pending.CreatedAt < DateTime.UtcNow - Duration.PendingSignupLifetime) return null;
 
         return pending;

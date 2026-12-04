@@ -64,7 +64,7 @@ public sealed class OAuthConnectionService : IOAuthConnectionService
             });
             await _db.SaveChangesAsync();
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" })
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             // Unique constraint violation (duplicate link)
             _logger.LogDebug(ex, "Duplicate OAuth link for {Provider}:{ExternalId}", provider, providerAccountId);
@@ -90,12 +90,12 @@ public sealed class OAuthConnectionService : IOAuthConnectionService
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
 
         // Lock the user row until commit: the check below and the delete are then one step per user.
-        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM users WHERE id = {userId} FOR UPDATE", cancellationToken);
+        var user = await _db.Users.FindForUpdateAsync(userId, cancellationToken);
+        if (user is null) return RemoveConnectionResult.NotFound;
 
         // An account without a password signs in through its connections only. Removing the last one would
         // lock its owner out until they notice and go through a password reset.
-        var hasPassword = await _db.Users.AnyAsync(u => u.Id == userId && u.PasswordHash != null && u.PasswordHash != "", cancellationToken);
-        if (!hasPassword)
+        if (string.IsNullOrEmpty(user.PasswordHash))
         {
             var hasOtherConnection = await _db.UserOAuthConnections.AnyAsync(c => c.UserId == userId && c.ProviderKey != p, cancellationToken);
             if (!hasOtherConnection)

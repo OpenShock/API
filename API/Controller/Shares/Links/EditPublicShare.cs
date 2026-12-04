@@ -47,7 +47,7 @@ public sealed partial class ShareLinksController
         {
             await _db.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException e) when (IsSlugConflict(e))
+        catch (DbUpdateException e) when (e.IsUniqueViolation())
         {
             return Problem(PublicShareError.SlugTaken);
         }
