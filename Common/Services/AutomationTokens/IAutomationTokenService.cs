@@ -58,6 +58,12 @@ public interface IAutomationTokenService
     Task RecordSignupAsync(Guid userId);
 
     /// <summary>
+    /// Audits the use of <paramref name="automationTokenId"/> to create <paramref name="userId"/>, for a
+    /// signup that was started with the token and is completed by a request that need not carry it.
+    /// </summary>
+    Task RecordSignupAsync(Guid userId, Guid automationTokenId, CancellationToken ct);
+
+    /// <summary>
     /// Checked before the password is verified, so an automation token (which also lifts Turnstile and rate
     /// limits) can never be used to guess passwords of privileged accounts. Returns <c>true</c> when
     /// no automation token was used or no such account exists; the normal credential check handles the latter.

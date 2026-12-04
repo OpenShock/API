@@ -4,6 +4,7 @@ public static class OAuthConstants
 {
     public const string FlowScheme = "OAuthFlowCookie";
     public const string FlowCookieName = ".OpenShock.OAuthFlow";
+    public const string FlowSecureCookieName = "__Host-" + FlowCookieName;
     
     public const string DiscordScheme = "discord";
     public const string GoogleScheme  = "google";

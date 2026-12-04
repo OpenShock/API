@@ -1,4 +1,5 @@
 ﻿using System.Security.Claims;
+using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using OpenShock.API.OAuth;
@@ -17,12 +18,14 @@ namespace OpenShock.API.Controller.OAuth;
 public sealed partial class OAuthController : OpenShockControllerBase
 {
     private readonly IAccountService _accountService;
+    private readonly ISignupService _signups;
     private readonly IAuthenticationSchemeProvider _schemeProvider;
     private readonly ILogger<OAuthController> _logger;
 
-    public OAuthController(IAccountService accountService, IAuthenticationSchemeProvider schemeProvider, ILogger<OAuthController> logger)
+    public OAuthController(IAccountService accountService, ISignupService signups, IAuthenticationSchemeProvider schemeProvider, ILogger<OAuthController> logger)
     {
         _accountService = accountService;
+        _signups = signups;
         _schemeProvider = schemeProvider;
         _logger = logger;
     }
@@ -56,8 +59,7 @@ public sealed partial class OAuthController : OpenShockControllerBase
         }
 
         // 3) parse flow from properties
-        if (!auth.Properties.Items.TryGetValue(OAuthConstants.ItemKeyFlowType, out var flowStr) ||
-            !Enum.TryParse<OAuthFlow>(flowStr, true, out var flow))
+        if (!OAuthUtil.TryGetOAuthFlow(auth.Properties, out var flow))
         {
             _logger.LogError("Invalid OAuth scheme");
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);

@@ -12,6 +12,25 @@ public static class Duration
     public static readonly TimeSpan ActivationResendCooldown = TimeSpan.FromMinutes(10);
     public static readonly TimeSpan ActivationResendWindow = TimeSpan.FromHours(24);
 
+    /// <summary>
+    /// How long a mailed activation code is accepted. Long enough for a delayed email to arrive; a newer
+    /// mail replaces the code regardless.
+    /// </summary>
+    public static readonly TimeSpan ActivationCodeLifetime = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How long a pending signup is kept, and the cookie that lets a browser complete it with it. The same
+    /// as <see cref="ActivationResendWindow"/>, so the mail caps cover a signup's whole life.
+    /// </summary>
+    public static readonly TimeSpan PendingSignupLifetime = ActivationResendWindow;
+
+    /// <summary>
+    /// How long a pending signup keeps its username to itself. Long enough to receive and enter the code
+    /// without someone else signing up with the same name in the meantime; after that the name is open to
+    /// other signups again, and whichever of them is completed first gets it.
+    /// </summary>
+    public static readonly TimeSpan PendingSignupUsernameReservation = TimeSpan.FromHours(1);
+
     public static readonly TimeSpan NameChangeCooldown = TimeSpan.FromDays(7);
     
     public static readonly TimeSpan LoginSessionLifetime = TimeSpan.FromDays(30);

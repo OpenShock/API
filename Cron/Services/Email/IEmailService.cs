@@ -12,13 +12,15 @@ namespace OpenShock.Cron.Services.Email;
 public interface IEmailService
 {
     /// <summary>
-    /// When a user uses the signup form we send this email to let them activate their account
+    /// When a user signs up we send this email with the code that completes the signup. A code and not a
+    /// link: it has to be entered in a browser that holds the signup, so there must be nothing in the mail
+    /// that whoever merely receives it could click.
     /// </summary>
     /// <param name="to"></param>
-    /// <param name="activationLink"></param>
+    /// <param name="activationCode"></param>
     /// <param name="cancellationToken"></param>
     /// <returns>The outcome of the send attempt.</returns>
-    public Task<EmailSendResult> ActivateAccount(Contact to, Uri activationLink, CancellationToken cancellationToken = default);
+    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Send a password reset email

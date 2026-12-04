@@ -1,7 +1,9 @@
 using System.Net;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -44,6 +46,14 @@ public sealed class AccountSignupTests
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        // The account exists once the mailed code is entered in the browser that signed up.
+        var pending = (await PendingSignupHelper.FindByEmailAsync(WebApplicationFactory, "v2user@test.org")).Single();
+        var code = await PendingSignupHelper.MailCodeAsync(WebApplicationFactory, pending.Id);
+        var cookie = PendingSignupHelper.ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
+        using var browser = WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        var activated = await PendingSignupHelper.PostActivateAsync(browser, code, cookie);
+        await Assert.That(activated.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();

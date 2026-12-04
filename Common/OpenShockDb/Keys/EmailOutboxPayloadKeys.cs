@@ -10,8 +10,8 @@ namespace OpenShock.Common.OpenShockDb;
 /// </summary>
 public static class EmailOutboxPayloadKeys
 {
-    /// <summary>Target user id. Used by <see cref="EmailType.AccountActivation"/>.</summary>
-    public const string UserId = "userId";
+    /// <summary><see cref="PendingSignup"/> id. Used by <see cref="EmailType.AccountActivation"/>.</summary>
+    public const string PendingSignupId = "pendingSignupId";
 
     /// <summary><see cref="UserPasswordReset"/> id. Used by <see cref="EmailType.PasswordReset"/>.</summary>
     public const string PasswordResetId = "passwordResetId";

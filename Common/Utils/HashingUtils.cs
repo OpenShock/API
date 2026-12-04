@@ -77,7 +77,10 @@ public static class HashingUtils
             var start = Stopwatch.GetTimestamp();
             var verified =  BCrypt.Net.BCrypt.EnhancedVerify(password, combinedHash[(index + 1)..], BCryptHashType);
             var stop = Stopwatch.GetTimestamp();
-            VerifyTiming.Record(stop - start);
+            // Converted, not subtracted: timestamps count in units of Stopwatch.Frequency, which on Linux is
+            // a nanosecond, a hundred times finer than the ticks the emulator takes. Recorded raw, the delay
+            // faked for an unknown account came out a hundred times longer than a real check.
+            VerifyTiming.Record(Stopwatch.GetElapsedTime(start, stop).Ticks);
             
             return new VerifyHashResult
             {

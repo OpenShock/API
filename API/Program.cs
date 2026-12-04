@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using OpenShock.API.Services.Signup;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http.Connections;
@@ -25,11 +26,11 @@ var builder = OpenShockApplication.CreateDefaultBuilder<Program>(args);
 var redisOptions = builder.RegisterRedisOptions();
 var databaseOptions = builder.RegisterDatabaseOptions();
 builder.RegisterMetricsOptions();
-builder.RegisterFrontendOptions();
+var frontendOptions = builder.RegisterFrontendOptions();
 builder.RegisterGeoOptions();
 builder.RegisterAccountOptions();
 // The API never sends mail, but it must know whether anything ever will: with mail disabled there is
-// no activation link, so accounts are activated on creation instead of waiting for one.
+// no activation code, so accounts are created on signup instead of waiting for one.
 builder.RegisterMailOptions();
 
 builder.Services
@@ -38,7 +39,20 @@ builder.Services
     .AddOpenShockServices(auth =>
     {
         auth.AddCookie(OAuthConstants.FlowScheme, o => {
-            o.Cookie.Name = OAuthConstants.FlowCookieName;
+            // The flow cookie says which provider identity the browser just signed in with, so it must not be
+            // one a sibling subdomain can plant: someone could put their own there and send a visitor through
+            // the handoff with it. Over HTTPS it gets the __Host- prefix, which browsers only accept from this
+            // exact host, and the unprefixed name is not read at all.
+            if (frontendOptions.CookieSecure)
+            {
+                o.Cookie.Name = OAuthConstants.FlowSecureCookieName;
+                o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                o.Cookie.Path = "/";
+            }
+            else
+            {
+                o.Cookie.Name = OAuthConstants.FlowCookieName;
+            }
             o.ExpireTimeSpan = TimeSpan.FromMinutes(10);
             o.SlidingExpiration = false;
         });
@@ -71,7 +85,7 @@ builder.Services
                 options.ClientSecret = googleOptions.ClientSecret;
 
                 // The default Google claim actions don't map email_verified (OIDC userinfo v3). Without it every
-                // Google signup is treated as an untrusted email and the account is left unactivated.
+                // Google signup is treated as an untrusted email and has to be completed with a mailed code.
                 options.ClaimActions.MapJsonKey(OAuthConstants.ClaimEmailVerified, "email_verified");
 
                 options.Validate();
@@ -130,6 +144,7 @@ builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IControlSender, ControlSender>();
 builder.Services.AddScoped<IOtaService, OtaService>();
 builder.Services.AddScoped<IDeviceUpdateService, DeviceUpdateService>();
+builder.Services.AddScoped<ISignupService, SignupService>();
 builder.Services.AddScoped<IAccountService, AccountService>();
 builder.Services.AddScoped<IOAuthConnectionService, OAuthConnectionService>();
 builder.Services.AddScoped<IUserService, UserService>();

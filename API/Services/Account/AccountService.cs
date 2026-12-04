@@ -1,13 +1,12 @@
 ﻿using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OpenShock.API.Services.Signup;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Options;
 using OpenShock.Common.Results;
 using OpenShock.Common.Services.Audit;
-using OpenShock.Common.Services.AutomationTokens;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
@@ -25,8 +24,7 @@ public sealed class AccountService : IAccountService
     private readonly IRedisPubService _redisPubService;
     private readonly ISessionService _sessionService;
     private readonly IAuditService _auditService;
-    private readonly IAutomationTokenService _automationTokens;
-    private readonly MailOptions _mailOptions;
+    private readonly ISignupService _signups;
     private readonly ILogger<AccountService> _logger;
 
     /// <summary>
@@ -36,17 +34,15 @@ public sealed class AccountService : IAccountService
     /// <param name="redisPubService">Used to notify the email outbox delivery job that mail was enqueued.</param>
     /// <param name="sessionService"></param>
     /// <param name="auditService"></param>
-    /// <param name="automationTokens">The automation token this request carries, if any; an account it creates is linked to it.</param>
-    /// <param name="mailOptions">Decides whether an activation link can ever reach the user.</param>
+    /// <param name="signups">Signups that are not accounts yet: their credentials and the usernames they hold.</param>
     /// <param name="logger"></param>
-    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, IAutomationTokenService automationTokens, MailOptions mailOptions, ILogger<AccountService> logger)
+    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, ILogger<AccountService> logger)
     {
         _db = db;
         _redisPubService = redisPubService;
         _sessionService = sessionService;
         _auditService =  auditService;
-        _automationTokens = automationTokens;
-        _mailOptions = mailOptions;
+        _signups = signups;
         _logger = logger;
     }
 
@@ -57,24 +53,6 @@ public sealed class AccountService : IAccountService
     /// </summary>
     private static string SeedTokenHash()
         => HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength));
-
-    /// <summary>
-    /// Best-effort nudge to the email outbox delivery job that a message was enqueued. Deliberately
-    /// swallows failures: the outbox row is already committed, so a dropped notification only delays
-    /// delivery to the next scheduled delivery sweep, and a transient Redis hiccup must not fail a request
-    /// whose work already succeeded.
-    /// </summary>
-    private async Task NotifyEmailOutboxAsync()
-    {
-        try
-        {
-            await _redisPubService.SendEmailOutboxPending();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to notify the email outbox delivery job; delivery will fall back to the scheduled sweep");
-        }
-    }
 
     /// <summary>
     /// Tells every instance the account may no longer be used, so its open connections are closed. Swallows
@@ -100,256 +78,9 @@ public sealed class AccountService : IAccountService
         return roles is not null && roles.Any(r => r is RoleType.Staff or RoleType.Admin or RoleType.System);
     }
 
-    private Task<bool> IsUserNameBlacklisted(string username, CancellationToken cancellationToken)
-        => _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken);
-
-    private async Task<bool> IsEmailProviderBlacklisted(string email, CancellationToken cancellationToken)
-    {
-        if (!EmailValidator.TrySplitAddress(email, out _, out var domainSpan)) return false;
-        var domain = domainSpan.ToString();
-        return await _db.EmailProviderBlacklists.AnyAsync(e => e.Domain == domain, cancellationToken);
-    }
-
-    private async Task<AccountCreationResult> CreateAccount(string email, string username, string password, bool verifyOnCreation, Guid? createdByAutomationTokenId, CancellationToken cancellationToken)
-    {
-        email = email.ToLowerInvariant();
-
-        if (await IsUserNameBlacklisted(username, cancellationToken) || await IsEmailProviderBlacklisted(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-        
-        if (await _db.Users.AnyAsync(x => x.Email == email || x.Name == username, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        var user = new User
-        {
-            Name = username,
-            Email = email,
-            PasswordHash = HashingUtils.HashPassword(password),
-            CreatedByAutomationTokenId = createdByAutomationTokenId
-        };
-        _db.Users.Add(user);
-
-        await _db.SaveChangesAsync();
-
-        // Use date created by the database to keep timing consistent
-        if (verifyOnCreation)
-        {
-            await _db.Users
-                .Where(u => u.Id == user.Id)
-                .ExecuteUpdateAsync(spc => spc.SetProperty(u => u.ActivatedAt, u => u.CreatedAt));
-        }
-
-        return user;
-    }
-
     /// <inheritdoc />
-    public async Task<AccountCreationResult> CreateAccountWithActivationFlowAsync(string email, string username, string password, CancellationToken cancellationToken = default)
-    {
-        // With mail disabled the activation email is never delivered, so an activation flow would leave
-        // the account permanently unusable. Activate on creation instead.
-        var mailEnabled = _mailOptions.IsEnabled;
-
-        // An account an automation token creates must never exist without the audit entry for that use, so the
-        // account, its activation request and the audit entry commit together.
-        await using var transaction = await _db.Database.BeginTransactionAsync();
-
-        // Created with an automation token, the account is linked to it on insert, which makes it an automated account.
-        var accountCreate = await CreateAccount(email, username, password, !mailEnabled, _automationTokens.Current?.Id, cancellationToken);
-        if (accountCreate.Value is not User user) return accountCreate;
-
-        if (mailEnabled)
-        {
-            // The real activation token is minted by the outbox delivery job at send time; here we record the
-            // request (with a seeded hash) and durably enqueue the email.
-            user.UserActivationRequest = new UserActivationRequest
-            {
-                UserId = user.Id,
-                TokenHash = SeedTokenHash()
-            };
-
-            _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(user.Id, email, username));
-
-            await _db.SaveChangesAsync();
-        }
-
-        await _automationTokens.RecordSignupAsync(user.Id);
-
-        await transaction.CommitAsync();
-
-        if (mailEnabled) await NotifyEmailOutboxAsync();
-
-        return user;
-    }
-
     public Task<bool> IsEmailRegisteredAsync(string email, CancellationToken cancellationToken = default)
-    {
-        return _db.Users.AnyAsync(u => u.Email == email, cancellationToken);
-    }
-
-    public async Task<AccountCreationResult> CreateOAuthOnlyAccountAsync(
-        string email,
-        string username,
-        string provider,
-        string providerAccountId,
-        string? providerAccountName,
-        bool isEmailTrusted,
-        CancellationToken cancellationToken)
-    {
-        email = email.ToLowerInvariant();
-        provider = provider.ToLowerInvariant();
-
-        // With mail disabled no activation link can reach the user, so an untrusted email cannot be
-        // verified by any means; activate on creation rather than create a dead account.
-        isEmailTrusted |= !_mailOptions.IsEnabled;
-
-        // Reuse your existing guards
-        if (await IsUserNameBlacklisted(username, cancellationToken) || await IsEmailProviderBlacklisted(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        // Fast uniqueness check (optimistic; race handled by unique constraints below)
-        var exists = await _db.Users.AnyAsync(u => u.Email == email || u.Name == username, cancellationToken);
-        if (exists) return new AccountWithEmailOrUsernameExists();
-
-        await using var tx = await _db.Database.BeginTransactionAsync();
-
-        try
-        {
-            var creationTime = DateTime.UtcNow;
-            
-            var user = new User
-            {
-                Name = username,
-                Email = email,
-                PasswordHash = null,
-                CreatedAt = creationTime,
-                ActivatedAt = isEmailTrusted ? creationTime : null
-            };
-
-            _db.Users.Add(user);
-            await _db.SaveChangesAsync();
-
-            // If email isn't trusted, create an activation request and durably enqueue the activation
-            // email. The token itself is minted by the outbox delivery job at send time.
-            if (!isEmailTrusted)
-            {
-                user.UserActivationRequest = new UserActivationRequest
-                {
-                    UserId = user.Id,
-                    TokenHash = SeedTokenHash(),
-                    CreatedAt = creationTime
-                };
-
-                _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(user.Id, email, username));
-
-                await _db.SaveChangesAsync();
-            }
-
-            // Link external identity
-            _db.UserOAuthConnections.Add(new UserOAuthConnection
-            {
-                UserId = user.Id,
-                ProviderKey = provider,
-                ExternalId = providerAccountId,
-                DisplayName = providerAccountName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength),
-                CreatedAt = creationTime,
-            });
-
-            await _db.SaveChangesAsync();
-
-            await tx.CommitAsync();
-
-            // Notify the outbox delivery job only after a successful commit.
-            if (!isEmailTrusted)
-            {
-                await NotifyEmailOutboxAsync();
-            }
-
-            return user;
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" })
-        {
-            await tx.RollbackAsync();
-            return new AccountWithEmailOrUsernameExists();
-        }
-    }
-
-
-    public async Task<bool> TryActivateAccountAsync(string secret, CancellationToken cancellationToken = default)
-    {
-        var hash = HashingUtils.HashToken(secret);
-
-        var user = await _db.Users
-            .Include(u => u.UserActivationRequest)
-            .FirstOrDefaultAsync(x => x.UserDeactivation == null && x.UserActivationRequest != null && x.UserActivationRequest.TokenHash == hash, cancellationToken);
-        if (user?.UserActivationRequest is null) return false;
-
-        user.ActivatedAt = DateTime.UtcNow;
-
-        _db.UserActivationRequests.Remove(user.UserActivationRequest);
-
-        await _db.SaveChangesAsync();
-
-        return true;
-    }
-
-    /// <inheritdoc />
-    public async Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(string usernameOrEmail, CancellationToken cancellationToken = default)
-    {
-        var userId = await _db.Users
-            .Where(u => u.Email == usernameOrEmail || u.Name == usernameOrEmail)
-            .Select(u => (Guid?)u.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (userId is null) return new NotFound();
-
-        return await ResendActivationEmailAsync(userId.Value, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public async Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(Guid userId, CancellationToken cancellationToken = default)
-    {
-        // Without mail no link can be delivered (and such accounts are activated on creation anyway).
-        if (!_mailOptions.IsEnabled) return new NotFound();
-
-        // Serialize resends per user: lock the user row for the whole check-then-enqueue, so concurrent
-        // requests can't both pass the limit below. Released on commit/rollback.
-        await using var tx = await _db.Database.BeginTransactionAsync();
-        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM users WHERE id = {userId} FOR UPDATE", cancellationToken);
-
-        var user = await _db.Users
-            .Include(u => u.UserActivationRequest)
-            .Include(u => u.UserDeactivation)
-            .FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
-        if (user is null || user.ActivatedAt is not null) return new NotFound();
-        if (user.UserDeactivation is not null) return new AccountDeactivated();
-
-        // Throttle on the outbox itself (it is never auto-pruned), so the limit holds across API instances
-        // and restarts. The signup email counts towards it.
-        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(userId);
-        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        var recent = await _db.EmailOutbox
-            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
-            .Select(m => m.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        if (recent.Count >= 5 || recent.Any(createdAt => createdAt >= DateTime.UtcNow - Duration.ActivationResendCooldown))
-            return new TooManyActivationResends();
-
-        user.UserActivationRequest ??= new UserActivationRequest
-        {
-            UserId = user.Id,
-            TokenHash = SeedTokenHash(),
-            CreatedAt = DateTime.UtcNow
-        };
-
-        _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(user.Id, user.Email, user.Name));
-        await _db.SaveChangesAsync();
-        await tx.CommitAsync();
-
-        // Notify the outbox delivery job only after a successful commit.
-        await NotifyEmailOutboxAsync();
-
-        return new Success();
-    }
+        => _db.Users.AnyAsync(u => u.Email == email, cancellationToken);
 
     /// <inheritdoc />
     public async Task<Union5<Success, CannotDeactivatePrivilegedAccount, AccountDeactivationAlreadyInProgress, Unauthorized, NotFound>> DeactivateAccountAsync(Guid executingUserId, Guid userId, bool deleteLater, string? reason = null, CancellationToken cancellationToken = default)
@@ -448,6 +179,10 @@ public sealed class AccountService : IAccountService
         return new Success();
     }
 
+    /// <inheritdoc />
+    public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default)
+        => _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == securityStamp, cancellationToken);
+
     private async Task RefreshOwnedDevicesAsync(Guid userId, CancellationToken cancellationToken)
     {
         var deviceIds = await _db.Devices.Where(x => x.OwnerId == userId).Select(x => x.Id).ToArrayAsync(cancellationToken);
@@ -490,7 +225,7 @@ public sealed class AccountService : IAccountService
     }
 
     /// <inheritdoc/>
-    public async Task<Union5<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly>> GetAccountByCredentialsAsync(string usernameOrEmail, string password,  CancellationToken cancellationToken)
+    public async Task<Union6<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly, PendingSignupCredentials>> GetAccountByCredentialsAsync(string usernameOrEmail, string password,  CancellationToken cancellationToken)
     {
         var user = await _db.Users
             .AsNoTracking()
@@ -498,7 +233,10 @@ public sealed class AccountService : IAccountService
             .FirstOrDefaultAsync(x => x.Email == usernameOrEmail || x.Name == usernameOrEmail, cancellationToken);
         if (user is null)
         {
-            await HashingUtils.VerifyPasswordFake();
+            // No account, but maybe a signup that was never completed.
+            var pendingSignupId = await _signups.FindPendingSignupByCredentialsAsync(usernameOrEmail, password, cancellationToken);
+            if (pendingSignupId is not null) return new PendingSignupCredentials(pendingSignupId.Value);
+
             return new NotFound();
         }
         
@@ -558,8 +296,6 @@ public sealed class AccountService : IAccountService
             })
             .FirstOrDefaultAsync(cancellationToken);
         if (user is null) return new NotFound();
-        // Unactivated accounts are allowed: completing the reset proves control of the inbox, which is all
-        // activation checks, so it activates the account (see CompletePasswordResetFlowAsync).
         if (user.IsDeactivated) return new AccountDeactivated();
         if (user.PasswordResetCount >= 3) return new TooManyPasswordResets();
 
@@ -575,7 +311,7 @@ public sealed class AccountService : IAccountService
         _db.UserPasswordResets.Add(passwordReset);
         _db.EmailOutbox.Add(EmailOutboxMessage.ForPasswordReset(passwordReset.Id, user.User.Id, user.User.Email, user.User.Name));
         await _db.SaveChangesAsync();
-        await NotifyEmailOutboxAsync();
+        await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
         return new Success();
     }
@@ -607,8 +343,6 @@ public sealed class AccountService : IAccountService
         // Race-safe consume + apply: only updates if SecurityStamp still matches the snapshot.
         // If a sibling reset (or a separate password/email change) completed since the read above,
         // the stamp has rotated and the predicate matches zero rows.
-        // The reset link was delivered to the account's email, so completing it also verifies that email:
-        // an unactivated account is activated here (an already activated one keeps its original timestamp).
         var newPasswordHash = HashingUtils.HashPassword(newPassword);
         var newStamp = Guid.CreateVersion7();
         var now = DateTime.UtcNow;
@@ -616,18 +350,15 @@ public sealed class AccountService : IAccountService
             .Where(u => u.Id == reset.Reset.UserId && u.SecurityStamp == reset.Reset.SecurityStampAtCreate)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(u => u.PasswordHash, newPasswordHash)
-                .SetProperty(u => u.SecurityStamp, newStamp)
-                .SetProperty(u => u.ActivatedAt, u => u.ActivatedAt ?? now));
+                .SetProperty(u => u.SecurityStamp, newStamp));
         if (userRows == 0) return new NotFound();
-
-        // Any pending activation request is moot now; dropping it also makes the outbox skip a queued activation email.
-        await _db.UserActivationRequests
-            .Where(r => r.UserId == reset.Reset.UserId)
-            .ExecuteDeleteAsync();
 
         await _db.UserPasswordResets
             .Where(r => r.Id == reset.Reset.Id && r.UsedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.UsedAt, now));
+
+        // OAuth links are kept, like API tokens: an account only exists once its address was verified by
+        // whoever holds its credential, so every link on it was added by its owner.
 
         // Unauthenticated email-token flow proving control of the account, so the actor is the account itself.
         await _auditService.LogAsync(
@@ -636,7 +367,34 @@ public sealed class AccountService : IAccountService
             actorId: reset.Reset.UserId
         );
 
+        // Whoever was signed in with the old password is signed out. Sessions live in Redis, outside this
+        // transaction, so they go first: if that fails nothing is committed and the link can be used again,
+        // rather than the reset succeeding with the old sessions left alive and no way to retry.
+        await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
+
         await transaction.CommitAsync();
+
+        // A sign-in with the old password may have slipped in between the two steps above. The reset is
+        // committed and its link used up, so failing the request here would report an error for a password
+        // that did change, with nothing left to retry: try the sign-out again instead, and give up loudly.
+        const int signOutAttempts = 3;
+        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
+        {
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
+                break;
+            }
+            catch (Exception ex) when (attempt < signOutAttempts)
+            {
+                _logger.LogWarning(ex, "Failed to re-check sessions after password reset for user ID: [{Id}], retrying", reset.Reset.UserId);
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to re-check sessions after password reset for user ID: [{Id}]; a session created during the reset may still be alive", reset.Reset.UserId);
+            }
+        }
 
         return new Success();
     }
@@ -659,11 +417,14 @@ public sealed class AccountService : IAccountService
         if (validationResult.Value is UsernameError usernameError)
             return usernameError;
 
-        if (await IsUserNameBlacklisted(username, cancellationToken))
+        if (await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken))
             return new UsernameTaken(); // Don't inform the user about when the blacklist is hit
 
         var isTaken = await _db.Users.AnyAsync(x => x.Name == username, cancellationToken: cancellationToken);
         if (isTaken) return new UsernameTaken();
+
+        // A signup that is being completed right now has the name for the time being.
+        if (await _signups.IsUsernameReservedAsync(username, cancellationToken)) return new UsernameTaken();
 
         return new Success();
     }
@@ -692,20 +453,34 @@ public sealed class AccountService : IAccountService
         if (user.UserDeactivation is not null) return new AccountDeactivated();
         if (user.Name == username) return new Success(); // Unchanged
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+
+        // The availability check above ran without the name locked, so a signup may have taken it since.
+        // With it locked the answer holds until this transaction ends, and a signup cannot slip in between.
+        if (!await _signups.TryLockUsernameAsync(username, cancellationToken)
+            || await _signups.IsUsernameReservedAsync(username, cancellationToken))
+        {
+            return new UsernameTaken();
+        }
 
         var oldName = user.Name;
 
         user.Name = username;
-        await _db.SaveChangesAsync();
-
         _db.UserNameChanges.Add(new UserNameChange
         {
             UserId = userId,
             OldName = oldName
         });
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            // Another account took the name in the meantime; the unique index is the real arbiter.
+            return new UsernameTaken();
+        }
 
         await _auditService.LogAsync(
             userId,
@@ -753,7 +528,7 @@ public sealed class AccountService : IAccountService
         {
             await _db.SaveChangesAsync();
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" })
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             // Another account claimed the address between the availability check and this write; the
             // unique index is the real arbiter, so report the conflict the signature declares.
@@ -820,7 +595,7 @@ public sealed class AccountService : IAccountService
         if (string.Equals(data.User.Email, newEmail, StringComparison.OrdinalIgnoreCase)) return new EmailUnchanged();
         if (data.PendingCount >= 3) return new TooManyEmailChanges();
 
-        if (await IsEmailProviderBlacklisted(newEmail, cancellationToken))
+        if (await _db.EmailProviderBlacklists.IsBlacklistedAsync(newEmail, cancellationToken))
             return new EmailAlreadyInUse(); // Don't reveal blacklist hits
 
         var lowerCaseEmail = newEmail.ToLowerInvariant();
@@ -862,18 +637,20 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
         
-        await NotifyEmailOutboxAsync();
+        await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
         return new Success();
     }
 
-    public async Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, CancellationToken cancellationToken = default)
+    public async Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, Guid userId, CancellationToken cancellationToken = default)
     {
         var hash = HashingUtils.HashToken(token);
         var validSince = DateTime.UtcNow - Duration.EmailChangeRequestLifetime;
 
+        // Scoped to the signed-in user: the link goes to an address that is not the account's yet, so
+        // whoever opens it may be a stranger being asked to vouch for someone else's account.
         var change = await _db.UserEmailChanges
-            .Where(x => x.TokenHash == hash && x.UsedAt == null && x.CreatedAt >= validSince
+            .Where(x => x.UserId == userId && x.TokenHash == hash && x.UsedAt == null && x.CreatedAt >= validSince
                 && x.SecurityStampAtCreate == x.User.SecurityStamp
                 && x.User.UserDeactivation == null && x.User.ActivatedAt != null)
             .Select(x => new
@@ -904,8 +681,9 @@ public sealed class AccountService : IAccountService
                     .SetProperty(u => u.SecurityStamp, newStamp));
             if (userRows == 0) return new NotFound();
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" })
+        catch (PostgresException ex) when (ex.IsUniqueViolation())
         {
+            // A bulk update is not wrapped in a DbUpdateException the way SaveChanges wraps it.
             // Another account claimed this email between request creation and verification.
             // The pending row stays as-is (not marked used) so it can expire naturally.
             return new EmailAlreadyInUse();
@@ -948,9 +726,14 @@ public sealed class AccountService : IAccountService
             // Re-hashing the same password to upgrade algorithms intentionally does not rotate
             // SecurityStamp, the credential value is unchanged, so outstanding reset / email-change
             // links for this user must continue to work.
+            // Written directly: the user was read without tracking, so SaveChanges would write nothing.
+            // Only while the hash is still the one that was verified, so a password changed since stays.
             _logger.LogInformation("Rehashing password for user ID: [{Id}]", user.Id);
-            user.PasswordHash = HashingUtils.HashPassword(password);
-            await _db.SaveChangesAsync();
+            var verifiedHash = user.PasswordHash;
+            var upgradedHash = HashingUtils.HashPassword(password);
+            await _db.Users
+                .Where(u => u.Id == user.Id && u.PasswordHash == verifiedHash)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.PasswordHash, upgradedHash));
         }
 
         return true;

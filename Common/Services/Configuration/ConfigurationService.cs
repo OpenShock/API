@@ -90,7 +90,7 @@ public sealed class ConfigurationService : IConfigurationService
             _db.Configuration.Add(item);
             await _db.SaveChangesAsync();
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: "23505" }) // Unique constaint violation
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
         {
             return new AlreadyExists();
         }

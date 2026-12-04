@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
@@ -40,6 +41,16 @@ public sealed class AutomationTokenTests
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        // The signup is linked to the token right away, and the account it becomes carries that over
+        // together with the audit entry for the use, whether or not the completing request has the token.
+        var pending = (await PendingSignupHelper.FindByEmailAsync(WebApplicationFactory, email)).Single();
+        await Assert.That(pending.CreatedByAutomationTokenId).IsEqualTo(tokenId);
+
+        var code = await PendingSignupHelper.MailCodeAsync(WebApplicationFactory, pending.Id);
+        using var browser = WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        var activated = await PendingSignupHelper.PostActivateAsync(browser, code, PendingSignupHelper.MintSignupBrowserCookie(WebApplicationFactory, pending.Id));
+        await Assert.That(activated.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();

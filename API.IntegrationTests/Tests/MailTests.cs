@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.API.Services.Account;
 using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
@@ -16,246 +17,13 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// row (and its business row) atomically - it never sends mail. These tests assert exactly that: the right
 /// outbox row is enqueued (type, recipient, coalesce key, payload) or, for rejected requests, that nothing
 /// is enqueued. Actual delivery, lazy token minting, the emailed-link flows, and newest-wins coalescing are
-/// the Cron host's job and are covered by Cron.IntegrationTests.
+/// the Cron host's job and are covered by Cron.IntegrationTests. Signing up and activating is covered by
+/// <see cref="SignupActivationTests"/>.
 /// </summary>
 public sealed class MailTests
 {
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
-
-    // --- Account Activation ---
-
-    [Test]
-    public async Task V2Signup_EnqueuesActivationOutbox()
-    {
-        var email = TestHelper.UniqueEmail("mail-activation");
-        var username = TestHelper.UniqueUsername("mailactivation");
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username,
-            password = "SecurePassword123#",
-            email,
-            turnstileResponse = "valid-token"
-        }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var user = await db.Users.AsNoTracking().FirstAsync(u => u.Email == email);
-
-        var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == email);
-        await Assert.That(row.Type).IsEqualTo(EmailType.AccountActivation);
-        await Assert.That(row.Status).IsEqualTo(EmailStatus.Pending);
-        await Assert.That(row.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.AccountActivation(user.Id));
-        await Assert.That(row.Payload[EmailOutboxPayloadKeys.UserId]).IsEqualTo(user.Id.ToString());
-    }
-
-    // --- Resend Activation ---
-
-    [Test]
-    public async Task V2Signup_Unactivated_SetsActivationResendCookie()
-    {
-        using var client = CreateCookielessClient();
-        var response = await SignUpAsync(client, TestHelper.UniqueEmail("mail-signup-cookie"), TestHelper.UniqueUsername("mailsignupcookie"));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var setCookie = response.Headers.GetValues("Set-Cookie").ToArray();
-        var resendCookie = setCookie.Single(c => c.StartsWith(AuthConstants.ActivationResendCookieName + "="));
-        // Readable by the frontend, which shows the resend button only while the cookie exists.
-        await Assert.That(resendCookie.Contains("httponly", StringComparison.OrdinalIgnoreCase)).IsFalse();
-    }
-
-    [Test]
-    public async Task ResendActivation_UnactivatedUser_EnqueuesActivationOutbox()
-    {
-        var email = TestHelper.UniqueEmail("mail-resend-activate");
-        var username = TestHelper.UniqueUsername("mailresendactivate");
-
-        // Unactivated user with no existing activation request - exercises the create-request path.
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: false);
-
-        using var client = CreateCookielessClient();
-        var response = await PostResendAsync(client, MintResendCookie(userId));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-
-        // The missing activation request was created, and a fresh activation email was enqueued.
-        var hasRequest = await db.UserActivationRequests.AsNoTracking().AnyAsync(r => r.UserId == userId);
-        await Assert.That(hasRequest).IsTrue();
-
-        var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == email);
-        await Assert.That(row.Type).IsEqualTo(EmailType.AccountActivation);
-        await Assert.That(row.Status).IsEqualTo(EmailStatus.Pending);
-        await Assert.That(row.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.AccountActivation(userId));
-    }
-
-    [Test]
-    public async Task ResendActivation_WithSignupCookie_EnqueuesAnotherActivationOutbox()
-    {
-        var email = TestHelper.UniqueEmail("mail-resend-rotate");
-        var username = TestHelper.UniqueUsername("mailresendrotate");
-        using var client = CreateCookielessClient();
-
-        // Sign up (V2) - creates an unactivated user, its activation request, the first enqueue, and the cookie.
-        var signupResponse = await SignUpAsync(client, email, username);
-        await Assert.That(signupResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        var cookie = signupResponse.Headers.GetValues("Set-Cookie")
-            .Single(c => c.StartsWith(AuthConstants.ActivationResendCookieName + "="))
-            .Split(';')[0];
-
-        // Move the signup email out of the resend cooldown.
-        await BackdateOutboxAsync(email, TimeSpan.FromMinutes(11));
-
-        // Resend enqueues another activation email. The delivery job re-mints the token and supersedes the
-        // older row at send time (coalesce key) - that token rotation is covered in Cron.IntegrationTests.
-        var resendResponse = await PostResendAsync(client, cookie);
-        await Assert.That(resendResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var user = await db.Users.AsNoTracking().FirstAsync(u => u.Email == email);
-
-        var rows = await db.EmailOutbox.AsNoTracking().Where(m => m.Recipient == email).ToListAsync();
-        await Assert.That(rows.Count).IsEqualTo(2);
-        await Assert.That(rows.All(r => r.Type == EmailType.AccountActivation)).IsTrue();
-        await Assert.That(rows.All(r => r.CoalesceKey == EmailOutboxCoalesceKeys.AccountActivation(user.Id))).IsTrue();
-    }
-
-    [Test]
-    public async Task ResendActivation_WithinCooldown_Returns429_AndEnqueuesNothing()
-    {
-        var email = TestHelper.UniqueEmail("mail-resend-cooldown");
-        var username = TestHelper.UniqueUsername("mailresendcooldown");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: false);
-        var cookie = MintResendCookie(userId);
-
-        using var client = CreateCookielessClient();
-        await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
-
-        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(1);
-    }
-
-    [Test]
-    public async Task ResendActivation_DailyCapReached_Returns429()
-    {
-        var email = TestHelper.UniqueEmail("mail-resend-cap");
-        var username = TestHelper.UniqueUsername("mailresendcap");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: false);
-        var cookie = MintResendCookie(userId);
-
-        using var client = CreateCookielessClient();
-        for (var i = 0; i < 5; i++)
-        {
-            await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
-            // Step past the cooldown each time; only the 24h cap of 5 should stop the sixth.
-            await BackdateOutboxAsync(email, TimeSpan.FromMinutes(11));
-        }
-        await Assert.That((await PostResendAsync(client, cookie)).StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
-
-        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(5);
-    }
-
-    [Test]
-    public async Task ResendActivation_AlreadyActivatedUser_Returns400_AndRemovesCookie()
-    {
-        var email = TestHelper.UniqueEmail("mail-resend-activated");
-        var username = TestHelper.UniqueUsername("mailresendactivated");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: true);
-
-        using var client = CreateCookielessClient();
-        var response = await PostResendAsync(client, MintResendCookie(userId));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(DeletesResendCookie(response)).IsTrue();
-
-        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
-    }
-
-    [Test]
-    public async Task ResendActivation_NoCookie_Returns400()
-    {
-        using var client = CreateCookielessClient();
-        var response = await PostResendAsync(client, cookie: null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-    }
-
-    [Test]
-    public async Task ResendActivation_TamperedCookie_Returns400_AndRemovesCookie()
-    {
-        using var client = CreateCookielessClient();
-        var response = await PostResendAsync(client, $"{AuthConstants.ActivationResendCookieName}=not-a-valid-token");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(DeletesResendCookie(response)).IsTrue();
-    }
-
-    [Test]
-    public async Task Login_Success_RemovesActivationResendCookie()
-    {
-        var email = TestHelper.UniqueEmail("mail-login-clears");
-        var username = TestHelper.UniqueUsername("maillogclears");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: true);
-
-        using var client = CreateCookielessClient();
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/2/account/login");
-        request.Content = TestHelper.JsonContent(new
-        {
-            usernameOrEmail = email,
-            password = "SecurePassword123#",
-            turnstileResponse = "valid-token"
-        });
-        request.Headers.Add("Cookie", MintResendCookie(userId));
-
-        var response = await client.SendAsync(request);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(DeletesResendCookie(response)).IsTrue();
-    }
-
-    [Test]
-    public async Task Login_UnactivatedUser_CorrectPassword_ReturnsNotActivated_AndEnqueuesActivation()
-    {
-        var email = TestHelper.UniqueEmail("mail-login-unactivated");
-        var username = TestHelper.UniqueUsername("maillogunact");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: false);
-
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
-        {
-            usernameOrEmail = email,
-            password = "SecurePassword123#",
-            turnstileResponse = "valid-token"
-        }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.AccountNotActivated");
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == email);
-        await Assert.That(row.Type).IsEqualTo(EmailType.AccountActivation);
-        await Assert.That(row.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.AccountActivation(userId));
-    }
-
-    [Test]
-    public async Task Login_UnactivatedUser_WrongPassword_EnqueuesNothing()
-    {
-        var email = TestHelper.UniqueEmail("mail-login-unact-wrong");
-        var username = TestHelper.UniqueUsername("maillogunactw");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "SecurePassword123#", activated: false);
-
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
-        {
-            usernameOrEmail = email,
-            password = "WrongPassword123#",
-            turnstileResponse = "valid-token"
-        }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-
-        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
-    }
 
     private HttpClient CreateCookielessClient() => WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions
     {
@@ -263,48 +31,11 @@ public sealed class MailTests
         HandleCookies = false
     });
 
-    private static Task<HttpResponseMessage> SignUpAsync(HttpClient client, string email, string username) =>
-        client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username,
-            password = "SecurePassword123#",
-            email,
-            turnstileResponse = "valid-token"
-        }));
-
-    private string MintResendCookie(Guid userId)
-    {
-        var provider = WebApplicationFactory.Services.GetRequiredService<IDataProtectionProvider>();
-        return $"{AuthConstants.ActivationResendCookieName}={ActivationResendCookie.CreateToken(provider, userId)}";
-    }
-
-    private static Task<HttpResponseMessage> PostResendAsync(HttpClient client, string? cookie)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Post, "/1/account/activate/resend");
-        if (cookie is not null) request.Headers.Add("Cookie", cookie);
-        return client.SendAsync(request);
-    }
-
-    // A deleted cookie comes back as an empty value with an expiry in the past.
-    private static bool DeletesResendCookie(HttpResponseMessage response) =>
-        response.Headers.TryGetValues("Set-Cookie", out var values) &&
-        values.Any(c => c.StartsWith(AuthConstants.ActivationResendCookieName + "=;") &&
-                        c.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase));
-
     private async Task<int> CountOutboxAsync(string email)
     {
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
         return await db.EmailOutbox.AsNoTracking().CountAsync(m => m.Recipient == email);
-    }
-
-    private async Task BackdateOutboxAsync(string email, TimeSpan by)
-    {
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        await db.EmailOutbox
-            .Where(m => m.Recipient == email)
-            .ExecuteUpdateAsync(s => s.SetProperty(m => m.CreatedAt, m => m.CreatedAt - by));
     }
 
     // --- Password Reset ---
@@ -357,63 +88,259 @@ public sealed class MailTests
         await Assert.That(row.Payload[EmailOutboxPayloadKeys.PasswordResetId]).IsEqualTo(reset.Id.ToString());
     }
 
+    // A reset only signs sessions out. On an activated account every OAuth link and API token was put there
+    // by its owner, so they stay.
     [Test]
-    public async Task V2PasswordReset_UnactivatedUser_EnqueuesResetOutbox()
+    public async Task PasswordResetComplete_ActivatedAccount_KeepsOAuthConnectionsAndApiTokens()
     {
-        var email = TestHelper.UniqueEmail("mail-pwreset-unact");
-        var username = TestHelper.UniqueUsername("mailpwresetunact");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "OldPassword123#", activated: false);
+        var email = TestHelper.UniqueEmail("mail-pwreset-recovery");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetrecov"), email, "OldPassword123#");
+        await AddOAuthConnectionAsync(userId, "discord");
+        await AddOAuthConnectionAsync(userId, "google");
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId);
 
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync("/2/account/password-reset", TestHelper.JsonContent(new
-        {
-            email,
-            turnstileResponse = "valid-token"
-        }));
+        var response = await CompleteSeededPasswordResetAsync(userId);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == email);
-        await Assert.That(row.Type).IsEqualTo(EmailType.PasswordReset);
-        await Assert.That(row.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.PasswordReset(userId));
+        await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == userId)).IsEqualTo(2);
+        await Assert.That(await db.ApiTokens.AsNoTracking().AnyAsync(t => t.Id == tokenId)).IsTrue();
+
+        using var tokenClient = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
+        await Assert.That((await tokenClient.GetAsync("/1/users/self")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    [Test]
-    public async Task PasswordResetComplete_UnactivatedUser_ActivatesAccount()
-    {
-        var email = TestHelper.UniqueEmail("mail-pwreset-activates");
-        var username = TestHelper.UniqueUsername("mailpwresetact");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "OldPassword123#", activated: false);
+    // --- Disconnecting a provider must not leave an account with no way to sign in ---
 
-        // Stand in for the Cron delivery job: seed the activation request and a reset with a known secret.
-        const string secret = "test-password-reset-secret";
-        var resetId = Guid.CreateVersion7();
+    [Test]
+    public async Task RemoveOAuthConnection_OnlyLoginMethod_Returns409_AndKeepsConnection()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthlast"), TestHelper.UniqueEmail("mail-oauth-last"), "Placeholder123#");
+        await AddOAuthConnectionAsync(user.Id, "discord");
         await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
         {
             var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            var user = await seedDb.Users.FirstAsync(u => u.Id == userId);
-            seedDb.UserActivationRequests.Add(new UserActivationRequest { UserId = userId, TokenHash = HashingUtils.HashToken("unused-activation-secret") });
-            seedDb.UserPasswordResets.Add(new UserPasswordReset
-            {
-                Id = resetId,
-                UserId = userId,
-                TokenHash = HashingUtils.HashToken(secret),
-                SecurityStampAtCreate = user.SecurityStamp
-            });
-            await seedDb.SaveChangesAsync();
+            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
         }
 
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
-            TestHelper.JsonContent(new { password = "NewPassword123#" }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var response = await client.DeleteAsync("/1/account/connections/discord");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        var activatedAt = await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.ActivatedAt).SingleAsync();
-        await Assert.That(activatedAt).IsNotNull();
-        await Assert.That(await db.UserActivationRequests.AsNoTracking().AnyAsync(r => r.UserId == userId)).IsFalse();
+        await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == user.Id)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task RemoveOAuthConnection_PasswordlessAccountWithTwo_RemovesOne_ThenKeepsTheLast()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthtwo"), TestHelper.UniqueEmail("mail-oauth-two"), "Placeholder123#");
+        await AddOAuthConnectionAsync(user.Id, "discord");
+        await AddOAuthConnectionAsync(user.Id, "google");
+        await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
+        }
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        await Assert.That((await client.DeleteAsync("/1/account/connections/discord")).StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        await Assert.That((await client.DeleteAsync("/1/account/connections/google")).StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That((await client.DeleteAsync("/1/account/connections/discord")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task RemoveOAuthConnection_PasswordlessAccountWithTwo_RemovedAtTheSameTime_KeepsOne()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthrace"), TestHelper.UniqueEmail("mail-oauth-race"), "Placeholder123#");
+        await AddOAuthConnectionAsync(user.Id, "discord");
+        await AddOAuthConnectionAsync(user.Id, "google");
+        await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
+        }
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var responses = await Task.WhenAll(
+            client.DeleteAsync("/1/account/connections/discord"),
+            client.DeleteAsync("/1/account/connections/google"));
+
+        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.NoContent)).IsEqualTo(1);
+        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.Conflict)).IsEqualTo(1);
+
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == user.Id)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task RemoveOAuthConnection_AccountWithPassword_RemovesIt()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthpw"), TestHelper.UniqueEmail("mail-oauth-pw"), "OwnerPassword123#");
+        await AddOAuthConnectionAsync(user.Id, "discord");
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var response = await client.DeleteAsync("/1/account/connections/discord");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+    }
+
+    // --- An email change is only confirmed from a session of the account that asked for it ---
+
+    [Test]
+    public async Task EmailChangeVerify_WithoutSession_Returns401_AndLeavesEmail()
+    {
+        var (user, token, _) = await CreateUserWithPendingEmailChangeAsync("mail-verify-anon");
+
+        using var client = CreateCookielessClient();
+        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
+    }
+
+    [Test]
+    public async Task EmailChangeVerify_FromAnotherAccountsSession_Returns400_AndLeavesEmail()
+    {
+        var (user, token, _) = await CreateUserWithPendingEmailChangeAsync("mail-verify-other");
+        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailverifysecond"), TestHelper.UniqueEmail("mail-verify-second"), "SecurePassword123#");
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, other.SessionToken);
+        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
+    }
+
+    [Test]
+    public async Task EmailChangeVerify_FromOwnSession_AppliesChange()
+    {
+        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-own");
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(newEmail);
+    }
+
+    // The route the verification link used before email-change/verify existed still works, under the same rule.
+    [Test]
+    public async Task EmailChangeVerify_LegacyRoute_FromOwnSession_AppliesChange()
+    {
+        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-legacy");
+
+        using var anonymous = CreateCookielessClient();
+        var rejected = await anonymous.PostAsync($"/1/account/verify-email?token={token}", null);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var response = await client.PostAsync($"/1/account/verify-email?token={token}", null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(newEmail);
+    }
+
+    [Test]
+    public async Task EmailChangeVerify_AddressHeldByActivatedAccount_Returns409_AndLeavesEmail()
+    {
+        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-taken");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailverifytaken"), newEmail, "HolderPassword123#");
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
+    }
+
+    private async Task<(AuthenticatedUser User, string Token, string NewEmail)> CreateUserWithPendingEmailChangeAsync(string prefix)
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix.Replace("-", "")), TestHelper.UniqueEmail(prefix + "-old"), "SecurePassword123#");
+        var newEmail = TestHelper.UniqueEmail(prefix + "-new");
+        var token = "email-change-" + Guid.NewGuid().ToString("N");
+
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        var stamp = await db.Users.AsNoTracking().Where(u => u.Id == user.Id).Select(u => u.SecurityStamp).SingleAsync();
+        db.UserEmailChanges.Add(new UserEmailChange
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = user.Id,
+            OldEmail = user.Email,
+            NewEmail = newEmail,
+            TokenHash = HashingUtils.HashToken(token),
+            SecurityStampAtCreate = stamp
+        });
+        await db.SaveChangesAsync();
+
+        return (user, token, newEmail);
+    }
+
+    private async Task<string> GetEmailAsync(Guid userId)
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        return await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.Email).SingleAsync();
+    }
+
+    [Test]
+    public async Task PasswordResetComplete_RevokesExistingSessions()
+    {
+        var email = TestHelper.UniqueEmail("mail-pwreset-sessions");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetsess"), email, "OldPassword123#");
+
+        var response = await CompleteSeededPasswordResetAsync(user.Id);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var selfResponse = await client.GetAsync("/1/users/self");
+        await Assert.That(selfResponse.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+    }
+
+    // Stands in for the Cron delivery job (which mints the real token), then completes the reset.
+    private async Task<(Guid ResetId, string Secret)> SeedPasswordResetAsync(Guid userId)
+    {
+        const string secret = "test-password-reset-secret";
+        var resetId = Guid.CreateVersion7();
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        var stamp = await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.SecurityStamp).SingleAsync();
+        db.UserPasswordResets.Add(new UserPasswordReset
+        {
+            Id = resetId,
+            UserId = userId,
+            TokenHash = HashingUtils.HashToken(secret),
+            SecurityStampAtCreate = stamp
+        });
+        await db.SaveChangesAsync();
+
+        return (resetId, secret);
+    }
+
+    private async Task<HttpResponseMessage> CompleteSeededPasswordResetAsync(Guid userId)
+    {
+        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+
+        using var client = WebApplicationFactory.CreateClient();
+        return await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
+            TestHelper.JsonContent(new { password = "NewPassword123#" }));
+    }
+
+    private async Task AddOAuthConnectionAsync(Guid userId, string provider)
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        db.UserOAuthConnections.Add(new UserOAuthConnection
+        {
+            UserId = userId,
+            ProviderKey = provider,
+            ExternalId = Guid.CreateVersion7().ToString(),
+            DisplayName = "external"
+        });
+        await db.SaveChangesAsync();
     }
 
     [Test]

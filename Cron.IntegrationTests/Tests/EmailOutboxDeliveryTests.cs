@@ -105,6 +105,120 @@ public sealed partial class EmailOutboxDeliveryTests
         }
     }
 
+    [Test]
+    public async Task AccountActivation_ForASignupThatNoLongerExists_IsSkipped()
+    {
+        // Completed, replaced or expired since this message was queued: there is nothing to mail a code for.
+        var email = UniqueEmail("cron-activation-gone");
+        using var mailpit = Factory.CreateMailpitHelper();
+
+        Guid outboxId;
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var outbox = EmailOutboxMessage.ForAccountActivation(Guid.CreateVersion7(), email, "Activation User");
+            db.EmailOutbox.Add(outbox);
+            await db.SaveChangesAsync();
+            outboxId = outbox.Id;
+        }
+
+        await Factory.RunDeliveryAsync();
+
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Id == outboxId);
+            await Assert.That(row.Status).IsEqualTo(EmailStatus.Skipped);
+        }
+
+        await Assert.That((await mailpit.SearchByRecipientAsync(email)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AccountActivation_ForASignupPastItsLifetime_IsSkipped_AndMintsNoCode()
+    {
+        var email = UniqueEmail("cron-activation-expired");
+        using var mailpit = Factory.CreateMailpitHelper();
+
+        var (pendingSignupId, seededHash) = await AddPendingSignupAsync(email, createdAt: DateTime.UtcNow - Duration.PendingSignupLifetime - TimeSpan.FromMinutes(1));
+        Guid outboxId;
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var outbox = EmailOutboxMessage.ForAccountActivation(pendingSignupId, email, "Activation User");
+            db.EmailOutbox.Add(outbox);
+            await db.SaveChangesAsync();
+            outboxId = outbox.Id;
+        }
+
+        await Factory.RunDeliveryAsync();
+
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Id == outboxId);
+            await Assert.That(row.Status).IsEqualTo(EmailStatus.Skipped);
+
+            var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
+            await Assert.That(pending.CodeHash).IsEqualTo(seededHash);
+            await Assert.That(pending.CodeSentAt).IsNull();
+        }
+
+        await Assert.That((await mailpit.SearchByRecipientAsync(email)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AccountActivation_IsDelivered_AndEmailedCodeMatchesStoredHash()
+    {
+        var email = UniqueEmail("cron-activation");
+        using var mailpit = Factory.CreateMailpitHelper();
+
+        var (pendingSignupId, seededHash) = await AddPendingSignupAsync(email, failedAttempts: 3);
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(pendingSignupId, email, "Activation User"));
+            await db.SaveChangesAsync();
+        }
+
+        await Factory.RunDeliveryAsync();
+
+        var message = await mailpit.WaitForMessageAsync(email);
+        await Assert.That(message).IsNotNull();
+
+        // The mail carries a code to type in, and nothing to click that would complete the signup.
+        var full = await mailpit.GetMessageAsync(message!.Id);
+        var code = Regex.Match(full!.Html, @">\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*<").Groups[1].Value;
+        await Assert.That(code).IsNotEmpty();
+        await Assert.That(full.Html).DoesNotContain("activate?");
+
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
+            await Assert.That(pending.CodeHash).IsNotEqualTo(seededHash);
+            await Assert.That(pending.CodeHash).IsEqualTo(SignupCode.Hash(pendingSignupId, code));
+            await Assert.That(pending.CodeSentAt).IsNotNull();
+            // A new code starts with all its attempts.
+            await Assert.That(pending.FailedAttempts).IsEqualTo(0);
+        }
+    }
+
+    // --- Helpers ---
+
+    private async Task<(Guid PendingSignupId, string SeededHash)> AddPendingSignupAsync(string email, DateTime? createdAt = null, int failedAttempts = 0)
+    {
+        await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
+        var pending = new PendingSignup
+        {
+            Id = Guid.CreateVersion7(),
+            Email = email,
+            Username = "activation" + Guid.NewGuid().ToString("N")[..8],
+            PasswordHash = HashingUtils.HashPassword("SeedPassword123#"),
+            CodeHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
+            FailedAttempts = failedAttempts,
+            CreatedAt = createdAt ?? DateTime.UtcNow
+        };
+        db.PendingSignups.Add(pending);
+        await db.SaveChangesAsync();
+
+        return (pending.Id, pending.CodeHash);
+    }
+
     // --- Helpers ---
 
     private async Task<(Guid UserId, Guid Stamp)> AddUserAsync(string email, string name)
@@ -159,7 +273,7 @@ public sealed partial class EmailOutboxDeliveryTests
         return outbox.Id;
     }
 
-    private static string UniqueEmail(string prefix) => $"{prefix}-{Guid.CreateVersion7().ToString("N")[..8]}@test.org";
+    private static string UniqueEmail(string prefix) => $"{prefix}-{Guid.NewGuid().ToString("N")[..8]}@test.org";
 
     private static string? ExtractResetToken(string html)
     {

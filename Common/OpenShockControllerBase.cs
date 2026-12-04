@@ -51,8 +51,17 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
         return DomainUtils.GetBestMatchingCookieDomain(HttpContext.Request.Host.Host, cookieDomains);
     }
 
+    /// <param name="accountId"></param>
+    /// <param name="domain"></param>
+    /// <param name="isStillAllowed">
+    /// Asked once the session exists, for a sign-in whose credential may have been replaced while it was
+    /// being checked. It has to be asked afterwards: whatever replaced the credential also signs out every
+    /// session, and only a session that already exists is caught by that. When it answers false, or
+    /// cannot answer, the session is dropped again.
+    /// </param>
+    /// <returns>False when the session was dropped; nothing was set on the response.</returns>
     [NonAction]
-    protected async Task CreateSession(Guid accountId, string domain)
+    protected async Task<bool> CreateSession(Guid accountId, string domain, Func<Task<bool>>? isStillAllowed = null)
     {
         var frontendOptions = HttpContext.RequestServices.GetRequiredService<FrontendOptions>();
         var sessionService = HttpContext.RequestServices.GetRequiredService<ISessionService>();
@@ -64,6 +73,20 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
 
         var session = await sessionService.CreateSessionAsync(accountId, userAgent, remoteIp, actorId: accountId, enrichment: enrichment);
 
+        if (isStillAllowed is not null)
+        {
+            var allowed = false;
+            try
+            {
+                allowed = await isStillAllowed();
+            }
+            finally
+            {
+                if (!allowed) await TryDeleteSessionAsync(sessionService, session.Id);
+            }
+
+            if (!allowed) return false;
+        }
 
         HttpContext.Response.Cookies.Append(AuthConstants.UserSessionCookieName, session.Token, new CookieOptions
         {
@@ -78,8 +101,21 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
             Domain = domain
         });
 
-        // Signed in, so the post-signup "didn't get the email?" cookie has served its purpose.
-        ActivationResendCookie.Remove(HttpContext);
+        return true;
+    }
+
+    /// <summary>Deletes a session that must not be used. Does not throw, so it never hides why it was called.</summary>
+    private async Task TryDeleteSessionAsync(ISessionService sessionService, Guid sessionId)
+    {
+        try
+        {
+            await sessionService.DeleteSessionByIdAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            HttpContext.RequestServices.GetRequiredService<ILogger<OpenShockControllerBase>>()
+                .LogError(ex, "Failed to delete session {SessionId} of a sign-in that is no longer allowed", sessionId);
+        }
     }
 
     [NonAction]

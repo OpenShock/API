@@ -1,10 +1,13 @@
 ﻿using System.Security.Claims;
+using OpenShock.Common.Authentication.Attributes;
+using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
 using OpenShock.API.OAuth;
+using OpenShock.API.Services.Account;
 using OpenShock.API.Services.OAuthConnection;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
@@ -23,7 +26,10 @@ public sealed partial class OAuthController
     /// </summary>
     /// <remarks>
     /// Authenticates via the temporary OAuth flow cookie (set during the provider callback).
-    /// Sets the regular session cookie on success. No access/refresh tokens are returned.
+    /// When the provider verified the email, the account is created and the regular session cookie set.
+    /// Otherwise an activation code is mailed and the response has <c>isVerified</c> false: the account is
+    /// created once that code is entered in this browser, see POST /1/account/activate.
+    /// No access/refresh tokens are returned.
     /// </remarks>
     /// <param name="provider">Provider key (e.g. <c>discord</c>).</param>
     /// <param name="body">Request body containing optional <c>Email</c> and <c>Username</c> overrides.</param>
@@ -32,6 +38,7 @@ public sealed partial class OAuthController
     /// <param name="cancellationToken"></param>
     [HttpPost("{provider}/signup-finalize")]
     [ApiVersion(1)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> OAuthSignupFinalize(
@@ -90,14 +97,15 @@ public sealed partial class OAuthController
         var isEmailTrusted = StringUtils.IsTruthy(isVerifiedString) && string.Equals(externalAccountEmail, email, StringComparison.InvariantCultureIgnoreCase);
 
         // Do not allow creation if this external is already linked anywhere.
-        var existing = await connectionService.GetByProviderExternalIdAsync(provider, auth.ExternalAccountId, cancellationToken);
-        if (existing is not null)
+        if (await connectionService.ConnectionExistsAsync(provider, auth.ExternalAccountId, cancellationToken))
         {
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
             return Problem(OAuthError.ExternalAlreadyLinked);
         }
 
-        var created = await _accountService.CreateOAuthOnlyAccountAsync(
+        // Replaces whatever signup this identity left unfinished, most likely because the email was
+        // mistyped and the code never arrived.
+        var signup = await _signups.SignUpWithOAuthAsync(
             email,
             username,
             provider,
@@ -107,27 +115,28 @@ public sealed partial class OAuthController
             cancellationToken
         );
 
-        if (created is not User newUser)
+        switch (signup.Value)
         {
-            // Username or email already exists — conflict.
-            // Do NOT clear the flow cookie so the frontend can retry with a different username.
-            return Problem(SignupError.UsernameOrEmailExists);
-        }
+            case User newUser:
+                // The provider vouches for the address, so the account exists: sign in.
+                await CreateSession(newUser.Id, domain);
+                await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+                return Ok(LoginV2OkResponse.FromUser(newUser));
 
-        // Authenticate the client if its activated (create session and set session cookie)
-        if (newUser.ActivatedAt is not null)
-        {
-            await CreateSession(newUser.Id, domain);
-        }
-        else
-        {
-            // Lets this browser ask for the activation email again without typing the address.
-            ActivationResendCookie.Set(HttpContext, newUser.Id, domain);
-        }
+            case PendingSignup pending:
+                // Lets this browser enter the code mailed to the address, and ask for it again.
+                SignupBrowserCookie.Set(HttpContext, pending.Id);
+                await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+                return Ok(LoginV2OkResponse.FromPendingSignup(pending));
 
-        // Clear the temporary OAuth flow cookie.
-        await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+            case TooManyActivationEmails:
+                // The flow cookie is kept here too: a different address can still be tried.
+                return Problem(AccountError.AccountActivationResendTooMany);
 
-        return Ok(LoginV2OkResponse.FromUser(newUser));
+            default:
+                // Username or email already exists: conflict.
+                // Do NOT clear the flow cookie so the frontend can retry with a different username.
+                return Problem(SignupError.UsernameOrEmailExists);
+        }
     }
 }

@@ -10,65 +10,21 @@ namespace OpenShock.API.Services.Account;
 public interface IAccountService
 {
     /// <summary>
-    /// When a user uses the signup form, this also initiates an account activation flow
-    /// </summary>
-    /// <param name="email"></param>
-    /// <param name="username"></param>
-    /// <param name="password"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public Task<AccountCreationResult> CreateAccountWithActivationFlowAsync(string email, string username, string password, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Creates an OAuth-only (passwordless) account and links the external identity in a single transaction.
-    /// The new user is activated immediately (no activation flow). Returns a conflict-style result if the
-    /// username/email is taken or the external identity is already linked.
-    /// </summary>
-    /// <param name="email">Email to set on the user.</param>
-    /// <param name="username">Desired unique username.</param>
-    /// <param name="provider">e.g. "discord"</param>
-    /// <param name="providerAccountId">external subject/id from provider</param>
-    /// <param name="providerAccountName">display name from provider</param>
-    /// <param name="isEmailTrusted"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns>Success with the created user, or AccountWithEmailOrUsernameExists when taken/blocked.</returns>
-    Task<AccountCreationResult> CreateOAuthOnlyAccountAsync(string email, string username, string provider, string providerAccountId, string? providerAccountName, bool isEmailTrusted, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Returns true if the given email is already associated with an existing user account.
+    /// Returns true if the given email belongs to an account. A pending signup is not one and does not
+    /// reserve its address.
     /// </summary>
     Task<bool> IsEmailRegisteredAsync(string email, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// 
-    /// </summary>
-    /// <param name="token"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    Task<bool> TryActivateAccountAsync(string token, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Looks up the account by username or email and re-enqueues its activation email, see the overload below.
-    /// Only call this after the caller has proven ownership (e.g. a correct password), as the result reveals
-    /// account state.
-    /// </summary>
-    /// <param name="usernameOrEmail"></param>
-    /// <param name="cancellationToken"></param>
-    Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(string usernameOrEmail, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Re-enqueues the activation email for an unactivated, non-deactivated account. Only call this after the
-    /// caller has proven ownership (correct password or OAuth identity). Rate limited per user: one email per
-    /// 10 minutes, at most 5 per 24 hours (the signup email included).
-    /// </summary>
-    /// <param name="userId"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns>NotFound when there is nothing to resend (unknown user, already activated, or mail disabled).</returns>
-    Task<Union4<Success, TooManyActivationResends, AccountDeactivated, NotFound>> ResendActivationEmailAsync(Guid userId, CancellationToken cancellationToken = default);
 
     public Task<Union5<Success, CannotDeactivatePrivilegedAccount, AccountDeactivationAlreadyInProgress, Unauthorized, NotFound>> DeactivateAccountAsync(Guid executingUserId, Guid userId, bool deleteLater = true, string? reason = null, CancellationToken cancellationToken = default);
 
     public Task<Union3<Success, Unauthorized, NotFound>> ReactivateAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether <paramref name="securityStamp"/> is still the account's. It changes whenever the password or
+    /// the address does, so a stamp read before a credential was checked tells whether that check still
+    /// stands.
+    /// </summary>
+    public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default);
 
     public Task<Union4<Success, CannotDeletePrivilegedAccount, Unauthorized, NotFound>> DeleteAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default);
 
@@ -79,7 +35,7 @@ public interface IAccountService
     /// <param name="password"></param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    public Task<Union5<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly>> GetAccountByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default);
+    public Task<Union6<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly, PendingSignupCredentials>> GetAccountByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Check if a password reset request exists and the secret is valid
@@ -99,8 +55,8 @@ public interface IAccountService
     public Task<Union4<Success, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken = default);
     
     /// <summary>
-    /// Completes a password reset process, sets a new password. Since the reset link proves control of the
-    /// account's email, this also activates an unactivated account.
+    /// Completes a password reset process, sets a new password. All sessions are signed out; OAuth links
+    /// and API tokens are kept.
     /// </summary>
     /// <param name="passwordResetId"></param>
     /// <param name="secret"></param>
@@ -174,12 +130,20 @@ public interface IAccountService
     /// request creation and verification (race condition).
     /// </summary>
     /// <param name="token"></param>
+    /// <param name="userId">
+    /// The signed-in user confirming the change. The token is mailed to an address the account does not
+    /// control yet, so it only counts when presented from a session of the account that requested it.
+    /// </param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, CancellationToken cancellationToken = default);
+    Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, Guid userId, CancellationToken cancellationToken = default);
 }
 
-public union AccountCreationResult(User, AccountWithEmailOrUsernameExists);
+/// <summary>
+/// The credentials are not those of an account, but of a signup that was never completed. Whoever sent
+/// them is whoever started it.
+/// </summary>
+public sealed record PendingSignupCredentials(Guid PendingSignupId);
 
 public sealed record VerifyEmailSuccess(Guid UserId, string OldEmail, string NewEmail);
 
@@ -191,7 +155,6 @@ public sealed class CannotDeactivatePrivilegedAccount;
 public sealed class AccountDeactivationAlreadyInProgress;
 public sealed class CannotDeletePrivilegedAccount;
 public sealed class TooManyPasswordResets;
-public sealed class TooManyActivationResends;
 public sealed class SecretInvalid;
 public sealed class Unauthorized;
 

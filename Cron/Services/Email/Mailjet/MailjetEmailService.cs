@@ -29,9 +29,9 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
 
     #region Interface methods
 
-    public async Task<EmailSendResult> ActivateAccount(Contact to, Uri activationLink, CancellationToken cancellationToken = default)
+    public async Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default)
     {
-        var (subject, htmlBody) = await _templates.AccountActivation.RenderAsync(new { To = to, ActivationLink = activationLink });
+        var (subject, htmlBody) = await _templates.AccountActivation.RenderAsync(new { To = to, ActivationCode = activationCode });
         return await SendMail(to, subject, htmlBody, cancellationToken);
     }
 

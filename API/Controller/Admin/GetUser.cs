@@ -46,11 +46,6 @@ public sealed partial class AdminController
         public required DateTimeOffset CreatedAt { get; init; }
         public required DateTimeOffset? UsedAt { get; init; }
     }
-    public sealed class AdminUserView_UserActivationRequest
-    {
-        public required int EmailSendAttempts { get; init; }
-        public required DateTimeOffset CreatedAt { get; init; }
-    }
     public sealed class AdminUserView_UserDeactivation
     {
         public required AdminUserView_UserRef DeactivatedBy { get; init; }
@@ -88,7 +83,6 @@ public sealed partial class AdminController
 
         public required Guid? CreatedByAutomationTokenId { get; init; }
 
-        public required AdminUserView_UserActivationRequest? ActivationRequest { get; init; }
 
         public required AdminUserView_UserDeactivation? Deactivation { get; init; }
 
@@ -149,13 +143,6 @@ public sealed partial class AdminController
                         UsedAt = reset.UsedAt,
                     }
                 ).ToArray(),
-                ActivationRequest = u.UserActivationRequest == null
-                    ? null
-                    : new AdminUserView_UserActivationRequest
-                    {
-                        EmailSendAttempts = u.UserActivationRequest.EmailSendAttempts,
-                        CreatedAt = u.UserActivationRequest.CreatedAt,
-                    },
                 Deactivation = u.UserDeactivation == null
                     ? null
                     : new
@@ -207,7 +194,6 @@ public sealed partial class AdminController
             Hubs = user.Hubs,
             ApiTokens = user.ApiTokens,
             PasswordResets = user.PasswordResets,
-            ActivationRequest = user.ActivationRequest,
             Deactivation = user.Deactivation is null
                 ? null
                 : new AdminUserView_UserDeactivation

@@ -1,4 +1,5 @@
 ﻿using System.Net.Mime;
+using OpenShock.Common.Authentication.Attributes;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Errors;
@@ -24,6 +25,7 @@ public sealed partial class AccountController
     /// <response code="401">Invalid username or password</response>
     [HttpPost("login")]
     [ApiVersion(2)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LoginV2OkResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
@@ -52,8 +54,9 @@ public sealed partial class AccountController
             User account => await CompleteLoginAsync(account, cookieDomain),
             Results.NotFound => Problem(LoginError.InvalidCredentials),
             AccountDeactivated => Problem(AccountError.AccountDeactivated),
-            AccountNotActivated => await ResendActivationAndRejectAsync(),
-            AccountIsOAuthOnly => Problem(AccountError.AccountOAuthOnly)
+            AccountNotActivated => Problem(AccountError.AccountNotActivated),
+            AccountIsOAuthOnly => Problem(AccountError.AccountOAuthOnly),
+            PendingSignupCredentials pending => await ResumeSignupAndRejectAsync(pending.PendingSignupId)
         };
 
         async Task<IActionResult> CompleteLoginAsync(User account, string domain)
@@ -61,25 +64,21 @@ public sealed partial class AccountController
             if (!await automationTokens.TryRecordUseAsync(account.Id, AutomationTokenFlow.Login, cancellationToken))
                 return Problem(AutomationTokenError.NotAllowedForAccount);
 
-            await CreateSession(account.Id, domain);
+            // The password was checked against the account as it was read; if it was replaced since, this
+            // sign-in used the old one.
+            var signedIn = await CreateSession(account.Id, domain,
+                () => _accountService.IsSecurityStampCurrentAsync(account.Id, account.SecurityStamp, cancellationToken));
+            if (!signedIn) return Problem(LoginError.InvalidCredentials);
 
             return Ok(LoginV2OkResponse.FromUser(account));
         }
 
-        // AccountNotActivated is only returned after the password checked out, so the caller owns this
-        // account: (re)send the activation link. Rate limited inside the service, and the response is the
-        // same whether or not a mail went out.
-        async Task<IActionResult> ResendActivationAndRejectAsync()
+        // The password is the one a signup was started with, so the caller is whoever started it: this
+        // browser holds the signup from now on and can enter its code. A new code is mailed as well (rate
+        // limited inside the service), and the response is the same whether or not a mail went out.
+        async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId)
         {
-            try
-            {
-                await _accountService.ResendActivationEmailAsync(body.UsernameOrEmail, cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Best effort: a failed resend must not turn the AccountNotActivated answer into a 500.
-                _logger.LogError(ex, "Failed to resend activation email on login");
-            }
+            await HttpContext.ResumePendingSignupAsync(_signups, pendingSignupId, _logger, cancellationToken);
 
             return Problem(AccountError.AccountNotActivated);
         }

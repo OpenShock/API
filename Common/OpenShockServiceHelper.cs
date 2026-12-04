@@ -424,8 +424,10 @@ public static class OpenShockServiceHelper
                         PermitLimit = 120,
                         Window = TimeSpan.FromMinutes(1),
                         SegmentsPerWindow = 6,
-                        QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                        QueueLimit = 10
+                        // No queue: this limiter runs after authentication, so a queued request would
+                        // still execute, seconds later, with a session or API token that may have been
+                        // revoked while it waited. Over the limit means 429, now.
+                        QueueLimit = 0
                     });
             });
 
@@ -458,8 +460,10 @@ public static class OpenShockServiceHelper
                 RateLimitPartition.GetConcurrencyLimiter("shocker-logs", _ => new ConcurrencyLimiterOptions
                 {
                     PermitLimit = 10,
-                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                    QueueLimit = 20
+                    // No queue, for the same reason as the authenticated limiter above: these endpoints
+                    // authenticate first, so a queued request would still run, later, on a session or
+                    // token that may have been revoked while it waited.
+                    QueueLimit = 0
                 }));
 
             // Control stats aggregate a user's whole history, so cap how many run at once
@@ -468,8 +472,8 @@ public static class OpenShockServiceHelper
                 RateLimitPartition.GetConcurrencyLimiter("control-stats", _ => new ConcurrencyLimiterOptions
                 {
                     PermitLimit = 10,
-                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                    QueueLimit = 20
+                    // No queue either, see shocker-logs.
+                    QueueLimit = 0
                 }));
         });
 

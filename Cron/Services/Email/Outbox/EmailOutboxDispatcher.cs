@@ -60,18 +60,26 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
 
     private async Task<EmailDispatchResult> SendAccountActivation(EmailOutboxMessage message, OpenShockContext db, CancellationToken ct)
     {
-        if (!TryGetGuid(message, EmailOutboxPayloadKeys.UserId, out var userId))
-            return EmailDispatchResult.Permanent($"Payload missing {EmailOutboxPayloadKeys.UserId}");
+        if (!TryGetGuid(message, EmailOutboxPayloadKeys.PendingSignupId, out var pendingSignupId))
+            return EmailDispatchResult.Permanent($"Payload missing {EmailOutboxPayloadKeys.PendingSignupId}");
 
-        var request = await db.UserActivationRequests
-            .Include(r => r.User)
-            .FirstOrDefaultAsync(r => r.UserId == userId, ct);
-        if (request is null) return EmailDispatchResult.Skip("Activation request no longer exists");
-        if (request.User.ActivatedAt is not null) return EmailDispatchResult.Skip("Account already activated");
+        // The code is minted here and only its hash stored, so the queue never holds a usable one, and
+        // each mail replaces the code of the one before it. A new code starts with all its attempts.
+        // Waits for an attempt to enter the previous code that is in flight right now (it locks the row).
+        // Only for a signup that can still be completed: one that expired is not mailed any more.
+        var code = SignupCode.Generate();
+        var codeHash = SignupCode.Hash(pendingSignupId, code);
+        var now = DateTime.UtcNow;
+        var createdSince = now - Duration.PendingSignupLifetime;
+        var minted = await db.PendingSignups
+            .Where(p => p.Id == pendingSignupId && p.CreatedAt >= createdSince)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.CodeHash, codeHash)
+                .SetProperty(p => p.CodeSentAt, now)
+                .SetProperty(p => p.FailedAttempts, 0), ct);
+        if (minted == 0) return EmailDispatchResult.Skip("Pending signup no longer exists or has expired");
 
-        var token = await MintTokenAsync(db, h => request.TokenHash = h, ct);
-        var link = new Uri(_frontendOptions.BaseUrl, $"/activate?token={token}");
-        return FromSend(await _emailService.ActivateAccount(ToContact(message), link, ct));
+        return FromSend(await _emailService.ActivateAccount(ToContact(message), code, ct));
     }
 
     private async Task<EmailDispatchResult> SendPasswordReset(EmailOutboxMessage message, OpenShockContext db, CancellationToken ct)
@@ -131,7 +139,7 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
 
         return message.Type switch
         {
-            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, link, ct)),
+            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, SignupCode.Example, ct)),
             EmailType.PasswordReset => FromSend(await _emailService.PasswordReset(to, link, ct)),
             EmailType.EmailVerification => FromSend(await _emailService.VerifyEmail(to, link, ct)),
             EmailType.EmailChangeNotice => FromSend(await _emailService.EmailChangeNotice(to, "new-address@example.com", ct)),
