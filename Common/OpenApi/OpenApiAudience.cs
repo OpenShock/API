@@ -79,22 +79,12 @@ public static class OpenApiAudiences
     /// <exception cref="InvalidOperationException">The endpoint is anonymous and carries no <see cref="OpenApiAudienceAttribute"/>.</exception>
     public static OpenApiAudience Classify(IList<object> metadata, string endpoint)
     {
-        var lastAuthorize = -1;
-        var lastAllowAnonymous = -1;
-        for (var i = 0; i < metadata.Count; i++)
-        {
-            if (metadata[i] is IAuthorizeData) lastAuthorize = i;
-            if (metadata[i] is IAllowAnonymous) lastAllowAnonymous = i;
-        }
-
-        // [AllowAnonymous] is ignored when a more specific [Authorize] follows it
-        var anonymous = lastAuthorize < 0 || lastAllowAnonymous > lastAuthorize;
-        var authorize = anonymous ? [] : metadata.OfType<IAuthorizeData>().ToArray();
-
         if (metadata.OfType<TrustedOriginAttribute>().Any()) return OpenApiAudience.Frontend;
         if (metadata.OfType<OpenApiAudienceAttribute>().LastOrDefault() is { } marked) return marked.Audience;
 
-        if (anonymous)
+        var authorize = metadata.OfType<IAuthorizeData>().ToArray();
+        // ASP.NET Core honors [AllowAnonymous] regardless of its order relative to [Authorize].
+        if (authorize.Length == 0 || metadata.OfType<IAllowAnonymous>().Any())
             throw new InvalidOperationException(
                 $"Anonymous endpoint {endpoint} has no [OpenApiAudience]: mark it Sdk if a third-party client would call it, Frontend otherwise.");
 

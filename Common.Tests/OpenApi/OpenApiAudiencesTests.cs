@@ -44,5 +44,8 @@ public sealed class OpenApiAudiencesTests
         await Assert.That(() => OpenApiAudiences.Classify([], "GET /test")).Throws<InvalidOperationException>();
         await Assert.That(() => OpenApiAudiences.Classify([Authorize(OpenShockAuthSchemes.ApiToken), new AllowAnonymousAttribute()], "GET /test"))
             .Throws<InvalidOperationException>();
+        // Controller metadata precedes action metadata.
+        await Assert.That(() => OpenApiAudiences.Classify([new AllowAnonymousAttribute(), Authorize(OpenShockAuthSchemes.ApiToken)], "GET /test"))
+            .Throws<InvalidOperationException>();
     }
 }
