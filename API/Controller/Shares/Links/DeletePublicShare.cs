@@ -20,6 +20,7 @@ public sealed partial class ShareLinksController
     /// </summary>
     /// <param name="publicShareId"></param>
     /// <param name="deviceUpdateService"></param>
+    /// <param name="redisPubService"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Deleted public share</response>
     /// <response code="404">Public share not found or does not belong to you</response>

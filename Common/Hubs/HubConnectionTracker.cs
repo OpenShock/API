@@ -54,11 +54,14 @@ public sealed class HubConnectionTracker
     /// Starts tracking a public share connection, or marks an already tracked (logged in) one as such, so it is
     /// closed when the share's access changes.
     /// </summary>
+    /// <param name="context">The connection.</param>
+    /// <param name="publicShareId">The share the connection controls.</param>
+    /// <param name="publicShareOwnerId">The share's owner, whose deactivation closes the connection too.</param>
     /// <param name="passwordStamp">The share's password stamp the visitor got in with, null when it had no password.</param>
-    public TrackedHubConnection TrackPublicShare(HubCallerContext context, Guid publicShareId, Guid? passwordStamp)
+    public TrackedHubConnection TrackPublicShare(HubCallerContext context, Guid publicShareId, Guid publicShareOwnerId, Guid? passwordStamp)
     {
         var tracked = _connections.GetOrAdd(context.ConnectionId, _ => new TrackedHubConnection(context, userId: null, sessionId: null, apiTokenId: null));
-        tracked.AttachPublicShare(publicShareId, passwordStamp);
+        tracked.AttachPublicShare(publicShareId, publicShareOwnerId, passwordStamp);
         // A logged in connection was already checked, but not against the share: the next call has to.
         tracked.ResetValidation();
         // Kept on the connection too, so a call that arrives after a revocation untracked it can be told apart
@@ -84,9 +87,9 @@ public sealed class HubConnectionTracker
     /// <returns>How many connections were closed.</returns>
     public int AbortSession(string sessionId) => Abort(c => c.SessionId == sessionId);
 
-    /// <summary>Closes every connection of this user, whatever it authenticated with.</summary>
+    /// <summary>Closes every connection of this user, whatever it authenticated with, and the connections to their public shares.</summary>
     /// <returns>How many connections were closed.</returns>
-    public int AbortUser(Guid userId) => Abort(c => c.UserId == userId);
+    public int AbortUser(Guid userId) => Abort(c => c.UserId == userId || c.PublicShareOwnerId == userId);
 
     /// <summary>Closes the connections that authenticated with this API token.</summary>
     /// <returns>How many connections were closed.</returns>
@@ -134,12 +137,16 @@ public sealed class TrackedHubConnection
     /// <summary>The public share this connection controls, null for other hubs.</summary>
     public Guid? PublicShareId { get; private set; }
 
+    /// <summary>The owner of <see cref="PublicShareId"/>.</summary>
+    public Guid? PublicShareOwnerId { get; private set; }
+
     /// <summary>The share's password stamp when this connection was let in, null when it had no password.</summary>
     public Guid? PasswordStamp { get; private set; }
 
-    public void AttachPublicShare(Guid publicShareId, Guid? passwordStamp)
+    public void AttachPublicShare(Guid publicShareId, Guid publicShareOwnerId, Guid? passwordStamp)
     {
         PublicShareId = publicShareId;
+        PublicShareOwnerId = publicShareOwnerId;
         PasswordStamp = passwordStamp;
     }
 

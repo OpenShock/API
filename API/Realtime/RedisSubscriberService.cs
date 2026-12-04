@@ -76,7 +76,7 @@ public sealed class RedisSubscriberService : IHostedService, IAsyncDisposable
         if (!Guid.TryParse((string?)message, out var userId)) return;
 
         var closed = _hubConnections.AbortUser(userId);
-        if (closed > 0) _logger.LogDebug("Closed {Count} hub connection(s) of user [{UserId}]", closed, userId);
+        if (closed > 0) _logger.LogDebug("Closed {Count} hub connection(s) of user [{UserId}] or to their public shares", closed, userId);
     }
 
     private void HandlePublicShareAccessRevoked(RedisChannel _, RedisValue message)
