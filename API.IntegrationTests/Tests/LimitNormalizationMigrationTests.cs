@@ -34,7 +34,9 @@ public sealed class LimitNormalizationMigrationTests
     [Test]
     public async Task OutOfRangeLimits_AreWrappedOnceAndThenConstrained()
     {
-        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb).Build();
+        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb)
+            .WithCommand(ContainerImages.TimescaleDbCommand)
+            .Build();
         await container.StartAsync();
 
         MigrationOpenShockContext CreateContext() => new(container.GetConnectionString(), false, NullLoggerFactory.Instance);

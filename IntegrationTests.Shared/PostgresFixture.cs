@@ -23,6 +23,7 @@ namespace OpenShock.IntegrationTests.Shared;
 public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
 {
     private static readonly PostgreSqlContainer SharedContainer = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb)
+        .WithCommand(ContainerImages.TimescaleDbCommand)
         .WithUsername("openshock")
         .WithPassword(CryptoUtils.RandomString(32))
         .Build();

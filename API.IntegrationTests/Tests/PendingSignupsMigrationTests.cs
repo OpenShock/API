@@ -21,7 +21,9 @@ public sealed class PendingSignupsMigrationTests
     [Test]
     public async Task NeverActivatedAccounts_BecomePendingSignups_AndTheRestIsLeftAlone()
     {
-        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb).Build();
+        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb)
+            .WithCommand(ContainerImages.TimescaleDbCommand)
+            .Build();
         await container.StartAsync();
 
         MigrationOpenShockContext CreateContext() => new(container.GetConnectionString(), false, NullLoggerFactory.Instance);
