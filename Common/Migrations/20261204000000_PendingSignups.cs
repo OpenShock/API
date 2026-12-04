@@ -76,9 +76,12 @@ public partial class _20261204000000_PendingSignups : Migration
         // and remove the account. created_at starts over, giving every one of them the full lifetime of a
         // pending signup from the moment this runs; no code is accepted until one has been mailed.
         //
-        // Left alone, for a person to look at: deactivated and privileged accounts, and any that own a hub
-        // or an API token. An unactivated account cannot sign in and should own nothing, so the latter
-        // should not exist, and are not something to delete unseen if they do.
+        // Left alone, for a person to look at: deactivated and privileged accounts, any that own a hub or an
+        // API token, and any with more than one OAuth identity. An unactivated account cannot sign in and
+        // should own nothing, and a second identity can only be linked while signed in, so the latter
+        // should not exist, and are not something to delete unseen if they do: a pending signup carries one
+        // identity, the others would be lost. An admin can activate what is left
+        // (PUT /1/admin/users/{userId}/activate).
         migrationBuilder.Sql("""
             WITH unactivated AS (
                 SELECT u.id, u.email, u.name, u.password_hash, u.created_by_automation_token_id
@@ -88,6 +91,7 @@ public partial class _20261204000000_PendingSignups : Migration
                   AND NOT EXISTS (SELECT 1 FROM user_deactivations AS d WHERE d.deactivated_user_id = u.id)
                   AND NOT EXISTS (SELECT 1 FROM devices AS h WHERE h.owner_id = u.id)
                   AND NOT EXISTS (SELECT 1 FROM api_tokens AS t WHERE t.user_id = u.id)
+                  AND (SELECT count(*) FROM user_oauth_connections AS o WHERE o.user_id = u.id) <= 1
             ), moved AS (
                 INSERT INTO pending_signups (id, email, username, password_hash, oauth_provider_key, oauth_external_id, oauth_display_name, code_hash, created_by_automation_token_id)
                 SELECT u.id, lower(u.email), u.name, NULLIF(u.password_hash, ''), c.provider_key, c.external_id, c.display_name,

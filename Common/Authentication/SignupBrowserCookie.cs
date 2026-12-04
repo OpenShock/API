@@ -43,7 +43,7 @@ public static class SignupBrowserCookie
     /// <param name="signupId"></param>
     /// <param name="countryCode">Country the signup came from, or null when it is not known.</param>
     public static string CreateToken(IDataProtectionProvider provider, Guid signupId, string? countryCode = null)
-        => GetProtector(provider).Protect($"{signupId}{PayloadSeparator}{countryCode}", Duration.ActivationResendWindow);
+        => GetProtector(provider).Protect($"{signupId}{PayloadSeparator}{countryCode}", Duration.PendingSignupLifetime);
 
     public static void Set(HttpContext context, Guid signupId)
     {
@@ -51,7 +51,7 @@ public static class SignupBrowserCookie
 
         context.Response.Cookies.Append(GetName(context), CreateToken(provider, signupId, GetCountryCode(context)), new CookieOptions
         {
-            Expires = DateTimeOffset.UtcNow.Add(Duration.ActivationResendWindow),
+            Expires = DateTimeOffset.UtcNow.Add(Duration.PendingSignupLifetime),
             Secure = IsSecure(context),
             HttpOnly = true,
             SameSite = SameSiteMode.Lax,
@@ -96,9 +96,10 @@ public static class SignupBrowserCookie
 
     /// <summary>Deletes the cookie, if the request carries one, under either of its names.</summary>
     /// <remarks>
-    /// Goes by what the request carries instead of <see cref="GetName"/>: this runs on every request a
-    /// session authenticates, also in services that never issue the cookie and have no
-    /// <see cref="FrontendOptions"/> registered (the LiveControlGateway).
+    /// Only called once the signup is completed or gone. Signing in to an account does not remove it: the
+    /// signup may be for another account, and its cookie is still the only way this browser can complete it.
+    /// Goes by what the request carries instead of <see cref="GetName"/>, so a cookie left from before the
+    /// deployment switched to HTTPS is cleared as well.
     /// </remarks>
     public static void Remove(HttpContext context)
     {

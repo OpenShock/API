@@ -1,10 +1,8 @@
 ﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
-using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Options;
 using OpenShock.Common.Services.Geo;
 using OpenShock.Common.Services.Session;
@@ -55,14 +53,15 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
 
     /// <param name="accountId"></param>
     /// <param name="domain"></param>
-    /// <param name="securityStamp">
-    /// The account's security stamp as it was when the caller checked the credential it is signing in with.
-    /// If the stamp has changed by the time the session exists (a password reset completed in between, and
-    /// its sign-out of all sessions ran before this one was created), the session is dropped again.
+    /// <param name="isStillAllowed">
+    /// Asked once the session exists, for a sign-in whose credential may have been replaced while it was
+    /// being checked. It has to be asked afterwards: whatever replaced the credential also signs out every
+    /// session, and only a session that already exists is caught by that. When it answers false, or
+    /// cannot answer, the session is dropped again.
     /// </param>
     /// <returns>False when the session was dropped; nothing was set on the response.</returns>
     [NonAction]
-    protected async Task<bool> CreateSession(Guid accountId, string domain, Guid? securityStamp = null)
+    protected async Task<bool> CreateSession(Guid accountId, string domain, Func<Task<bool>>? isStillAllowed = null)
     {
         var frontendOptions = HttpContext.RequestServices.GetRequiredService<FrontendOptions>();
         var sessionService = HttpContext.RequestServices.GetRequiredService<ISessionService>();
@@ -74,35 +73,19 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
 
         var session = await sessionService.CreateSessionAsync(accountId, userAgent, remoteIp, actorId: accountId, enrichment: enrichment);
 
-        if (securityStamp is not null)
+        if (isStillAllowed is not null)
         {
-            // Checked after the session exists: a reset that commits later than this still finds the
-            // session and deletes it, one that committed earlier shows up here.
-            var db = HttpContext.RequestServices.GetRequiredService<OpenShockContext>();
-            Guid? currentStamp;
+            var allowed = false;
             try
             {
-                currentStamp = await db.Users.Where(u => u.Id == accountId).Select(u => (Guid?)u.SecurityStamp).FirstOrDefaultAsync();
+                allowed = await isStillAllowed();
             }
-            catch
+            finally
             {
-                try
-                {
-                    await sessionService.DeleteSessionByIdAsync(session.Id);
-                }
-                catch (Exception cleanupException)
-                {
-                    HttpContext.RequestServices.GetRequiredService<ILogger<OpenShockControllerBase>>()
-                        .LogError(cleanupException, "Failed to clean up session {SessionId} after the security-stamp check failed", session.Id);
-                }
+                if (!allowed) await TryDeleteSessionAsync(sessionService, session.Id);
+            }
 
-                throw;
-            }
-            if (currentStamp != securityStamp)
-            {
-                await sessionService.DeleteSessionByIdAsync(session.Id);
-                return false;
-            }
+            if (!allowed) return false;
         }
 
         HttpContext.Response.Cookies.Append(AuthConstants.UserSessionCookieName, session.Token, new CookieOptions
@@ -118,10 +101,21 @@ public abstract class OpenShockControllerBase : Internal.Common.OpenShockControl
             Domain = domain
         });
 
-        // Signed in, so the cookie of a signup this browser held has served its purpose.
-        SignupBrowserCookie.Remove(HttpContext);
-
         return true;
+    }
+
+    /// <summary>Deletes a session that must not be used. Does not throw, so it never hides why it was called.</summary>
+    private async Task TryDeleteSessionAsync(ISessionService sessionService, Guid sessionId)
+    {
+        try
+        {
+            await sessionService.DeleteSessionByIdAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            HttpContext.RequestServices.GetRequiredService<ILogger<OpenShockControllerBase>>()
+                .LogError(ex, "Failed to delete session {SessionId} of a sign-in that is no longer allowed", sessionId);
+        }
     }
 
     [NonAction]

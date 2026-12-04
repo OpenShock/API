@@ -144,7 +144,12 @@ public static class PendingSignupHelper
         return client.SendAsync(request);
     }
 
-    public static Task<HttpResponseMessage> PostLoginAsync(HttpClient client, string usernameOrEmail, string password, string? cookie = null)
+    /// <param name="client"></param>
+    /// <param name="usernameOrEmail"></param>
+    /// <param name="password"></param>
+    /// <param name="cookie"></param>
+    /// <param name="origin">The page a browser would be sending this from. Null for a request no page sent.</param>
+    public static Task<HttpResponseMessage> PostLoginAsync(HttpClient client, string usernameOrEmail, string password, string? cookie = null, string? origin = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/2/account/login")
         {
@@ -156,6 +161,7 @@ public static class PendingSignupHelper
             })
         };
         if (cookie is not null) request.Headers.Add("Cookie", cookie);
+        if (origin is not null) request.Headers.Add("Origin", origin);
         return client.SendAsync(request);
     }
 }

@@ -12,8 +12,5 @@ public static class AuthConstants
     public const string AutomationTokenHeaderName = "X-OpenShock-Automation-Token";
     
     public const int GeneratedTokenLength = 32;
-
-    /// <summary>Wrong codes a signup may enter before the mailed code stops working and a new one must be requested.</summary>
-    public const int SignupCodeMaxAttempts = 5;
     public const int ApiTokenLength = 64;
 }

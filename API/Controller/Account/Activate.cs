@@ -1,4 +1,6 @@
 ﻿using System.Net.Mime;
+using OpenShock.Common.Authentication.Attributes;
+using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Services.Account;
@@ -25,9 +27,10 @@ public sealed partial class AccountController
     /// </remarks>
     /// <response code="200">Account created</response>
     /// <response code="400">This browser holds no pending signup, the code is wrong, or it has expired</response>
-    /// <response code="409">The email or username was taken while the signup was pending</response>
+    /// <response code="409">The email or username was taken while the signup was pending. The signup is gone: sign up again</response>
     [HttpPost("activate")]
     [ApiVersion(1)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -40,10 +43,10 @@ public sealed partial class AccountController
         if (!SignupBrowserCookie.TryGetSignupId(HttpContext, out var signupId))
             return Problem(AccountError.AccountActivationNotFound);
 
-        var result = await _accountService.ActivatePendingSignupAsync(signupId.Value, body.Code, cancellationToken);
+        var result = await _signups.ActivatePendingSignupAsync(signupId.Value, body.Code, cancellationToken);
 
-        // Completed or gone: the cookie has nothing left to do.
-        if (result is DbUser or Results.NotFound)
+        // Completed, gone, or deleted because it can no longer be completed: the cookie has nothing left to do.
+        if (result is DbUser or Results.NotFound or AccountWithEmailOrUsernameExists)
             SignupBrowserCookie.Remove(HttpContext);
 
         return result switch
@@ -76,7 +79,7 @@ public sealed partial class AccountController
         if (!SignupBrowserCookie.TryGetSignupId(HttpContext, out var signupId))
             return Problem(AccountError.AccountActivationNotFound);
 
-        var status = await _accountService.GetPendingSignupStatusAsync(signupId.Value, cancellationToken);
+        var status = await _signups.GetPendingSignupStatusAsync(signupId.Value, cancellationToken);
         if (status is null)
         {
             SignupBrowserCookie.Remove(HttpContext);

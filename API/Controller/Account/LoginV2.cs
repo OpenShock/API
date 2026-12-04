@@ -1,4 +1,5 @@
 ﻿using System.Net.Mime;
+using OpenShock.Common.Authentication.Attributes;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Errors;
@@ -24,6 +25,7 @@ public sealed partial class AccountController
     /// <response code="401">Invalid username or password</response>
     [HttpPost("login")]
     [ApiVersion(2)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LoginV2OkResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
@@ -64,7 +66,8 @@ public sealed partial class AccountController
 
             // The password was checked against the account as it was read; if it was replaced since, this
             // sign-in used the old one.
-            var signedIn = await CreateSession(account.Id, domain, account.SecurityStamp);
+            var signedIn = await CreateSession(account.Id, domain,
+                () => _accountService.IsSecurityStampCurrentAsync(account.Id, account.SecurityStamp, cancellationToken));
             if (!signedIn) return Problem(LoginError.InvalidCredentials);
 
             return Ok(LoginV2OkResponse.FromUser(account));
@@ -75,7 +78,7 @@ public sealed partial class AccountController
         // limited inside the service), and the response is the same whether or not a mail went out.
         async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId)
         {
-            await _accountService.ResumePendingSignupAsync(HttpContext, pendingSignupId, _logger, cancellationToken);
+            await HttpContext.ResumePendingSignupAsync(_signups, pendingSignupId, _logger, cancellationToken);
 
             return Problem(AccountError.AccountNotActivated);
         }

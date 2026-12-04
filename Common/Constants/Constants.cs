@@ -19,8 +19,8 @@ public static class Duration
     public static readonly TimeSpan ActivationCodeLifetime = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How long a pending signup is kept. The same as <see cref="ActivationResendWindow"/>, which is how
-    /// long the cookies that let a browser complete it live.
+    /// How long a pending signup is kept, and the cookie that lets a browser complete it with it. The same
+    /// as <see cref="ActivationResendWindow"/>, so the mail caps cover a signup's whole life.
     /// </summary>
     public static readonly TimeSpan PendingSignupLifetime = ActivationResendWindow;
 

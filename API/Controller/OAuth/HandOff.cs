@@ -85,10 +85,10 @@ public sealed partial class OAuthController
                     // code is mailed as well (rate limited inside the service). The flow cookie is kept: the
                     // signup form lets someone who mistyped their email start over with the right one instead
                     // of waiting for a mail that never arrives (see OAuthSignupFinalize).
-                    var pending = await _accountService.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);
+                    var pending = await _signups.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);
                     if (pending is not null)
                     {
-                        await _accountService.ResumePendingSignupAsync(HttpContext, pending.Id, _logger, cancellationToken);
+                        await HttpContext.ResumePendingSignupAsync(_signups, pending.Id, _logger, cancellationToken);
 
                         return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create?pending=1");
                     }
@@ -97,12 +97,20 @@ public sealed partial class OAuthController
                     return RedirectFrontendPath($"/oauth/{Uri.EscapeDataString(provider)}/create");
                 }
 
-                // Session auth rejects (and deletes) sessions of deactivated users, so creating one here would
-                // bounce the user silently back to the login page. Surface the reason instead.
+                // Session auth rejects (and deletes) sessions of unactivated or deactivated users, so creating
+                // one here would bounce the user silently back to the login page. Surface the reason instead.
                 if (connection.User.UserDeactivation is not null)
                 {
                     await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
                     return RedirectFrontendError("accountDeactivated");
+                }
+
+                // Accounts are created activated. The ones that are not predate that and were left for an
+                // admin to look at (see the PendingSignups migration); only an admin can activate them.
+                if (connection.User.ActivatedAt is null)
+                {
+                    await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+                    return RedirectFrontendError("accountNotActivated");
                 }
 
                 // Direct sign-in

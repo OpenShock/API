@@ -1,4 +1,6 @@
 ﻿using System.Security.Claims;
+using OpenShock.Common.Authentication.Attributes;
+using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -36,6 +38,7 @@ public sealed partial class OAuthController
     /// <param name="cancellationToken"></param>
     [HttpPost("{provider}/signup-finalize")]
     [ApiVersion(1)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> OAuthSignupFinalize(
@@ -102,7 +105,7 @@ public sealed partial class OAuthController
 
         // Replaces whatever signup this identity left unfinished, most likely because the email was
         // mistyped and the code never arrived.
-        var signup = await _accountService.SignUpWithOAuthAsync(
+        var signup = await _signups.SignUpWithOAuthAsync(
             email,
             username,
             provider,
@@ -125,6 +128,10 @@ public sealed partial class OAuthController
                 SignupBrowserCookie.Set(HttpContext, pending.Id);
                 await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
                 return Ok(LoginV2OkResponse.FromPendingSignup(pending));
+
+            case TooManyActivationEmails:
+                // The flow cookie is kept here too: a different address can still be tried.
+                return Problem(AccountError.AccountActivationResendTooMany);
 
             default:
                 // Username or email already exists: conflict.

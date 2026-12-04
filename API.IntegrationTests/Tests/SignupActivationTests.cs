@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
-using OpenShock.API.Services.Account;
+using OpenShock.API.Services.Signup;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Utils;
@@ -184,9 +184,10 @@ public sealed class SignupActivationTests
     }
 
     // An address is only mailed so often, however many signups it takes: each signup would otherwise start
-    // its own count, and signing up again and again would flood somebody's inbox.
+    // its own count, and signing up again and again would flood somebody's inbox. Answered differently from
+    // a taken address, which this one is not: its owner is told to wait, not that someone has their email.
     [Test]
-    public async Task Signup_AddressAlreadySentTheDailyCapOfActivationEmails_Returns409_AndMailsNothing()
+    public async Task Signup_AddressAlreadySentTheDailyCapOfActivationEmails_Returns429_AndMailsNothing()
     {
         var email = TestHelper.UniqueEmail("signup-address-cap");
 
@@ -198,7 +199,8 @@ public sealed class SignupActivationTests
         }
 
         var sixth = await PostSignupAsync(client, email, TestHelper.UniqueUsername("signupaddresscap"));
-        await Assert.That(sixth.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(sixth.StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
+        await Assert.That(await sixth.Content.ReadAsStringAsync()).Contains("Account.Activation.ResendTooMany");
         await Assert.That(await CountOutboxAsync(email)).IsEqualTo(5);
         await Assert.That((await FindByEmailAsync(WebApplicationFactory, email)).Count).IsEqualTo(5);
     }
@@ -207,7 +209,7 @@ public sealed class SignupActivationTests
     // queueing hold a lock on the address. A request that meets the lock is turned away, not left to queue
     // on a count that is about to be out of date.
     [Test]
-    public async Task Signup_WhileAnotherRequestQueuesActivationMailForTheAddress_Returns409_AndMailsNothing()
+    public async Task Signup_WhileAnotherRequestQueuesActivationMailForTheAddress_Returns429_AndMailsNothing()
     {
         var email = TestHelper.UniqueEmail("signup-address-lock");
 
@@ -218,10 +220,10 @@ public sealed class SignupActivationTests
             // Stands in for a request that has counted the address's mail and not yet committed its own.
             var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
             await using var transaction = await db.Database.BeginTransactionAsync();
-            await Assert.That(await db.Database.TryLockForTransactionAsync(AccountService.ActivationEmailLockName(email))).IsTrue();
+            await Assert.That(await db.Database.TryLockForTransactionAsync(SignupService.ActivationEmailLockName(email))).IsTrue();
 
             var blocked = await PostSignupAsync(client, email, TestHelper.UniqueUsername("signupaddresslock"));
-            await Assert.That(blocked.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+            await Assert.That(blocked.StatusCode).IsEqualTo(HttpStatusCode.TooManyRequests);
             await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
         }
 
@@ -330,7 +332,7 @@ public sealed class SignupActivationTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         await Assert.That(problem.RootElement.GetProperty("type").GetString()).IsEqualTo("Account.Activation.CodeInvalid");
-        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(AuthConstants.SignupCodeMaxAttempts - 1);
+        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(SignupConstants.CodeMaxAttempts - 1);
 
         // A wrong guess does not cost the signup: the right code still works.
         await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -346,7 +348,7 @@ public sealed class SignupActivationTests
         var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
-        for (var i = 0; i < AuthConstants.SignupCodeMaxAttempts; i++)
+        for (var i = 0; i < SignupConstants.CodeMaxAttempts; i++)
         {
             var wrong = await PostActivateAsync(client, "WRNG-0001", cookie);
             await Assert.That(await wrong.Content.ReadAsStringAsync()).Contains("Account.Activation.CodeInvalid");
@@ -482,8 +484,10 @@ public sealed class SignupActivationTests
         await Assert.That((await PostLoginAsync(client, email, "SecondPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
+    // Nothing about such a signup can be completed any more, so it does not linger: it is deleted and the
+    // browser stops holding it, instead of being shown a code form that can only ever answer 409.
     [Test]
-    public async Task Activate_AddressTakenByAnAccountWhileTheSignupWasPending_Returns409()
+    public async Task Activate_AddressTakenByAnAccountWhileTheSignupWasPending_Returns409_AndDeletesTheSignup()
     {
         var email = TestHelper.UniqueEmail("activate-taken");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("activatetaken"));
@@ -495,10 +499,12 @@ public sealed class SignupActivationTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That((await FindUserByEmailAsync(WebApplicationFactory, email))!.Id).IsEqualTo(existingUserId);
+        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
     }
 
     [Test]
-    public async Task Activate_UsernameTakenByAnAccountWhileTheSignupWasPending_Returns409()
+    public async Task Activate_UsernameTakenByAnAccountWhileTheSignupWasPending_Returns409_AndDeletesTheSignup()
     {
         var email = TestHelper.UniqueEmail("activate-nametaken");
         var username = TestHelper.UniqueUsername("activatenametaken");
@@ -511,6 +517,8 @@ public sealed class SignupActivationTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
+        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
     }
 
     [Test]
@@ -808,17 +816,115 @@ public sealed class SignupActivationTests
         await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
     }
 
+    // The signup a browser holds may be for another account than the one it signs in to, and its cookie is
+    // the only way that browser can still complete it.
     [Test]
-    public async Task Login_Success_RemovesTheSignupCookies()
+    public async Task Login_Success_KeepsTheSignupCookie()
     {
-        var email = TestHelper.UniqueEmail("login-clears");
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginclears"), email, Password);
+        var email = TestHelper.UniqueEmail("login-keeps");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("loginkeeps"), email, Password);
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, TestHelper.UniqueEmail("login-keeps-pending"), TestHelper.UniqueUsername("loginkeepspending"));
 
         using var client = CreateClient();
-        var response = await PostLoginAsync(client, email, Password, MintSignupBrowserCookie(WebApplicationFactory, userId));
+        var response = await PostLoginAsync(client, email, Password, MintSignupBrowserCookie(WebApplicationFactory, pendingId));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
+        await Assert.That(DeletesCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
+    }
+
+    // Session authentication runs on the anonymous activation endpoints too. It must not take the signup
+    // away from a browser that happens to be signed in to another account.
+    [Test]
+    public async Task GetPendingActivation_WhileSignedInToAnotherAccount_KeepsTheSignupCookie_AndTheCodeStillWorks()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("signedinholder"), TestHelper.UniqueEmail("signed-in-holder"), Password);
+        var email = TestHelper.UniqueEmail("signed-in-pending");
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("signedinpending"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        var cookies = $"{AuthConstants.UserSessionCookieName}={user.SessionToken}; {MintSignupBrowserCookie(WebApplicationFactory, pendingId)}";
+
+        using var client = CreateClient();
+        var status = await GetPendingActivationAsync(client, cookies);
+        await Assert.That(status.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(DeletesCookie(status, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
+
+        var activated = await PostActivateAsync(client, code, cookies);
+        await Assert.That(activated.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNotNull();
+    }
+
+    // --- Where the request comes from ---
+
+    // CORS lets any website call the API with cookies. A page that is not the frontend must not be able to
+    // sign a visitor's browser in to a signup of its own making: that browser would then hold the signup,
+    // and its owner entering the mailed code would create an account with a stranger's password.
+    [Test]
+    public async Task Login_PendingSignup_FromAPageThatIsNotTheFrontend_Returns403_AndDoesNotHoldTheSignup()
+    {
+        var email = TestHelper.UniqueEmail("origin-foreign");
+        await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("originforeign"));
+
+        using var client = CreateClient();
+        var response = await PostLoginAsync(client, email, Password, origin: "https://evil.openshock.app");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Authorization.Origin.NotTrusted");
+        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Login_PendingSignup_FromTheFrontend_HoldsTheSignup()
+    {
+        var email = TestHelper.UniqueEmail("origin-frontend");
+        await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("originfrontend"));
+
+        using var client = CreateClient();
+        var response = await PostLoginAsync(client, email, Password, origin: "https://openshock.app");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("https://evil.openshock.app")]
+    [Arguments("http://openshock.app")]
+    [Arguments("https://openshock.app.evil.example")]
+    [Arguments("null")]
+    public async Task Signup_FromAPageThatIsNotTheFrontend_Returns403_AndStartsNoSignup(string origin)
+    {
+        var email = TestHelper.UniqueEmail("origin-signup");
+
+        using var client = CreateClient();
+        var request = new HttpRequestMessage(HttpMethod.Post, "/2/account/signup")
+        {
+            Content = TestHelper.JsonContent(new { username = TestHelper.UniqueUsername("originsignup"), password = Password, email, turnstileResponse = "valid-token" })
+        };
+        request.Headers.TryAddWithoutValidation("Origin", origin);
+        var response = await client.SendAsync(request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That((await FindByEmailAsync(WebApplicationFactory, email)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Activate_FromAPageThatIsNotTheFrontend_Returns403_AndCreatesNoAccount()
+    {
+        var email = TestHelper.UniqueEmail("origin-activate");
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, TestHelper.UniqueUsername("originactivate"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+
+        using var client = CreateClient();
+        var request = new HttpRequestMessage(HttpMethod.Post, "/1/account/activate")
+        {
+            Content = TestHelper.JsonContent(new { code })
+        };
+        request.Headers.Add("Cookie", MintSignupBrowserCookie(WebApplicationFactory, pendingId));
+        request.Headers.Add("Origin", "https://evil.openshock.app");
+        var response = await client.SendAsync(request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
     }
 
     // --- helpers ---

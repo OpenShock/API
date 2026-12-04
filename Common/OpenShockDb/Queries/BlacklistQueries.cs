@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using OpenShock.Common.Validation;
 
 namespace OpenShock.Common.OpenShockDb;
 
@@ -24,5 +25,14 @@ public static class BlacklistQueries
              WHERE (match_type = 'exact' AND value = {username})
                 OR (match_type = 'contains' AND strpos(normalize(casefold({username} COLLATE "und-x-icu"), NFC), normalize(casefold(value COLLATE "und-x-icu"), NFC)) > 0)
              """);
+    }
+
+    /// <summary>Whether the provider <paramref name="email"/> is at is blacklisted. False for something that is not an address.</summary>
+    public static async Task<bool> IsBlacklistedAsync(this DbSet<EmailProviderBlacklist> blacklist, string email, CancellationToken cancellationToken = default)
+    {
+        if (!EmailValidator.TrySplitAddress(email, out _, out var domainSpan)) return false;
+
+        var domain = domainSpan.ToString();
+        return await blacklist.AnyAsync(e => e.Domain == domain, cancellationToken);
     }
 }

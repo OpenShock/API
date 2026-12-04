@@ -63,26 +63,21 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         if (!TryGetGuid(message, EmailOutboxPayloadKeys.PendingSignupId, out var pendingSignupId))
             return EmailDispatchResult.Permanent($"Payload missing {EmailOutboxPayloadKeys.PendingSignupId}");
 
-        var createdAt = await db.PendingSignups
-            .Where(p => p.Id == pendingSignupId)
-            .Select(p => (DateTime?)p.CreatedAt)
-            .FirstOrDefaultAsync(ct);
-        if (createdAt is null) return EmailDispatchResult.Skip("Pending signup no longer exists");
-        if (createdAt < DateTime.UtcNow - Duration.PendingSignupLifetime) return EmailDispatchResult.Skip("Pending signup expired");
-
         // The code is minted here and only its hash stored, so the queue never holds a usable one, and
         // each mail replaces the code of the one before it. A new code starts with all its attempts.
         // Waits for an attempt to enter the previous code that is in flight right now (it locks the row).
+        // Only for a signup that can still be completed: one that expired is not mailed any more.
         var code = SignupCode.Generate();
         var codeHash = SignupCode.Hash(pendingSignupId, code);
         var now = DateTime.UtcNow;
+        var createdSince = now - Duration.PendingSignupLifetime;
         var minted = await db.PendingSignups
-            .Where(p => p.Id == pendingSignupId)
+            .Where(p => p.Id == pendingSignupId && p.CreatedAt >= createdSince)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(p => p.CodeHash, codeHash)
                 .SetProperty(p => p.CodeSentAt, now)
                 .SetProperty(p => p.FailedAttempts, 0), ct);
-        if (minted == 0) return EmailDispatchResult.Skip("Pending signup no longer exists");
+        if (minted == 0) return EmailDispatchResult.Skip("Pending signup no longer exists or has expired");
 
         return FromSend(await _emailService.ActivateAccount(ToContact(message), code, ct));
     }

@@ -30,6 +30,7 @@ public sealed class PendingSignupsMigrationTests
         var staff = Guid.CreateVersion7();
         var deactivated = Guid.CreateVersion7();
         var ownsHub = Guid.CreateVersion7();
+        var twoIdentities = Guid.CreateVersion7();
         var passwordHash = HashingUtils.HashPassword("SeedPassword123#");
 
         await using (var db = CreateContext())
@@ -42,8 +43,13 @@ public sealed class PendingSignupsMigrationTests
                 NewUser(activated, "migrateactivated", passwordHash, isActivated: true),
                 NewUser(staff, "migratestaff", passwordHash, isActivated: false, RoleType.Staff),
                 NewUser(deactivated, "migratedeactivated", passwordHash, isActivated: false),
-                NewUser(ownsHub, "migratehub", passwordHash, isActivated: false));
+                NewUser(ownsHub, "migratehub", passwordHash, isActivated: false),
+                NewUser(twoIdentities, "migratetwoidentities", passwordHash: null, isActivated: false));
             db.UserOAuthConnections.Add(new UserOAuthConnection { UserId = withOAuth, ProviderKey = "discord", ExternalId = "migrate-external-id", DisplayName = "External" });
+            // A pending signup carries one identity, so moving this account would lose the other.
+            db.UserOAuthConnections.AddRange(
+                new UserOAuthConnection { UserId = twoIdentities, ProviderKey = "discord", ExternalId = "migrate-two-discord", DisplayName = "First" },
+                new UserOAuthConnection { UserId = twoIdentities, ProviderKey = "google", ExternalId = "migrate-two-google", DisplayName = "Second" });
             db.UserDeactivations.Add(new UserDeactivation { DeactivatedUserId = deactivated, DeactivatedByUserId = deactivated, DeleteLater = false });
             db.Devices.Add(new Device { Id = Guid.CreateVersion7(), OwnerId = ownsHub, Name = "Hub", Token = "pending-signups-migration-token" });
             await db.SaveChangesAsync();
@@ -67,6 +73,8 @@ public sealed class PendingSignupsMigrationTests
             await Assert.That(users).Contains(staff);
             await Assert.That(users).Contains(deactivated);
             await Assert.That(users).Contains(ownsHub);
+            await Assert.That(users).Contains(twoIdentities);
+            await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == twoIdentities)).IsEqualTo(2);
 
             var pending = await db.PendingSignups.AsNoTracking().ToDictionaryAsync(p => p.Id);
             await Assert.That(pending.Count).IsEqualTo(2);

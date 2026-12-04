@@ -7,7 +7,7 @@ namespace OpenShock.Common.Utils;
 /// <summary>
 /// The short code mailed to complete a signup: two groups of four uppercase letters and digits, like
 /// <c>ABCD-1234</c>. It is typed into a browser that holds the signup, so it only has to be unguessable
-/// within the few attempts a signup gets (<see cref="AuthConstants.SignupCodeMaxAttempts"/> per mailed
+/// within the few attempts a signup gets (<see cref="SignupConstants.CodeMaxAttempts"/> per mailed
 /// code), not on its own.
 /// </summary>
 public static class SignupCode

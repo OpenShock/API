@@ -1,4 +1,6 @@
 using System.Net.Mime;
+using OpenShock.Common.Authentication.Attributes;
+using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Services.Account;
@@ -25,6 +27,7 @@ public sealed partial class AccountController
     /// <response code="429">An activation email was sent too recently</response>
     [HttpPost("activate/resend")]
     [ApiVersion(1)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // AccountActivationResendUnavailable
@@ -36,7 +39,7 @@ public sealed partial class AccountController
             return Problem(AccountError.AccountActivationResendUnavailable);
         }
 
-        var result = await _accountService.ResendActivationCodeAsync(signupId.Value, cancellationToken);
+        var result = await _signups.ResendActivationCodeAsync(signupId.Value, cancellationToken);
 
         // Completed or gone: the cookie has nothing left to do.
         if (result is Results.NotFound)
@@ -45,7 +48,7 @@ public sealed partial class AccountController
         return result switch
         {
             Results.Success => Ok(),
-            TooManyActivationResends => Problem(AccountError.AccountActivationResendTooMany),
+            TooManyActivationEmails => Problem(AccountError.AccountActivationResendTooMany),
             Results.NotFound => Problem(AccountError.AccountActivationResendUnavailable)
         };
     }

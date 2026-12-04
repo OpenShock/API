@@ -1,15 +1,12 @@
 ﻿using System.Net.Mail;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OpenShock.API.Services.Signup;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Options;
 using OpenShock.Common.Results;
 using OpenShock.Common.Services.Audit;
-using OpenShock.Common.Services.AutomationTokens;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
@@ -27,8 +24,7 @@ public sealed class AccountService : IAccountService
     private readonly IRedisPubService _redisPubService;
     private readonly ISessionService _sessionService;
     private readonly IAuditService _auditService;
-    private readonly IAutomationTokenService _automationTokens;
-    private readonly MailOptions _mailOptions;
+    private readonly ISignupService _signups;
     private readonly ILogger<AccountService> _logger;
 
     /// <summary>
@@ -38,17 +34,15 @@ public sealed class AccountService : IAccountService
     /// <param name="redisPubService">Used to notify the email outbox delivery job that mail was enqueued.</param>
     /// <param name="sessionService"></param>
     /// <param name="auditService"></param>
-    /// <param name="automationTokens">The automation token this request carries, if any; an account it creates is linked to it.</param>
-    /// <param name="mailOptions">Decides whether an activation code can ever reach the user.</param>
+    /// <param name="signups">Signups that are not accounts yet: their credentials and the usernames they hold.</param>
     /// <param name="logger"></param>
-    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, IAutomationTokenService automationTokens, MailOptions mailOptions, ILogger<AccountService> logger)
+    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, ILogger<AccountService> logger)
     {
         _db = db;
         _redisPubService = redisPubService;
         _sessionService = sessionService;
         _auditService =  auditService;
-        _automationTokens = automationTokens;
-        _mailOptions = mailOptions;
+        _signups = signups;
         _logger = logger;
     }
 
@@ -59,77 +53,6 @@ public sealed class AccountService : IAccountService
     /// </summary>
     private static string SeedTokenHash()
         => HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength));
-
-    /// <summary>
-    /// Best-effort nudge to the email outbox delivery job that a message was enqueued. Deliberately
-    /// swallows failures: the outbox row is already committed, so a dropped notification only delays
-    /// delivery to the next scheduled delivery sweep, and a transient Redis hiccup must not fail a request
-    /// whose work already succeeded.
-    /// </summary>
-    private async Task NotifyEmailOutboxAsync()
-    {
-        try
-        {
-            await _redisPubService.SendEmailOutboxPending();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to notify the email outbox delivery job; delivery will fall back to the scheduled sweep");
-        }
-    }
-
-    /// <summary>Most activation emails one signup, and one address, is sent per <see cref="Duration.ActivationResendWindow"/>.</summary>
-    private const int MaxActivationEmailsPerWindow = 5;
-
-    /// <summary>Most pending signups a sign-in looks at when no account matches what was typed.</summary>
-    private const int MaxPendingSignupsCheckedOnLogin = 5;
-
-    /// <summary>Name of the transaction lock that serializes queueing activation mail for one address.</summary>
-    /// <param name="email">Lowercased address.</param>
-    public static string ActivationEmailLockName(string email) => "activation-email:" + email;
-
-    /// <summary>
-    /// Whether <paramref name="email"/> has already been sent as many activation emails as an address gets
-    /// per window, whichever signups they were for. A cap per signup alone does not protect an inbox:
-    /// anyone can start any number of signups for an address, and each starts counting from zero.
-    /// Counted on the outbox, which is never pruned, so it holds across instances and deleted signups.
-    /// </summary>
-    /// <remarks>
-    /// Must be called inside the transaction that queues the mail. The count is only good until someone
-    /// else queues mail for the address, so the address is locked from here to the end of that transaction:
-    /// without it, concurrent requests could all read the same count and all queue.
-    /// A request that finds the address locked is turned away as if the cap were reached, instead of
-    /// waiting: another activation mail to that inbox is being queued this very moment.
-    /// </remarks>
-    /// <param name="email">Lowercased address.</param>
-    /// <param name="cancellationToken"></param>
-    private async Task<bool> IsActivationEmailCapReachedAsync(string email, CancellationToken cancellationToken)
-    {
-        if (!await _db.Database.TryLockForTransactionAsync(ActivationEmailLockName(email), cancellationToken))
-            return true;
-
-        return await CountActivationEmailsToAddressAsync(email, cancellationToken) >= MaxActivationEmailsPerWindow;
-    }
-
-    /// <summary>Activation emails queued for <paramref name="email"/> within the window, whichever signups they were for.</summary>
-    private Task<int> CountActivationEmailsToAddressAsync(string email, CancellationToken cancellationToken)
-    {
-        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        return _db.EmailOutbox.CountAsync(
-            m => m.Recipient == email && m.Type == EmailType.AccountActivation && m.CreatedAt >= windowStart,
-            cancellationToken);
-    }
-
-    /// <summary>When each activation email queued for one signup within the window was queued.</summary>
-    private Task<List<DateTime>> GetActivationEmailTimesAsync(Guid pendingSignupId, CancellationToken cancellationToken)
-    {
-        var coalesceKey = EmailOutboxCoalesceKeys.AccountActivation(pendingSignupId);
-        var windowStart = DateTime.UtcNow - Duration.ActivationResendWindow;
-        return _db.EmailOutbox
-            .Where(m => m.CoalesceKey == coalesceKey && m.CreatedAt >= windowStart)
-            .Select(m => m.CreatedAt)
-            .ToListAsync(cancellationToken);
-    }
 
     /// <summary>
     /// Tells every instance the account may no longer be used, so its open connections are closed. Swallows
@@ -155,417 +78,9 @@ public sealed class AccountService : IAccountService
         return roles is not null && roles.Any(r => r is RoleType.Staff or RoleType.Admin or RoleType.System);
     }
 
-    private Task<bool> IsUserNameBlacklisted(string username, CancellationToken cancellationToken)
-        => _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken);
-
-    private async Task<bool> IsEmailProviderBlacklisted(string email, CancellationToken cancellationToken)
-    {
-        if (!EmailValidator.TrySplitAddress(email, out _, out var domainSpan)) return false;
-        var domain = domainSpan.ToString();
-        return await _db.EmailProviderBlacklists.AnyAsync(e => e.Domain == domain, cancellationToken);
-    }
-
-    private Task<bool> IsEmailOrUsernameTakenAsync(string email, string username, CancellationToken cancellationToken)
-        => _db.Users.AnyAsync(u => u.Email == email || u.Name == username, cancellationToken);
-
-    /// <summary>Name of the transaction lock that serializes signups asking for one username.</summary>
-    private static string SignupUsernameLockName(string username) => "signup-username:" + username.ToLowerInvariant();
-
-    /// <summary>
-    /// Whether a pending signup started within <see cref="Duration.PendingSignupUsernameReservation"/> has
-    /// <paramref name="username"/>. Such a name is kept from other signups and from accounts changing their
-    /// name, so whoever is entering their code does not lose the name while doing so. An older signup holds
-    /// nothing: the name is open again, and the first signup to be completed with it gets it.
-    /// </summary>
-    private Task<bool> IsUsernameReservedAsync(string username, CancellationToken cancellationToken)
-    {
-        var reservedSince = DateTime.UtcNow - Duration.PendingSignupUsernameReservation;
-        return _db.PendingSignups.AnyAsync(p => p.Username == username && p.CreatedAt >= reservedSince, cancellationToken);
-    }
-
-    /// <summary>
-    /// <see cref="IsUsernameReservedAsync"/> for a signup that is about to take the name itself. Must be
-    /// called inside the transaction that creates the signup or account: the name is locked from here to
-    /// the end of it, so two signups asking for one free name at the same moment cannot both get it. One
-    /// that finds the name locked is turned away as if it were reserved, which it is about to be.
-    /// </summary>
-    private async Task<bool> IsUsernameReservedForSignupAsync(string username, CancellationToken cancellationToken)
-    {
-        if (!await _db.Database.TryLockForTransactionAsync(SignupUsernameLockName(username), cancellationToken))
-            return true;
-
-        return await IsUsernameReservedAsync(username, cancellationToken);
-    }
-
-    /// <summary>Pending signups that can still be completed.</summary>
-    private IQueryable<PendingSignup> LivePendingSignups()
-    {
-        var createdSince = DateTime.UtcNow - Duration.PendingSignupLifetime;
-        return _db.PendingSignups.Where(p => p.CreatedAt >= createdSince);
-    }
-
-    /// <summary>
-    /// Adds a pending signup and the mail carrying its code to the context. The caller saves and commits
-    /// them together, and has checked <see cref="IsActivationEmailCapReachedAsync"/> in that transaction.
-    /// </summary>
-    private PendingSignup AddPendingSignup(string email, string username, string? passwordHash, string? oauthProvider, string? oauthExternalId, string? oauthDisplayName)
-    {
-        var pending = new PendingSignup
-        {
-            Id = Guid.CreateVersion7(),
-            Email = email,
-            Username = username,
-            PasswordHash = passwordHash,
-            OAuthProviderKey = oauthProvider,
-            OAuthExternalId = oauthExternalId,
-            OAuthDisplayName = oauthDisplayName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength),
-            // Replaced by the delivery job when it mails the code; nothing is accepted before that.
-            CodeHash = SeedTokenHash(),
-            CreatedByAutomationTokenId = _automationTokens.Current?.Id,
-            CreatedAt = DateTime.UtcNow
-        };
-
-        _db.PendingSignups.Add(pending);
-        _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(pending.Id, email, username));
-
-        return pending;
-    }
-
-    /// <summary>
-    /// Adds an account, and the OAuth identity it signs in with if it has one, to the context. Activated
-    /// from the start: an account is only created once its address is verified, or cannot be.
-    /// </summary>
-    private User AddAccount(Guid id, string email, string username, string? passwordHash, Guid? createdByAutomationTokenId,
-        string? oauthProvider = null, string? oauthExternalId = null, string? oauthDisplayName = null)
-    {
-        var now = DateTime.UtcNow;
-        var user = new User
-        {
-            Id = id,
-            Name = username,
-            Email = email,
-            PasswordHash = passwordHash,
-            CreatedAt = now,
-            ActivatedAt = now,
-            CreatedByAutomationTokenId = createdByAutomationTokenId
-        };
-        _db.Users.Add(user);
-
-        if (oauthProvider is not null && oauthExternalId is not null)
-        {
-            _db.UserOAuthConnections.Add(new UserOAuthConnection
-            {
-                UserId = id,
-                ProviderKey = oauthProvider,
-                ExternalId = oauthExternalId,
-                DisplayName = oauthDisplayName,
-                CreatedAt = now
-            });
-        }
-
-        return user;
-    }
-
     /// <inheritdoc />
-    public async Task<SignupResult> SignUpAsync(string email, string username, string password, CancellationToken cancellationToken = default)
-    {
-        email = email.ToLowerInvariant();
-
-        if (await IsUserNameBlacklisted(username, cancellationToken) || await IsEmailProviderBlacklisted(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        if (await IsEmailOrUsernameTakenAsync(email, username, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        var passwordHash = HashingUtils.HashPassword(password);
-
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
-
-        if (await IsUsernameReservedForSignupAsync(username, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        // With mail disabled no code can reach the user, so the address cannot be verified by any means:
-        // create the account right away rather than a signup that can never be completed.
-        if (!_mailOptions.IsEnabled)
-        {
-            var user = AddAccount(Guid.CreateVersion7(), email, username, passwordHash, _automationTokens.Current?.Id);
-
-            try
-            {
-                await _db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-            {
-                return new AccountWithEmailOrUsernameExists();
-            }
-
-            // An account an automation token creates must never exist without the audit entry for that
-            // use, so the two commit together.
-            await _automationTokens.RecordSignupAsync(user.Id);
-
-            await transaction.CommitAsync(cancellationToken);
-
-            return user;
-        }
-
-        // Past the cap the signup is turned away like a taken address: it would mail the inbox again.
-        if (await IsActivationEmailCapReachedAsync(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        var pending = AddPendingSignup(email, username, passwordHash, oauthProvider: null, oauthExternalId: null, oauthDisplayName: null);
-
-        await _db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        await NotifyEmailOutboxAsync();
-
-        return pending;
-    }
-
     public Task<bool> IsEmailRegisteredAsync(string email, CancellationToken cancellationToken = default)
-    {
-        return _db.Users.AnyAsync(u => u.Email == email, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public async Task<SignupResult> SignUpWithOAuthAsync(
-        string email,
-        string username,
-        string provider,
-        string providerAccountId,
-        string? providerAccountName,
-        bool isEmailTrusted,
-        CancellationToken cancellationToken)
-    {
-        email = email.ToLowerInvariant();
-        provider = provider.ToLowerInvariant();
-
-        if (await IsUserNameBlacklisted(username, cancellationToken) || await IsEmailProviderBlacklisted(email, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        // With mail disabled no code can reach the user, so an address the provider did not verify cannot
-        // be verified by any means; create the account right away rather than a dead signup.
-        var createAccountNow = isEmailTrusted || !_mailOptions.IsEnabled;
-
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
-
-        try
-        {
-            // Fast uniqueness check (optimistic; race handled by unique constraints below)
-            if (await IsEmailOrUsernameTakenAsync(email, username, cancellationToken))
-                return new AccountWithEmailOrUsernameExists();
-
-            // Starting over replaces whatever signup this identity left unfinished (typically one with a
-            // mistyped address). Part of this transaction, so a refusal below leaves it as it was.
-            await _db.PendingSignups
-                .Where(p => p.OAuthProviderKey == provider && p.OAuthExternalId == providerAccountId)
-                .ExecuteDeleteAsync(cancellationToken);
-
-            // Checked after the identity's own signup is out of the way, so starting over keeps its name.
-            if (await IsUsernameReservedForSignupAsync(username, cancellationToken))
-                return new AccountWithEmailOrUsernameExists();
-
-            if (!createAccountNow)
-            {
-                if (await IsActivationEmailCapReachedAsync(email, cancellationToken))
-                    return new AccountWithEmailOrUsernameExists();
-
-                var pending = AddPendingSignup(email, username, passwordHash: null, provider, providerAccountId, providerAccountName);
-
-                await _db.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-
-                await NotifyEmailOutboxAsync();
-
-                return pending;
-            }
-
-            var user = AddAccount(Guid.CreateVersion7(), email, username, passwordHash: null, createdByAutomationTokenId: null,
-                provider, providerAccountId, providerAccountName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength));
-
-            await _db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            return user;
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            return new AccountWithEmailOrUsernameExists();
-        }
-    }
-
-    /// <inheritdoc />
-    public Task<PendingSignup?> GetPendingSignupByOAuthIdentityAsync(string provider, string providerAccountId, CancellationToken cancellationToken = default)
-    {
-        provider = provider.ToLowerInvariant();
-
-        return LivePendingSignups()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.OAuthProviderKey == provider && p.OAuthExternalId == providerAccountId, cancellationToken);
-    }
-
-    /// <inheritdoc />
-    public async Task<ActivationResult> ActivatePendingSignupAsync(Guid pendingSignupId, string code, CancellationToken cancellationToken = default)
-    {
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
-
-        // Everything below runs with the signup's row locked: attempts are counted one at a time, and the
-        // delivery job, which replaces the code when it mails a new one, cannot do so halfway through.
-        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM pending_signups WHERE id = {pendingSignupId} FOR UPDATE", cancellationToken);
-
-        var pending = await LivePendingSignups().FirstOrDefaultAsync(p => p.Id == pendingSignupId, cancellationToken);
-        if (pending is null) return new NotFound();
-
-        // No code mailed yet, the mailed one too old, or guessed at too often: a new one has to be requested.
-        if (pending.CodeSentAt is null
-            || pending.CodeSentAt < DateTime.UtcNow - Duration.ActivationCodeLifetime
-            || pending.FailedAttempts >= AuthConstants.SignupCodeMaxAttempts)
-        {
-            return new ActivationCodeExpired();
-        }
-
-        var codeMatches = SignupCode.TryNormalize(code, out var normalizedCode) && CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(SignupCode.Hash(pending.Id, normalizedCode)),
-            Encoding.ASCII.GetBytes(pending.CodeHash));
-        if (!codeMatches)
-        {
-            pending.FailedAttempts++;
-            await _db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-
-            return new ActivationCodeInvalid(AuthConstants.SignupCodeMaxAttempts - pending.FailedAttempts);
-        }
-
-        // A pending signup reserves nothing, so someone else may have taken the address or the username
-        // since. The signup is left as it is: nothing about it can be completed any more, and it expires.
-        if (await IsEmailOrUsernameTakenAsync(pending.Email, pending.Username, cancellationToken))
-            return new AccountWithEmailOrUsernameExists();
-
-        var user = AddAccount(pending.Id, pending.Email, pending.Username, pending.PasswordHash, pending.CreatedByAutomationTokenId,
-            pending.OAuthProviderKey, pending.OAuthExternalId, pending.OAuthDisplayName);
-
-        _db.PendingSignups.Remove(pending);
-
-        try
-        {
-            await _db.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            // Lost a race for the address, the username or the OAuth identity.
-            return new AccountWithEmailOrUsernameExists();
-        }
-
-        // The address is taken now, so every other signup waiting on it can no longer be completed. One
-        // that is being completed this very moment has its row locked and is waiting on the account just
-        // inserted: it is skipped, since waiting for it in turn would deadlock, and it expires on its own.
-        var email = pending.Email;
-        await _db.Database.ExecuteSqlAsync($"""
-            DELETE FROM pending_signups
-            WHERE id IN (SELECT id FROM pending_signups WHERE email = {email} FOR UPDATE SKIP LOCKED)
-            """, cancellationToken);
-
-        // An account an automation token creates must never exist without the audit entry for that use,
-        // so the two commit together. The token is the one the signup was started with, which this
-        // request need not carry.
-        if (pending.CreatedByAutomationTokenId is { } automationTokenId)
-            await _automationTokens.RecordSignupAsync(user.Id, automationTokenId, cancellationToken);
-
-        await transaction.CommitAsync(cancellationToken);
-
-        return user;
-    }
-
-    /// <inheritdoc />
-    public async Task<PendingSignupStatus?> GetPendingSignupStatusAsync(Guid pendingSignupId, CancellationToken cancellationToken = default)
-    {
-        var pending = await LivePendingSignups()
-            .AsNoTracking()
-            .Where(p => p.Id == pendingSignupId)
-            .Select(p => new { p.Email, p.Username })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (pending is null) return null;
-
-        // The same counts ResendActivationCodeAsync refuses on, read without its locks: this only tells a
-        // frontend what to expect, the resend itself decides.
-        var sentForSignup = await GetActivationEmailTimesAsync(pendingSignupId, cancellationToken);
-        var sentToAddress = await CountActivationEmailsToAddressAsync(pending.Email, cancellationToken);
-
-        var resendAvailableAt = sentForSignup.Count == 0 ? DateTime.UtcNow : sentForSignup.Max() + Duration.ActivationResendCooldown;
-        var resendsRemaining = Math.Max(0, MaxActivationEmailsPerWindow - Math.Max(sentForSignup.Count, sentToAddress));
-
-        return new PendingSignupStatus(pending.Email, pending.Username, resendAvailableAt, resendsRemaining);
-    }
-
-    /// <inheritdoc />
-    public async Task<Union3<Success, TooManyActivationResends, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, CancellationToken cancellationToken = default)
-    {
-        // Without mail no code can be delivered (and no signup is ever left pending anyway).
-        if (!_mailOptions.IsEnabled) return new NotFound();
-
-        // Serialize resends per signup: lock its row for the whole check-then-enqueue, so concurrent
-        // requests can't both pass the limit below. Released on commit/rollback.
-        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
-        await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM pending_signups WHERE id = {pendingSignupId} FOR UPDATE", cancellationToken);
-
-        var pending = await LivePendingSignups()
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Id == pendingSignupId, cancellationToken);
-        if (pending is null) return new NotFound();
-
-        // Throttle on the outbox itself (it is never auto-pruned), so the limit holds across API instances
-        // and restarts. The signup email counts towards it.
-        var recent = await GetActivationEmailTimesAsync(pendingSignupId, cancellationToken);
-
-        if (recent.Count >= MaxActivationEmailsPerWindow || recent.Any(createdAt => createdAt >= DateTime.UtcNow - Duration.ActivationResendCooldown))
-            return new TooManyActivationResends();
-
-        if (await IsActivationEmailCapReachedAsync(pending.Email, cancellationToken))
-            return new TooManyActivationResends();
-
-        _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(pending.Id, pending.Email, pending.Username));
-        await _db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        // Notify the outbox delivery job only after a successful commit.
-        await NotifyEmailOutboxAsync();
-
-        return new Success();
-    }
-
-    /// <summary>
-    /// The pending signup that <paramref name="usernameOrEmail"/> and <paramref name="password"/> were
-    /// signed up with, if there is one. Whoever knows the password a signup carries is whoever started it,
-    /// which is what holding the signup means (see <see cref="OpenShock.Common.Authentication.SignupBrowserCookie"/>).
-    /// </summary>
-    /// <remarks>
-    /// Any number of signups can wait on one address, each with a password of its own, so the newest few
-    /// are all tried. Does the work of at least one password check either way, like a sign-in to an
-    /// account that does not exist.
-    /// </remarks>
-    private async Task<Guid?> FindPendingSignupByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken)
-    {
-        var candidates = await LivePendingSignups()
-            .AsNoTracking()
-            .Where(p => p.PasswordHash != null && (p.Email == usernameOrEmail || p.Username == usernameOrEmail))
-            .OrderByDescending(p => p.CreatedAt)
-            .Select(p => new { p.Id, p.PasswordHash })
-            .Take(MaxPendingSignupsCheckedOnLogin)
-            .ToListAsync(cancellationToken);
-
-        if (candidates.Count == 0)
-        {
-            await HashingUtils.VerifyPasswordFake();
-            return null;
-        }
-
-        foreach (var candidate in candidates)
-        {
-            if (HashingUtils.VerifyPassword(password, candidate.PasswordHash!).Verified) return candidate.Id;
-        }
-
-        return null;
-    }
+        => _db.Users.AnyAsync(u => u.Email == email, cancellationToken);
 
     /// <inheritdoc />
     public async Task<Union5<Success, CannotDeactivatePrivilegedAccount, AccountDeactivationAlreadyInProgress, Unauthorized, NotFound>> DeactivateAccountAsync(Guid executingUserId, Guid userId, bool deleteLater, string? reason = null, CancellationToken cancellationToken = default)
@@ -664,6 +179,32 @@ public sealed class AccountService : IAccountService
         return new Success();
     }
 
+    /// <inheritdoc />
+    public async Task<Union3<Success, Unauthorized, NotFound>> ActivateAccountAsync(Guid executingUserId, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!await IsPrivilegedAsync(executingUserId, cancellationToken)) return new Unauthorized();
+
+        var now = DateTime.UtcNow;
+        var activated = await _db.Users
+            .Where(u => u.Id == userId && u.ActivatedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.ActivatedAt, now), cancellationToken);
+
+        if (activated == 0)
+        {
+            // Already activated is not an error: the account is in the state that was asked for.
+            return await _db.Users.AnyAsync(u => u.Id == userId, cancellationToken) ? new Success() : new NotFound();
+        }
+
+        // The audit log has no action for this, so it is recorded here.
+        _logger.LogInformation("Account [{UserId}] activated by [{ActorId}]", userId, executingUserId);
+
+        return new Success();
+    }
+
+    /// <inheritdoc />
+    public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default)
+        => _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == securityStamp, cancellationToken);
+
     private async Task RefreshOwnedDevicesAsync(Guid userId, CancellationToken cancellationToken)
     {
         var deviceIds = await _db.Devices.Where(x => x.OwnerId == userId).Select(x => x.Id).ToArrayAsync(cancellationToken);
@@ -715,7 +256,7 @@ public sealed class AccountService : IAccountService
         if (user is null)
         {
             // No account, but maybe a signup that was never completed.
-            var pendingSignupId = await FindPendingSignupByCredentialsAsync(usernameOrEmail, password, cancellationToken);
+            var pendingSignupId = await _signups.FindPendingSignupByCredentialsAsync(usernameOrEmail, password, cancellationToken);
             if (pendingSignupId is not null) return new PendingSignupCredentials(pendingSignupId.Value);
 
             return new NotFound();
@@ -792,7 +333,7 @@ public sealed class AccountService : IAccountService
         _db.UserPasswordResets.Add(passwordReset);
         _db.EmailOutbox.Add(EmailOutboxMessage.ForPasswordReset(passwordReset.Id, user.User.Id, user.User.Email, user.User.Name));
         await _db.SaveChangesAsync();
-        await NotifyEmailOutboxAsync();
+        await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
         return new Success();
     }
@@ -898,14 +439,14 @@ public sealed class AccountService : IAccountService
         if (validationResult.Value is UsernameError usernameError)
             return usernameError;
 
-        if (await IsUserNameBlacklisted(username, cancellationToken))
+        if (await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken))
             return new UsernameTaken(); // Don't inform the user about when the blacklist is hit
 
         var isTaken = await _db.Users.AnyAsync(x => x.Name == username, cancellationToken: cancellationToken);
         if (isTaken) return new UsernameTaken();
 
         // A signup that is being completed right now has the name for the time being.
-        if (await IsUsernameReservedAsync(username, cancellationToken)) return new UsernameTaken();
+        if (await _signups.IsUsernameReservedAsync(username, cancellationToken)) return new UsernameTaken();
 
         return new Success();
     }
@@ -934,20 +475,34 @@ public sealed class AccountService : IAccountService
         if (user.UserDeactivation is not null) return new AccountDeactivated();
         if (user.Name == username) return new Success(); // Unchanged
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+
+        // The availability check above ran without the name locked, so a signup may have taken it since.
+        // With it locked the answer holds until this transaction ends, and a signup cannot slip in between.
+        if (!await _signups.TryLockUsernameAsync(username, cancellationToken)
+            || await _signups.IsUsernameReservedAsync(username, cancellationToken))
+        {
+            return new UsernameTaken();
+        }
 
         var oldName = user.Name;
 
         user.Name = username;
-        await _db.SaveChangesAsync();
-
         _db.UserNameChanges.Add(new UserNameChange
         {
             UserId = userId,
             OldName = oldName
         });
 
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+        {
+            // Another account took the name in the meantime; the unique index is the real arbiter.
+            return new UsernameTaken();
+        }
 
         await _auditService.LogAsync(
             userId,
@@ -1062,7 +617,7 @@ public sealed class AccountService : IAccountService
         if (string.Equals(data.User.Email, newEmail, StringComparison.OrdinalIgnoreCase)) return new EmailUnchanged();
         if (data.PendingCount >= 3) return new TooManyEmailChanges();
 
-        if (await IsEmailProviderBlacklisted(newEmail, cancellationToken))
+        if (await _db.EmailProviderBlacklists.IsBlacklistedAsync(newEmail, cancellationToken))
             return new EmailAlreadyInUse(); // Don't reveal blacklist hits
 
         var lowerCaseEmail = newEmail.ToLowerInvariant();
@@ -1104,7 +659,7 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
         
-        await NotifyEmailOutboxAsync();
+        await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
         return new Success();
     }
@@ -1193,9 +748,14 @@ public sealed class AccountService : IAccountService
             // Re-hashing the same password to upgrade algorithms intentionally does not rotate
             // SecurityStamp, the credential value is unchanged, so outstanding reset / email-change
             // links for this user must continue to work.
+            // Written directly: the user was read without tracking, so SaveChanges would write nothing.
+            // Only while the hash is still the one that was verified, so a password changed since stays.
             _logger.LogInformation("Rehashing password for user ID: [{Id}]", user.Id);
-            user.PasswordHash = HashingUtils.HashPassword(password);
-            await _db.SaveChangesAsync();
+            var verifiedHash = user.PasswordHash;
+            var upgradedHash = HashingUtils.HashPassword(password);
+            await _db.Users
+                .Where(u => u.Id == user.Id && u.PasswordHash == verifiedHash)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.PasswordHash, upgradedHash));
         }
 
         return true;

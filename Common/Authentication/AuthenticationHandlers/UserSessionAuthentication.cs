@@ -70,9 +70,6 @@ public sealed class UserSessionAuthentication : AuthenticationHandler<Authentica
         Context.SetItemByType(session);
         Context.SetItemByType(user);
 
-        // Signed in to an account, so a signup this browser still held has nothing left to do here.
-        SignupBrowserCookie.Remove(Context);
-
         List<Claim> claims =
         [
             with(capacity: 2 + user.Roles.Count),

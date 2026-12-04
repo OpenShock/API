@@ -233,6 +233,28 @@ public sealed class OAuthFlowTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
     }
 
+    // An account from before accounts were created activated, left for an admin to look at. A session for
+    // it would be deleted by the next request, so the sign-in says why instead of appearing to work.
+    [Test]
+    public async Task Handoff_IdentityOfAnAccountLeftUnactivated_IsNotSignedIn_AndIsToldWhy()
+    {
+        var externalId = NewExternalId();
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("oauthunactivated"), TestHelper.UniqueEmail("oauth-unactivated"), Password, activated: false);
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            db.UserOAuthConnections.Add(new UserOAuthConnection { UserId = userId, ProviderKey = Provider, ExternalId = externalId, DisplayName = "External" });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient();
+        var response = await HandoffAsync(client, MintFlowCookie(externalId));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Redirect);
+        await Assert.That(response.Headers.Location!.ToString()).Contains("accountNotActivated");
+        await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsFalse();
+    }
+
     // --- the reported takeover, end to end ---
 
     // Someone signs up through a provider, typing an address that is not theirs. Nothing they did may

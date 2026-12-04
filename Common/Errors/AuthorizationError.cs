@@ -21,5 +21,8 @@ public static class AuthorizationError
         $"You do not have the required permission to access this endpoint. Missing permission: {requiredPermission.ToString()}",
         requiredPermission, grantedPermissions, HttpStatusCode.Forbidden);
     
+    public static OpenShockProblem OriginNotTrusted => new("Authorization.Origin.NotTrusted",
+        "This endpoint cannot be called from this website", HttpStatusCode.Forbidden);
+
     public static PolicyNotMetProblem PolicyNotMet(IEnumerable<string> failedRequirements) => new PolicyNotMetProblem(failedRequirements);
 }

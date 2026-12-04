@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using OpenShock.API.Services.Signup;
 using OpenShock.API.Services.Account;
 using OpenShock.Common;
 
@@ -13,11 +14,13 @@ namespace OpenShock.API.Controller.Account;
 public sealed partial class AccountController : OpenShockControllerBase
 {
     private readonly IAccountService _accountService;
+    private readonly ISignupService _signups;
     private readonly ILogger<AccountController> _logger;
 
-    public AccountController(IAccountService accountService, ILogger<AccountController> logger)
+    public AccountController(IAccountService accountService, ISignupService signups, ILogger<AccountController> logger)
     {
         _accountService = accountService;
+        _signups = signups;
         _logger = logger;
     }
 }
