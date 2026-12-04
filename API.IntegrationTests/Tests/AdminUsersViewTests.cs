@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -21,7 +22,7 @@ public sealed class AdminUsersViewTests
     [Test]
     public async Task PasswordHashType_ForPasswordUser_MapsToBCrypt()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "adminviewbcrypt", "adminviewbcrypt@test.org", "SecurePassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("adminviewbcrypt"), UniqueNames.Email("adminviewbcrypt"), "SecurePassword123#");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -43,8 +44,8 @@ public sealed class AdminUsersViewTests
         db.Users.Add(new User
         {
             Id = userId,
-            Name = "adminviewoauth",
-            Email = "adminviewoauth@test.org",
+            Name = UniqueNames.Username("adminviewoauth"),
+            Email = UniqueNames.Email("adminviewoauth"),
             PasswordHash = null,
             ActivatedAt = DateTime.UtcNow
         });

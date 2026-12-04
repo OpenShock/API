@@ -87,6 +87,19 @@ public sealed class SecurityTxtOptionsTests
         await Assert.That(options.Render().Split('\n', StringSplitOptions.RemoveEmptyEntries).Length).IsEqualTo(2);
     }
 
+    // Unlike the URI fields, PreferredLanguages is written verbatim, so a newline would add a line to the file.
+    [Test]
+    [Arguments("en\nContact: mailto:evil@example.org")]
+    [Arguments("en\rContact: mailto:evil@example.org")]
+    public async Task FromConfiguration_MultiLinePreferredLanguages_Throws(string languages)
+    {
+        await Assert.That(() => SecurityTxtOptions.FromConfiguration(Config(
+                ("Contact", "mailto:security@example.org"),
+                ("Expires", "2027-10-31"),
+                ("PreferredLanguages", languages))))
+            .Throws<InvalidOperationException>();
+    }
+
     [Test]
     public async Task IsExpired_ComparesAgainstExpires()
     {

@@ -1,15 +1,13 @@
-﻿using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
-using Microsoft.Extensions.Options;
-using OpenShock.API.IntegrationTests.Docker;
 using OpenShock.API.IntegrationTests.HttpMessageHandlers;
 using OpenShock.Common.Hubs;
+using OpenShock.Common.Services.Geo;
+using OpenShock.IntegrationTests.Shared;
 using Serilog;
 using Serilog.Events;
 
@@ -21,11 +19,12 @@ namespace OpenShock.API.IntegrationTests;
 // so this factory deliberately boots no Cron host, no SMTP server, and no delivery loop.
 public class WebApplicationFactory : WebApplicationFactory<Program>
 {
-    [ClassDataSource<InMemoryDatabase>(Shared = SharedType.PerTestSession)]
-    public required InMemoryDatabase PostgreSql { get; init; }
+    // Injected so the database is started and migrated before the host boots; the host reads PostgresFixture.ConnectionString.
+    [ClassDataSource<PostgresFixture>(Shared = SharedType.PerTestSession)]
+    public required PostgresFixture PostgreSql { get; init; }
 
-    [ClassDataSource<InMemoryRedis>(Shared = SharedType.PerTestSession)]
-    public required InMemoryRedis Redis { get; init; }
+    [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
+    public required RedisFixture Redis { get; init; }
 
     /// <summary>How long an open hub connection can go on after its session or API token was revoked, in tests.</summary>
     public static readonly TimeSpan HubRevalidationInterval = TimeSpan.FromSeconds(1);
@@ -55,8 +54,8 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
         {
             { "ASPNETCORE_UNDER_INTEGRATION_TEST", "1" },
 
-            { "OPENSHOCK__DB__CONN", PostgreSql.Container.GetConnectionString() },
-            // InMemoryDatabase migrates the shared database once per test session. Every factory
+            { "OPENSHOCK__DB__CONN", PostgresFixture.ConnectionString },
+            // PostgresFixture migrates the shared database once per test session. Every factory
             // variant boots its own host against that same database, and concurrent EF migrators
             // corrupt each other, so no host migrates on boot here.
             { "OPENSHOCK__DB__SKIPMIGRATION", "true" },
@@ -74,7 +73,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             { "OPENSHOCK__MAIL__TYPE", "Smtp" },
 
             { "OPENSHOCK__TURNSTILE__ENABLED", "true" },
-            { "OPENSHOCK__TURNSTILE__SECRETKEY", "turnstile-secret-key" },
+            { "OPENSHOCK__TURNSTILE__SECRETKEY", InterceptedHttpMessageHandler.TurnstileSecretKey },
             { "OPENSHOCK__TURNSTILE__SITEKEY", "turnstile-site-key" },
 
             // Never contacted: enough for the provider to be offered and for the authorize endpoint to
@@ -107,36 +106,13 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
         {
             services.AddTransient<HttpMessageHandlerBuilder, InterceptedHttpMessageHandlerBuilder>();
 
+            // No GeoLite2 databases here: requests resolve to nothing unless a test places them with headers
+            services.RemoveAll<IIpEnrichmentService>();
+            services.AddSingleton<IIpEnrichmentService, HeaderIpEnrichmentService>();
+
             // Hub connections re-check their session or API token at most once per interval. Kept short so
             // the tests that revoke one do not have to wait out the production interval.
             services.Configure<HubRevalidationOptions>(options => options.Interval = HubRevalidationInterval);
-
-            // Disable rate limiting for integration tests so auth-endpoint tests
-            // don't interfere with each other (10 req/min is too restrictive for test suites).
-            // Rate limiter behavior is covered by dedicated unit tests.
-            var rateLimiterDescriptors = services
-                .Where(d => d.ServiceType.IsGenericType
-                            && d.ServiceType.GetGenericTypeDefinition() == typeof(IConfigureOptions<>)
-                            && d.ServiceType.GetGenericArguments()[0] == typeof(RateLimiterOptions))
-                .ToList();
-            foreach (var descriptor in rateLimiterDescriptors)
-            {
-                services.Remove(descriptor);
-            }
-
-            services.Configure<RateLimiterOptions>(options =>
-            {
-                options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(
-                    _ => RateLimitPartition.GetNoLimiter("test-no-limit"));
-                options.AddPolicy("auth", _ =>
-                    RateLimitPartition.GetNoLimiter("test-auth-no-limit"));
-                options.AddPolicy("token-reporting", _ =>
-                    RateLimitPartition.GetNoLimiter("test-token-reporting-no-limit"));
-                options.AddPolicy("shocker-logs", _ =>
-                    RateLimitPartition.GetNoLimiter("test-shocker-logs-no-limit"));
-                options.AddPolicy("control-stats", _ =>
-                    RateLimitPartition.GetNoLimiter("test-control-stats-no-limit"));
-            });
         });
     }
 }

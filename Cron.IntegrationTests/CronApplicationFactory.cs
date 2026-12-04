@@ -1,12 +1,16 @@
+using Hangfire;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Hosting;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Cron.IntegrationTests.Docker;
 using OpenShock.Cron.IntegrationTests.Helpers;
 using OpenShock.Cron.Jobs;
+using OpenShock.Cron.Services.Email.Outbox;
+using OpenShock.IntegrationTests.Shared;
 using Serilog;
 using Serilog.Events;
 using TUnit.Core.Interfaces;
@@ -14,19 +18,19 @@ using TUnit.Core.Interfaces;
 namespace OpenShock.Cron.IntegrationTests;
 
 /// <summary>
-/// Boots the real Cron host (its <c>Program</c>) against throwaway Postgres / Redis / Mailpit
-/// containers. Delivery is driven deterministically: tests seed outbox rows and then call
-/// <see cref="RunDeliveryAsync"/> to run one pass of the real <see cref="EmailOutboxDeliveryJob"/> -
-/// there is no background loop, so nothing races the assertions. The Cron host doesn't migrate on
-/// boot, so the factory applies migrations to the fresh database first.
+/// Boots the real Cron host (its <c>Program</c>) against throwaway Postgres / Redis / Mailpit containers, with
+/// its background job processing taken out: no Hangfire server (so none of the recurring jobs ever fires) and no
+/// listener enqueuing deliveries. Tests seed rows and then run a job themselves, e.g. one pass of the real
+/// <see cref="EmailOutboxDeliveryJob"/> through <see cref="RunDeliveryAsync"/>, so nothing races the assertions.
 /// </summary>
 public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAsyncInitializer
 {
-    [ClassDataSource<InMemoryDatabase>(Shared = SharedType.PerTestSession)]
-    public required InMemoryDatabase PostgreSql { get; init; }
+    // Injected so the database is started and migrated before the host boots; the host reads PostgresFixture.ConnectionString.
+    [ClassDataSource<PostgresFixture>(Shared = SharedType.PerTestSession)]
+    public required PostgresFixture PostgreSql { get; init; }
 
-    [ClassDataSource<InMemoryRedis>(Shared = SharedType.PerTestSession)]
-    public required InMemoryRedis Redis { get; init; }
+    [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
+    public required RedisFixture Redis { get; init; }
 
     [ClassDataSource<TestMailServer>(Shared = SharedType.PerTestSession)]
     public required TestMailServer Mailpit { get; init; }
@@ -36,17 +40,10 @@ public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAs
     public IDbContextFactory<OpenShockContext> DbContextFactory =>
         Services.GetRequiredService<IDbContextFactory<OpenShockContext>>();
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync()
     {
-        // The Cron host doesn't run migrations on boot, so apply them to the fresh database before
-        // anything touches it. Uses the same connection string the host will read from the env var.
-        await using (var migrationContext = new MigrationOpenShockContext(
-                         PostgreSql.Container.GetConnectionString(), false, NullLoggerFactory.Instance))
-        {
-            await migrationContext.Database.MigrateAsync();
-        }
-
         _ = Services; // Boot the Cron host (email dispatcher, templates, db factory, etc.).
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -66,7 +63,8 @@ public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAs
         {
             { "ASPNETCORE_UNDER_INTEGRATION_TEST", "1" },
 
-            { "OPENSHOCK__DB__CONN", PostgreSql.Container.GetConnectionString() },
+            // The shared fixture has already migrated the database
+            { "OPENSHOCK__DB__CONN", PostgresFixture.ConnectionString },
             { "OPENSHOCK__DB__SKIPMIGRATION", "true" },
             { "OPENSHOCK__DB__DEBUG", "false" },
 
@@ -94,5 +92,36 @@ public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAs
         {
             services.AddSerilog(configuration => configuration.WriteTo.Console(LogEventLevel.Warning));
         });
+
+        builder.ConfigureTestServices(RemoveBackgroundProcessing);
+    }
+
+    /// <summary>
+    /// Removes the Hangfire server and the Redis listener that enqueues deliveries. Without the server the
+    /// recurring jobs Program registers stay rows in Hangfire's storage and never run. Fails if either is not
+    /// found, so a Hangfire upgrade that registers its server differently cannot silently bring it back.
+    /// </summary>
+    private static void RemoveBackgroundProcessing(IServiceCollection services)
+    {
+        // AddHangfireServer registers AddTransient<IHostedService, BackgroundJobServerHostedService>(factory), so
+        // the descriptor has no ImplementationType, only a Func<IServiceProvider, BackgroundJobServerHostedService>.
+        static bool IsHangfireServer(ServiceDescriptor d) =>
+            d.ImplementationFactory?.GetType().GenericTypeArguments is [_, var produced] &&
+            produced == typeof(BackgroundJobServerHostedService);
+
+        static bool IsOutboxListener(ServiceDescriptor d) => d.ImplementationType == typeof(EmailOutboxNotificationListener);
+
+        var hostedServices = services.Where(d => d.ServiceType == typeof(IHostedService) && !d.IsKeyedService).ToList();
+        var hangfireServers = hostedServices.Where(IsHangfireServer).ToList();
+        var listeners = hostedServices.Where(IsOutboxListener).ToList();
+
+        if (hangfireServers.Count != 1 || listeners.Count != 1)
+            throw new InvalidOperationException(
+                $"Expected one Hangfire server and one outbox listener to remove, found {hangfireServers.Count} and {listeners.Count}");
+
+        foreach (var descriptor in hangfireServers.Concat(listeners))
+        {
+            services.Remove(descriptor);
+        }
     }
 }

@@ -7,6 +7,7 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -39,7 +40,7 @@ public sealed class ControlStatChangesTests
         var idle = await CreateUser("chgidle");
         var notRequested = await CreateUser("chgother");
         var shockerId = await CreateShocker(WebApplicationFactory, owner, "Changes");
-        var at = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc);
+        var at = MaterializedPast;
 
         await Insert(WebApplicationFactory,
         [
@@ -78,7 +79,7 @@ public sealed class ControlStatChangesTests
         var quietShockerId = await CreateShocker(WebApplicationFactory, quiet, "Quiet");
 
         // Old activity only, outside of any lookback
-        var old = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var old = MaterializedPast;
         await Insert(WebApplicationFactory,
             Log(owner, shockerId, owner, old), Log(owner, shockerId, owner, old), Log(owner, shockerId, owner, old),
             Log(quiet, quietShockerId, quiet, old));
@@ -110,7 +111,7 @@ public sealed class ControlStatChangesTests
         var owner = await CreateUser("chgmin");
         var idle = await CreateUser("chgminidle");
         var shockerId = await CreateShocker(WebApplicationFactory, owner, "MinValue");
-        var at = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var at = MaterializedPast;
         await Insert(WebApplicationFactory, Log(owner, shockerId, owner, at), Log(owner, shockerId, owner, at));
         await RefreshControlStats(WebApplicationFactory);
 
@@ -155,7 +156,7 @@ public sealed class ControlStatChangesTests
         var controller = await CreateUser("chgdelctl");
         var shockerId = await CreateShocker(WebApplicationFactory, owner, "Deleted");
         await Insert(WebApplicationFactory,
-            Log(owner, shockerId, controller, new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc)));
+            Log(owner, shockerId, controller, MaterializedPast));
         await RefreshControlStats(WebApplicationFactory);
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
@@ -171,6 +172,12 @@ public sealed class ControlStatChangesTests
         await Assert.That(user.GetProperty("userId").GetGuid()).IsEqualTo(controller);
         await Assert.That(user.GetProperty("given").GetArrayLength()).IsEqualTo(0);
     }
+
+    /// <summary>
+    /// Old enough to be materialized by <see cref="RefreshControlStats"/>, outside the refresh policy's 3 day window and
+    /// the late write window, well within the logs' one year retention.
+    /// </summary>
+    private static DateTime MaterializedPast => DateTime.UtcNow.Date.AddDays(-30).AddHours(12);
 
     /// <summary>Moves the users' logs out of the change lookback, as if written long ago.</summary>
     private async Task Backdate(params Guid[] ownerIds)
@@ -193,7 +200,7 @@ public sealed class ControlStatChangesTests
     }
 
     private Task<Guid> CreateUser(string prefix) => TestHelper.CreateUserInDb(WebApplicationFactory,
-        TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private async Task<HttpClient> CreateTokenClient(List<AutomationTokenType> types)
     {

@@ -1,15 +1,21 @@
 ﻿using System.Net;
 using System.Text.Json;
+using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
+/// <summary>
+/// <c>GET /1</c> is how the frontend learns how this instance is configured, so its fields are checked against
+/// the configuration <see cref="WebApplicationFactory"/> boots with.
+/// </summary>
 public sealed class MetadataTests
 {
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
-    
+
     [Test]
-    public async Task GetMetadata_ShouldMatchBackendInfoResponseContract()
+    public async Task GetMetadata_ReportsInstanceConfiguration()
     {
         using var client = WebApplicationFactory.CreateClient();
 
@@ -17,69 +23,27 @@ public sealed class MetadataTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        var mediaType = response.Content.Headers.ContentType?.MediaType;
-        await Assert.That(mediaType).IsEqualTo("application/json");
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(doc.RootElement.GetProperty("message").GetString()).IsEqualTo("OpenShock");
 
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
+        var data = doc.RootElement.GetProperty("data");
+        await Assert.That(new Uri(data.GetProperty("frontendUrl").GetString()!)).IsEqualTo(new Uri("https://openshock.app"));
+        await Assert.That(new Uri(data.GetProperty("shortLinkUrl").GetString()!)).IsEqualTo(new Uri("https://openshock.app"));
+        await Assert.That(data.GetProperty("turnstileSiteKey").GetString()).IsEqualTo("turnstile-site-key");
+        await Assert.That(data.GetProperty("oAuthProviders").EnumerateArray().Select(p => p.GetString()!).ToArray())
+            .IsEquivalentTo(["discord"]);
+        await Assert.That(data.GetProperty("isMailEnabled").GetBoolean()).IsTrue();
+        await Assert.That(data.GetProperty("isUserAuthenticated").GetBoolean()).IsFalse();
+    }
 
-        var root = doc.RootElement;
-        
-        // Validate Message
-        var message = root.GetProperty("message").GetString();
-        await Assert.That(message).IsEqualTo("OpenShock");
-        
-        // Fetch data
-        var data = root.GetProperty("data");
+    [Test]
+    public async Task GetMetadata_WithSession_ReportsUserAuthenticated()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("metadata"), UniqueNames.Email("metadata"), "SecurePassword123#");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
-        // Validate Version
-        var version = data.GetProperty("version").GetString();
-        await Assert.That(version).IsNotNullOrWhiteSpace();
+        using var doc = JsonDocument.Parse(await client.GetStringAsync("/1"));
 
-        // Validate Commit
-        var commit = data.GetProperty("commit").GetString();
-        await Assert.That(commit).Matches("[a-fA-F0-9]{4,64}");
-
-        // Validate CurrentTime
-        var currentTime = data.GetProperty("currentTime").GetDateTimeOffset();
-        await Assert.That(currentTime).IsBetween(
-            DateTimeOffset.UtcNow.AddSeconds(-5),
-            DateTimeOffset.UtcNow.AddSeconds(5)
-        );
-
-        // Validate FrontendUrl
-        var frontendUrlStr = data.GetProperty("frontendUrl").GetString();
-        await Assert.That(Uri.TryCreate(frontendUrlStr, UriKind.Absolute, out _))
-            .IsTrue();
-
-        // Validate ShortLinkUrl
-        var shortLinkUrlStr = data.GetProperty("shortLinkUrl").GetString();
-        await Assert.That(Uri.TryCreate(shortLinkUrlStr, UriKind.Absolute, out _))
-            .IsTrue();
-
-        // Validate TurnstileSiteKey (nullable, can be null or string)
-        var turnstileSiteKeyProp = data.GetProperty("turnstileSiteKey");
-        if (turnstileSiteKeyProp.ValueKind is not JsonValueKind.Null)
-        {
-            var turnstileSiteKey = turnstileSiteKeyProp.GetString();
-            await Assert.That(turnstileSiteKey).IsNotNullOrWhiteSpace();
-        }
-
-        // Validate OAuthProviders (string[])
-        var oauthProviders = data.GetProperty("oAuthProviders");
-        await Assert.That(oauthProviders.ValueKind).IsEqualTo(JsonValueKind.Array);
-        foreach (var provider in oauthProviders.EnumerateArray())
-        {
-            var p = provider.GetString();
-            await Assert.That(p).IsNotNullOrWhiteSpace();
-        }
-
-        // Validate IsMailEnabled (bool)
-        var isMailEnabled = data.GetProperty("isMailEnabled").GetBoolean();
-        await Assert.That(isMailEnabled).IsTrue(); // The test host configures a mail type
-
-        // Validate IsUserAuthenticated (bool)
-        var isUserAuthenticated = data.GetProperty("isUserAuthenticated").GetBoolean();
-        await Assert.That(isUserAuthenticated).IsIn(true, false);
+        await Assert.That(doc.RootElement.GetProperty("data").GetProperty("isUserAuthenticated").GetBoolean()).IsTrue();
     }
 }

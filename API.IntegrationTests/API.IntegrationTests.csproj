@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\API\API.csproj" />
+    <ProjectReference Include="..\IntegrationTests.Shared\IntegrationTests.Shared.csproj" />
   </ItemGroup>
 
   <!-- Props -->
@@ -12,17 +13,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
-    <PackageReference Include="Testcontainers.PostgreSql" />
-    <PackageReference Include="Testcontainers.Redis" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
-
-  <!-- Git stuff -->
-  <Target Name="SetHash" AfterTargets="InitializeSourceControlInformation">
-    <ItemGroup>
-      <AssemblyAttribute Include="OpenShock.Internal.Common.Utils.GitHashAttribute">
-        <_Parameter1>$(SourceRevisionId)</_Parameter1>
-      </AssemblyAttribute>
-    </ItemGroup>
-  </Target>
 </Project>

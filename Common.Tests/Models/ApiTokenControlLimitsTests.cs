@@ -68,20 +68,13 @@ public sealed class ApiTokenControlLimitsTests
     // --- Duration lerp (input range 300-65535 remapped onto [min,max]) ---
 
     [Test]
-    public async Task ApplyDuration_Lerp_Endpoints()
+    [Arguments((ushort)300, (ushort)1000)]    // input min -> min
+    [Arguments((ushort)65535, (ushort)5000)]  // input max -> max
+    [Arguments((ushort)32917, (ushort)3000)]  // midpoint of the input range -> midpoint
+    public async Task ApplyDuration_Lerp(ushort input, ushort expected)
     {
-        var limits = DurationLimits(1000, 5000, ControlLimitMode.Lerp);
-        await Assert.That(limits.ApplyDuration(300)).IsEqualTo((ushort)1000);   // input min -> min
-        await Assert.That(limits.ApplyDuration(65535)).IsEqualTo((ushort)5000); // input max -> max
-    }
-
-    [Test]
-    public async Task ApplyDuration_Lerp_Midpoint()
-    {
-        var limits = DurationLimits(1000, 5000, ControlLimitMode.Lerp);
-        // midpoint of input range -> midpoint of [1000,5000] == 3000
-        var midInput = (ushort)((300 + 65535) / 2);
-        await Assert.That(limits.ApplyDuration(midInput)).IsEqualTo((ushort)3000);
+        var result = DurationLimits(1000, 5000, ControlLimitMode.Lerp).ApplyDuration(input);
+        await Assert.That(result).IsEqualTo(expected);
     }
 
     // --- A minimum above its maximum (not storable, the database rejects it) narrows to the maximum ---

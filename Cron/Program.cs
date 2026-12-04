@@ -21,8 +21,8 @@ builder.Services.AddOpenShockServices();
 builder.Services.AddOpenApi(OpenShockServiceHelper.OpenApiDocumentName, OpenShockServiceHelper.ConfigureOpenApi);
 
 // Hangfire workers fetch enqueued jobs by polling the queue table. The default interval (15s) is
-// left as-is in production - email delivery within that window is fine and it adds no DB load. Only
-// the integration test overrides it (via OpenShock:Hangfire:QueuePollInterval) to run fast.
+// left as-is in production - email delivery within that window is fine and it adds no DB load. It can
+// be overridden through OpenShock:Hangfire:QueuePollInterval.
 var hangfireStorageOptions = new PostgreSqlStorageOptions();
 if (builder.Configuration.GetValue<TimeSpan?>("OpenShock:Hangfire:QueuePollInterval") is { } queuePollInterval)
     hangfireStorageOptions.QueuePollInterval = queuePollInterval;

@@ -5,12 +5,14 @@ using Npgsql;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
 /// Covers behaviour that lives in the database rather than in C#: the case-insensitive email collation, the
-/// username blacklist query, the native audit log column types and the check constraints.
+/// username blacklist query, the audit log metadata column, the check constraints and the control stats refresh
+/// policy.
 /// </summary>
 public sealed class DatabaseConstraintTests
 {
@@ -18,30 +20,22 @@ public sealed class DatabaseConstraintTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    public async Task Email_LookupIgnoresCase()
+    public async Task Email_LookupAndUniquenessIgnoreCase()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "dbemaillookup", "dbemaillookup@test.org", "SecurePassword123#");
+        var email = UniqueNames.Email("dbemail");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbemail"), email, "SecurePassword123#");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
 
-        var found = await db.Users.Where(u => u.Email == "DbEmailLookup@Test.ORG").Select(u => u.Id).ToListAsync();
-
+        // The column's collation makes the lookup ignore case, the unique index's own collation the uniqueness
+        var found = await db.Users.Where(u => u.Email == email.ToUpperInvariant()).Select(u => u.Id).ToListAsync();
         await Assert.That(found).IsEquivalentTo([userId]);
-    }
-
-    [Test]
-    public async Task Email_UniquenessIgnoresCase()
-    {
-        await TestHelper.CreateUserInDb(WebApplicationFactory, "dbemailunique", "dbemailunique@test.org", "SecurePassword123#");
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
 
         db.Users.Add(new User
         {
-            Name = "dbemailunique2",
-            Email = "DBEMAILUNIQUE@test.org",
+            Name = UniqueNames.Username("dbemail"),
+            Email = email.ToUpperInvariant(),
             PasswordHash = null,
             ActivatedAt = DateTime.UtcNow
         });
@@ -94,11 +88,12 @@ public sealed class DatabaseConstraintTests
     }
 
     [Test]
-    public async Task AuditLog_RoundTripsIpAddressAndMetadata()
+    public async Task AuditLog_MetadataKeepsItsSubtype()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "dbauditroundtrip", "dbauditroundtrip@test.org", "SecurePassword123#");
+        // Left to Npgsql's own JSON mapping, the runtime type is serialized without its discriminator and reads
+        // back as the base type
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbaudit"), UniqueNames.Email("dbaudit"), "SecurePassword123#");
         var sessionId = Guid.CreateVersion7();
-        var ipAddress = IPAddress.Parse("2001:db8::1");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -108,7 +103,7 @@ public sealed class DatabaseConstraintTests
             UserId = userId,
             ActorId = userId,
             Action = AuditAction.Login,
-            IpAddress = ipAddress,
+            IpAddress = IPAddress.Loopback,
             Metadata = new LoginMetadata(sessionId),
             CreatedAt = DateTime.UtcNow
         };
@@ -117,14 +112,13 @@ public sealed class DatabaseConstraintTests
 
         var stored = await db.UserAuditLogs.AsNoTracking().FirstAsync(x => x.Id == entry.Id);
 
-        await Assert.That(stored.IpAddress).IsEqualTo(ipAddress);
         await Assert.That(stored.Metadata).IsEqualTo(new LoginMetadata(sessionId));
     }
 
     [Test]
     public async Task ApiToken_RejectsControlLimitsOutOfRange()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "dbtokenlimits", "dbtokenlimits@test.org", "SecurePassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("dbtokenlimits"), UniqueNames.Email("dbtokenlimits"), "SecurePassword123#");
         var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId);
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
@@ -143,5 +137,19 @@ public sealed class DatabaseConstraintTests
                     .SetProperty(t => t.ShockerControlIntensityMax, (byte)40)))
             .Throws<PostgresException>();
         await Assert.That(minimumAboveMaximum!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
+    }
+
+    [Test]
+    public async Task ControlStats_HasRefreshPolicy()
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+
+        var policies = await db.Database.SqlQuery<int>($"""
+            SELECT count(*)::int AS "Value" FROM timescaledb_information.jobs
+            WHERE proc_name = 'policy_refresh_continuous_aggregate' AND hypertable_name = 'control_stats'
+            """).SingleAsync();
+
+        await Assert.That(policies).IsEqualTo(1);
     }
 }

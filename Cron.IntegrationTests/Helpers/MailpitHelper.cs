@@ -72,15 +72,6 @@ public sealed class MailpitHelper : IDisposable
     {
         [JsonPropertyName("ID")]
         public string Id { get; init; } = string.Empty;
-
-        [JsonPropertyName("Subject")]
-        public string Subject { get; init; } = string.Empty;
-
-        [JsonPropertyName("To")]
-        public List<MailpitContact>? To { get; init; }
-
-        [JsonPropertyName("Snippet")]
-        public string Snippet { get; init; } = string.Empty;
     }
 
     public sealed class MailpitFullMessage
@@ -90,20 +81,5 @@ public sealed class MailpitHelper : IDisposable
 
         [JsonPropertyName("HTML")]
         public string Html { get; init; } = string.Empty;
-
-        [JsonPropertyName("Text")]
-        public string Text { get; init; } = string.Empty;
-
-        [JsonPropertyName("To")]
-        public List<MailpitContact>? To { get; init; }
-    }
-
-    public sealed class MailpitContact
-    {
-        [JsonPropertyName("Name")]
-        public string Name { get; init; } = string.Empty;
-
-        [JsonPropertyName("Address")]
-        public string Address { get; init; } = string.Empty;
     }
 }

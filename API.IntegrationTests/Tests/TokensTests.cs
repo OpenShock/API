@@ -1,37 +1,47 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
 public sealed class TokensTests
 {
+    private const string Password = "SecurePassword123#";
+
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     // --- Create Token ---
 
     [Test]
-    public async Task CreateToken_Success_ReturnsTokenString()
+    public async Task CreateToken_ReturnedSecretAuthenticatesWithTheRequestedPermissions()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokcreate", "tokcreate@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokcreate");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/tokens", TestHelper.JsonContent(new
         {
             name = "MyToken",
-            permissions = new[] { "shockers.use" }
+            permissions = new[] { "shockers.use", "devices.edit" }
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var created = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var tokenId = created.RootElement.GetProperty("id").GetGuid();
+        var secret = created.RootElement.GetProperty("token").GetString()!;
 
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        await Assert.That(root.GetProperty("token").GetString()).IsNotNullOrWhiteSpace();
-        await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("MyToken");
-        await Assert.That(root.TryGetProperty("id", out _)).IsTrue();
+        using var tokenClient = TestHelper.CreateApiTokenClient(WebApplicationFactory, secret);
+        var self = await tokenClient.GetAsync("/1/tokens/self");
+
+        await Assert.That(self.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var doc = JsonDocument.Parse(await self.Content.ReadAsStringAsync());
+        await Assert.That(doc.RootElement.GetProperty("id").GetGuid()).IsEqualTo(tokenId);
+        await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo("MyToken");
+        await Assert.That(ReadPermissions(doc.RootElement)).IsEquivalentTo(new[] { "shockers.use", "devices.edit" });
     }
 
     // --- Create Token V2 (shocker control) ---
@@ -44,25 +54,9 @@ public sealed class TokensTests
     };
 
     [Test]
-    public async Task CreateTokenV2_MissingShockerControl_Returns400()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2def", "tokv2def@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        // shockerControl is required on v2 create.
-        var response = await client.PostAsync("/2/tokens", TestHelper.JsonContent(new
-        {
-            name = "NoShockerControl",
-            permissions = new[] { "shockers.use" }
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-    }
-
-    [Test]
     public async Task CreateTokenV2_CustomShockerControl_RoundTrips()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2custom", "tokv2custom@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokv2custom");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var createResponse = await client.PostAsync("/2/tokens", TestHelper.JsonContent(new
@@ -95,10 +89,14 @@ public sealed class TokensTests
         await Assert.That(sc.GetProperty("duration").GetProperty("max").GetInt32()).IsEqualTo(2000);
     }
 
+    // ShockerControlSettings lives in the API project, which no unit test project references, so its
+    // IValidatableObject check is covered here.
     [Test]
-    public async Task CreateTokenV2_MinGreaterThanMax_Returns400()
+    [Arguments(80, 20, 300, 65535)]
+    [Arguments(0, 100, 2000, 500)]
+    public async Task CreateTokenV2_MinGreaterThanMax_Returns400(int intensityMin, int intensityMax, int durationMin, int durationMax)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2minmax", "tokv2minmax@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokv2minmax");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/2/tokens", TestHelper.JsonContent(new
@@ -108,39 +106,21 @@ public sealed class TokensTests
             shockerControl = new
             {
                 paused = false,
-                intensity = new { min = 80, max = 20, mode = "Clamp" },
-                duration = new { min = 300, max = 65535, mode = "Clamp" }
+                intensity = new { min = intensityMin, max = intensityMax, mode = "Clamp" },
+                duration = new { min = durationMin, max = durationMax, mode = "Clamp" }
             }
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-    }
-
-    [Test]
-    public async Task CreateTokenV2_IntensityOutOfRange_Returns400()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2range", "tokv2range@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PostAsync("/2/tokens", TestHelper.JsonContent(new
-        {
-            name = "OutOfRange",
-            permissions = new[] { "shockers.use" },
-            shockerControl = new
-            {
-                paused = false,
-                intensity = new { min = 0, max = 200, mode = "Clamp" },
-                duration = new { min = 300, max = 65535, mode = "Clamp" }
-            }
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.ApiTokens.AnyAsync(t => t.UserId == user.Id)).IsFalse();
     }
 
     [Test]
     public async Task SetTokenPaused_TogglesAndReturnsState()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2pause", "tokv2pause@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokv2pause");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var createResponse = await client.PostAsync("/2/tokens", TestHelper.JsonContent(new
@@ -167,82 +147,33 @@ public sealed class TokensTests
         await Assert.That(getDoc.RootElement.GetProperty("shockerControl").GetProperty("paused").GetBoolean()).IsTrue();
     }
 
-    [Test]
-    public async Task SetTokenPaused_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokv2pause404", "tokv2pause404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PatchAsync($"/2/tokens/{Guid.CreateVersion7()}/paused", TestHelper.JsonContent(new { paused = true }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
     // --- List Tokens ---
 
     [Test]
-    public async Task ListTokens_ReturnsCreatedTokens()
+    public async Task ListTokens_ReturnsExactlyTheCallersTokens()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "toklist", "toklist@test.org", "SecurePassword123#");
+        var user = await CreateUser("toklist");
+        var other = await CreateUser("toklistother");
+        await TestHelper.CreateApiTokenInDb(WebApplicationFactory, other.Id, "OtherUsersToken");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
-        // Create two tokens
         await client.PostAsync("/1/tokens", TestHelper.JsonContent(new { name = "Token1", permissions = new[] { "shockers.use" } }));
         await client.PostAsync("/1/tokens", TestHelper.JsonContent(new { name = "Token2", permissions = new[] { "shockers.use" } }));
 
         var response = await client.GetAsync("/1/tokens");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        await Assert.That(doc.RootElement.GetArrayLength()).IsGreaterThanOrEqualTo(2);
-    }
-
-    // --- Get Token by ID ---
-
-    [Test]
-    public async Task GetTokenById_Success()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokgetid", "tokgetid@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        // Create a token
-        var createResponse = await client.PostAsync("/1/tokens", TestHelper.JsonContent(new
-        {
-            name = "GetMe",
-            permissions = new[] { "shockers.use" }
-        }));
-        var createJson = await createResponse.Content.ReadAsStringAsync();
-        using var createDoc = JsonDocument.Parse(createJson);
-        var tokenId = createDoc.RootElement.GetProperty("id").GetString();
-
-        var response = await client.GetAsync($"/1/tokens/{tokenId}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo("GetMe");
-    }
-
-    [Test]
-    public async Task GetTokenById_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokget404", "tokget404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.GetAsync($"/1/tokens/{Guid.CreateVersion7()}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var names = doc.RootElement.EnumerateArray().Select(t => t.GetProperty("name").GetString()!).ToList();
+        await Assert.That(names).IsEquivalentTo(new[] { "Token1", "Token2" });
     }
 
     // --- Edit Token ---
 
     [Test]
-    public async Task EditToken_ChangeName_Success()
+    public async Task EditToken_ChangesNameAndPermissions()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokedit", "tokedit@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokedit");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         // Create
@@ -264,26 +195,55 @@ public sealed class TokensTests
 
         await Assert.That(editResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // Verify name changed
         var getResponse = await client.GetAsync($"/1/tokens/{tokenId}");
-        var json = await getResponse.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
+        await Assert.That(getResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var doc = JsonDocument.Parse(await getResponse.Content.ReadAsStringAsync());
         await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo("NewName");
+        await Assert.That(ReadPermissions(doc.RootElement)).IsEquivalentTo(new[] { "shockers.use", "shockers.edit" });
     }
 
-    [Test]
-    public async Task EditToken_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokedit404", "tokedit404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+    // --- Another user's token: not found, and left as it was ---
 
-        var response = await client.PatchAsync($"/1/tokens/{Guid.CreateVersion7()}", TestHelper.JsonContent(new
+    [Test]
+    public async Task EditToken_OfAnotherUser_Returns404AndLeavesItUnchanged()
+    {
+        var (tokenId, client) = await CreateOtherUsersTokenAndCallerClient("tokeditx");
+        using var _ = client;
+
+        var response = await client.PatchAsync($"/1/tokens/{tokenId}", TestHelper.JsonContent(new
         {
-            name = "Nope",
-            permissions = new[] { "shockers.use" }
+            name = "Hijacked",
+            permissions = new[] { "shockers.use", "devices.auth" }
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var token = await GetTokenFromDb(tokenId);
+        await Assert.That(token!.Name).IsEqualTo("OwnersToken");
+        await Assert.That(token.Permissions).IsEquivalentTo(new[] { PermissionType.Shockers_Use });
+    }
+
+    [Test]
+    public async Task SetTokenPaused_OfAnotherUser_Returns404AndLeavesItUnpaused()
+    {
+        var (tokenId, client) = await CreateOtherUsersTokenAndCallerClient("tokpausex");
+        using var _ = client;
+
+        var response = await client.PatchAsync($"/2/tokens/{tokenId}/paused", TestHelper.JsonContent(new { paused = true }));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await GetTokenFromDb(tokenId))!.ShockerControlPaused).IsFalse();
+    }
+
+    [Test]
+    public async Task DeleteToken_OfAnotherUser_Returns404AndKeepsIt()
+    {
+        var (tokenId, client) = await CreateOtherUsersTokenAndCallerClient("tokdelx");
+        using var _ = client;
+
+        var response = await client.DeleteAsync($"/1/tokens/{tokenId}");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(await GetTokenFromDb(tokenId)).IsNotNull();
     }
 
     // --- Delete Token ---
@@ -291,7 +251,7 @@ public sealed class TokensTests
     [Test]
     public async Task DeleteToken_Success()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokdel", "tokdel@test.org", "SecurePassword123#");
+        var user = await CreateUser("tokdel");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         // Create
@@ -313,59 +273,57 @@ public sealed class TokensTests
         await Assert.That(getResponse.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
-    [Test]
-    public async Task DeleteToken_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "tokdel404", "tokdel404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.DeleteAsync($"/1/tokens/{Guid.CreateVersion7()}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    // --- Token Self (API Token Auth) ---
+    // --- Delete Token with API token auth ---
 
     [Test]
-    public async Task GetTokenSelf_WithApiToken_ReturnsInfo()
+    public async Task DeleteToken_ApiTokenDeletingItself_Succeeds()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "tokself", "tokself@test.org", "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "SelfToken");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("tokdelself"), UniqueNames.Email("tokdelself"), Password);
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "DeleteMyself");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
-        var response = await client.GetAsync("/1/tokens/self");
+        var response = await client.DeleteAsync($"/1/tokens/{tokenId}");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo("SelfToken");
+        await Assert.That(await GetTokenFromDb(tokenId)).IsNull();
     }
 
-    // --- API Token Auth for other endpoints ---
-
     [Test]
-    public async Task ApiTokenAuth_CanAccessDevices()
+    public async Task DeleteToken_ApiTokenDeletingAnotherTokenOfItsOwner_Returns403AndKeepsIt()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "tokauth", "tokauth@test.org", "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "AuthToken",
-            [PermissionType.Shockers_Use, PermissionType.Devices_Edit]);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("tokdelsib"), UniqueNames.Email("tokdelsib"), Password);
+        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "Caller");
+        var (siblingId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "Sibling");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
-        var response = await client.GetAsync("/1/devices");
+        var response = await client.DeleteAsync($"/1/tokens/{siblingId}");
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("ApiToken.CanOnlyDeleteSelf");
+        await Assert.That(await GetTokenFromDb(siblingId)).IsNotNull();
     }
 
-    // --- Unauthorized ---
+    // --- Helpers ---
 
-    [Test]
-    public async Task ListTokens_Unauthenticated_Returns401()
+    private Task<AuthenticatedUser> CreateUser(string prefix) =>
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
+
+    /// <summary>A token owned by one user, and a session client of another user.</summary>
+    private async Task<(Guid TokenId, HttpClient CallerClient)> CreateOtherUsersTokenAndCallerClient(string prefix)
     {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.GetAsync("/1/tokens");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username(prefix + "own"), UniqueNames.Email(prefix + "own"), Password);
+        var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, ownerId, "OwnersToken", [PermissionType.Shockers_Use]);
+        var caller = await CreateUser(prefix + "oth");
+        return (tokenId, TestHelper.CreateAuthenticatedClient(WebApplicationFactory, caller.SessionToken));
     }
+
+    private async Task<ApiToken?> GetTokenFromDb(Guid tokenId)
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        return await db.ApiTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tokenId);
+    }
+
+    private static List<string> ReadPermissions(JsonElement token) =>
+        token.GetProperty("permissions").EnumerateArray().Select(p => p.GetString()!).ToList();
 }

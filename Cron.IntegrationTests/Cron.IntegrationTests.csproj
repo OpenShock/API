@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\Cron\Cron.csproj" />
-    <ProjectReference Include="..\Common\Common.csproj" />
+    <ProjectReference Include="..\IntegrationTests.Shared\IntegrationTests.Shared.csproj" />
   </ItemGroup>
 
   <!-- Props -->
@@ -12,8 +12,6 @@
   <!-- NuGet packages -->
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
-    <PackageReference Include="Testcontainers.PostgreSql" />
-    <PackageReference Include="Testcontainers.Redis" />
     <PackageReference Include="TUnit" />
   </ItemGroup>
 
@@ -24,13 +22,4 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
-
-  <!-- Git stuff -->
-  <Target Name="SetHash" AfterTargets="InitializeSourceControlInformation">
-    <ItemGroup>
-      <AssemblyAttribute Include="OpenShock.Internal.Common.Utils.GitHashAttribute">
-        <_Parameter1>$(SourceRevisionId)</_Parameter1>
-      </AssemblyAttribute>
-    </ItemGroup>
-  </Target>
 </Project>

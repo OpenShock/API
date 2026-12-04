@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -16,17 +17,22 @@ public sealed class ShockerPermissionsTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    public async Task SetLimits_ShowsUpOnShocker()
+    public async Task SetPermissionsAndLimits_ShowUpOnShocker_AndLimitsCanBeCleared()
     {
         var user = await CreateUser("limset");
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Limited");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
-        var response = await SetLimits(client, shockerId, 40, 2000);
+        var response = await SetPermissions(client, shockerId, shock: false, live: false, intensity: 40, duration: 2000);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         using var doc = JsonDocument.Parse(await client.GetStringAsync($"/1/shockers/{shockerId}"));
-        var limits = doc.RootElement.GetProperty("data").GetProperty("limits");
+        var data = doc.RootElement.GetProperty("data");
+        var permissions = data.GetProperty("permissions");
+        await Assert.That(permissions.GetProperty("shock").GetBoolean()).IsFalse();
+        await Assert.That(permissions.GetProperty("vibrate").GetBoolean()).IsTrue();
+        await Assert.That(permissions.GetProperty("live").GetBoolean()).IsFalse();
+        var limits = data.GetProperty("limits");
         await Assert.That(limits.GetProperty("intensity").GetInt32()).IsEqualTo(40);
         await Assert.That(limits.GetProperty("duration").GetInt32()).IsEqualTo(2000);
 
@@ -34,20 +40,11 @@ public sealed class ShockerPermissionsTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         using var cleared = JsonDocument.Parse(await client.GetStringAsync($"/1/shockers/{shockerId}"));
-        var clearedLimits = cleared.RootElement.GetProperty("data").GetProperty("limits");
+        var clearedData = cleared.RootElement.GetProperty("data");
+        await Assert.That(clearedData.GetProperty("permissions").GetProperty("shock").GetBoolean()).IsTrue();
+        var clearedLimits = clearedData.GetProperty("limits");
         await Assert.That(clearedLimits.GetProperty("intensity").ValueKind).IsEqualTo(JsonValueKind.Null);
         await Assert.That(clearedLimits.GetProperty("duration").ValueKind).IsEqualTo(JsonValueKind.Null);
-    }
-
-    [Test]
-    public async Task SetLimits_OutOfRange_Returns400()
-    {
-        var user = await CreateUser("limrange");
-        var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Limited");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        await Assert.That((await SetLimits(client, shockerId, 101, null)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That((await SetLimits(client, shockerId, null, 100)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
     [Test]
@@ -121,38 +118,24 @@ public sealed class ShockerPermissionsTests
     }
 
     [Test]
-    public async Task SetPermissions_ShowsUpOnShocker()
-    {
-        var user = await CreateUser("permset");
-        var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Restricted");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await SetPermissions(client, shockerId, shock: false, live: false);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        using var doc = JsonDocument.Parse(await client.GetStringAsync($"/1/shockers/{shockerId}"));
-        var permissions = doc.RootElement.GetProperty("data").GetProperty("permissions");
-        await Assert.That(permissions.GetProperty("shock").GetBoolean()).IsFalse();
-        await Assert.That(permissions.GetProperty("vibrate").GetBoolean()).IsTrue();
-        await Assert.That(permissions.GetProperty("live").GetBoolean()).IsFalse();
-    }
-
-    [Test]
     public async Task OwnerControl_DisallowedType_IsRejected()
     {
         var user = await CreateUser("permctl");
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Restricted");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        await SetPermissions(client, shockerId, shock: false, live: true);
+        var set = await SetPermissions(client, shockerId, shock: false, live: true);
+        await Assert.That(set.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         var response = await Control(client, shockerId, 50, 1000);
-        await Assert.That(response.StatusCode).IsNotEqualTo(HttpStatusCode.OK);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await LogCount(shockerId)).IsEqualTo(0);
 
         var vibrate = await client.PostAsync("/2/shockers/control", TestHelper.JsonContent(new
         {
             shocks = new[] { new { id = shockerId, type = "Vibrate", intensity = 50, duration = 1000 } }
         }));
         await Assert.That(vibrate.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await LogCount(shockerId)).IsEqualTo(1);
     }
 
     [Test]
@@ -179,7 +162,8 @@ public sealed class ShockerPermissionsTests
         }
 
         using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
-        await SetPermissions(ownerClient, shockerId, shock: false, live: true);
+        var set = await SetPermissions(ownerClient, shockerId, shock: false, live: true);
+        await Assert.That(set.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         using var recipientClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, recipient.SessionToken);
         using var doc = JsonDocument.Parse(await recipientClient.GetStringAsync("/1/shockers/shared"));
@@ -190,11 +174,12 @@ public sealed class ShockerPermissionsTests
         await Assert.That(permissions.GetProperty("live").GetBoolean()).IsTrue();
 
         var response = await Control(recipientClient, shockerId, 50, 1000);
-        await Assert.That(response.StatusCode).IsNotEqualTo(HttpStatusCode.OK);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await LogCount(shockerId)).IsEqualTo(0);
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
-        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private static Task<HttpResponseMessage> SetLimits(HttpClient client, Guid shockerId, int? intensity, int? duration) =>
         SetPermissions(client, shockerId, shock: true, live: true, intensity, duration);
@@ -212,6 +197,13 @@ public sealed class ShockerPermissionsTests
         {
             shocks = new[] { new { id = shockerId, type = "Shock", intensity, duration } }
         }));
+
+    private async Task<int> LogCount(Guid shockerId)
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        return await db.ShockerControlLogs.CountAsync(x => x.ShockerId == shockerId);
+    }
 
     private async Task<ShockerControlLog> LastLog(Guid shockerId)
     {

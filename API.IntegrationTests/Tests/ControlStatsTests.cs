@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -18,8 +19,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task SendControl_IsCountedInStats_RightAway()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("stats"),
-            TestHelper.UniqueEmail("stats"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("stats"),
+            UniqueNames.Email("stats"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Stats Shocker");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
@@ -57,7 +58,11 @@ public sealed class ControlStatsTests
         await Assert.That(controller.GetProperty("userId").GetGuid()).IsEqualTo(user.Id);
         await Assert.That(controller.GetProperty("user").GetProperty("name").GetString()).IsEqualTo(user.Username);
 
-        await Assert.That(received.GetProperty("days").GetArrayLength()).IsEqualTo(1);
+        // One day, or two when the run straddles UTC midnight
+        var days = received.GetProperty("days").EnumerateArray().ToArray();
+        await Assert.That(days.Length).IsBetween(1, 2);
+        await Assert.That(days.Sum(d => d.GetProperty("stats").EnumerateArray().Sum(s => s.GetProperty("count").GetInt64())))
+            .IsEqualTo(3);
 
         // Controlling your own shocker counts as given too
         var given = doc.RootElement.GetProperty("given");
@@ -68,10 +73,10 @@ public sealed class ControlStatsTests
     }
 
     [Test]
-    public async Task LiveControlBursts_CountOnce_WithWeightedAverageAndPeakIntensity()
+    public async Task LiveControl_IsCountedSeparately_WithRecordedPeakIntensity()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statslive"),
-            TestHelper.UniqueEmail("statslive"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statslive"),
+            UniqueNames.Email("statslive"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Live");
         var now = DateTime.UtcNow;
 
@@ -93,8 +98,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Insert_RetriedWithSameIds_IsCountedOnce()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsretry"),
-            TestHelper.UniqueEmail("statsretry"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsretry"),
+            UniqueNames.Email("statsretry"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, userId, "Retry");
         ShockerControlLog[] logs = [Log(userId, shockerId, userId, DateTime.UtcNow, live: true)];
 
@@ -111,8 +116,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Insert_ForOwnerDeletedBeforeFlush_IsDropped()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsgone"),
-            TestHelper.UniqueEmail("statsgone"), Password);
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsgone"),
+            UniqueNames.Email("statsgone"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, userId, "Gone");
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
@@ -130,8 +135,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingShockers_KeepsTheirStats_CombinedIntoOneEntry()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsdel"),
-            TestHelper.UniqueEmail("statsdel"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsdel"),
+            UniqueNames.Email("statsdel"), Password);
         var shockerA = await CreateShocker(WebApplicationFactory, user.Id, "A");
         var shockerB = await CreateShocker(WebApplicationFactory, user.Id, "B");
         var kept = await CreateShocker(WebApplicationFactory, user.Id, "Kept");
@@ -168,10 +173,10 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingAController_KeepsTheirStats()
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsctlown"),
-            TestHelper.UniqueEmail("statsctlown"), Password);
-        var controllerId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsctl"),
-            TestHelper.UniqueEmail("statsctl"), Password);
+        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsctlown"),
+            UniqueNames.Email("statsctlown"), Password);
+        var controllerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsctl"),
+            UniqueNames.Email("statsctl"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, owner.Id, "Controlled");
 
         await Insert(WebApplicationFactory, Log(owner.Id, shockerId, controllerId, DateTime.UtcNow));
@@ -196,15 +201,15 @@ public sealed class ControlStatsTests
     [Test]
     public async Task DeletingTheOwner_DeletesTheirLogs_AndTheirStatsForControllers()
     {
-        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("statsownd"),
-            TestHelper.UniqueEmail("statsownd"), Password);
+        var ownerId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("statsownd"),
+            UniqueNames.Email("statsownd"), Password);
         var controller = await TestHelper.CreateAndLoginUser(WebApplicationFactory,
-            TestHelper.UniqueUsername("statsownctl"),
-            TestHelper.UniqueEmail("statsownctl"), Password);
+            UniqueNames.Username("statsownctl"),
+            UniqueNames.Email("statsownctl"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, ownerId, "Owned");
 
         await Insert(WebApplicationFactory,
-            Log(ownerId, shockerId, controller.Id, new DateTime(2026, 2, 1, 12, 0, 0, DateTimeKind.Utc)),
+            Log(ownerId, shockerId, controller.Id, MaterializedPast),
             Log(ownerId, shockerId, controller.Id, DateTime.UtcNow));
         await RefreshControlStats(WebApplicationFactory);
 
@@ -226,49 +231,51 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Stats_GroupsDaysInRequestedTimeZone_AndFiltersRange()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statstz"),
-            TestHelper.UniqueEmail("statstz"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statstz"),
+            UniqueNames.Email("statstz"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Tz");
+        var day = MaterializedPast.Date;
 
         await Insert(WebApplicationFactory,
-            // 23:00 UTC on Jan 1 is already Jan 2 in Berlin (UTC+1)
-            Log(user.Id, shockerId, user.Id, new DateTime(2026, 1, 1, 23, 0, 0, DateTimeKind.Utc)),
-            Log(user.Id, shockerId, user.Id, new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Utc)));
+            // 23:00 UTC is already the next day in Berlin, in summer (UTC+2) as in winter (UTC+1)
+            Log(user.Id, shockerId, user.Id, day.AddHours(23)),
+            Log(user.Id, shockerId, user.Id, day.AddDays(4).AddHours(12)));
         await RefreshControlStats(WebApplicationFactory);
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         using (var utc = await GetStats(client))
-            await Assert.That(Days(utc)).IsEquivalentTo(new[] { "2026-01-01", "2026-01-05" });
+            await Assert.That(Days(utc)).IsEquivalentTo(new[] { Date(day), Date(day.AddDays(4)) });
 
         using (var berlin = await GetStats(client, "?tz=Europe/Berlin"))
-            await Assert.That(Days(berlin)).IsEquivalentTo(new[] { "2026-01-02", "2026-01-05" });
+            await Assert.That(Days(berlin)).IsEquivalentTo(new[] { Date(day.AddDays(1)), Date(day.AddDays(4)) });
 
-        using (var ranged = await GetStats(client, "?tz=Europe/Berlin&from=2026-01-02&to=2026-01-02"))
-            await Assert.That(Days(ranged)).IsEquivalentTo(new[] { "2026-01-02" });
+        using (var ranged = await GetStats(client, $"?tz=Europe/Berlin&from={Date(day.AddDays(1))}&to={Date(day.AddDays(1))}"))
+            await Assert.That(Days(ranged)).IsEquivalentTo(new[] { Date(day.AddDays(1)) });
     }
 
     [Test]
     public async Task Stats_HalfHourOffsetTimeZone_SplitsDaysAtLocalMidnight()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statskol"),
-            TestHelper.UniqueEmail("statskol"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statskol"),
+            UniqueNames.Email("statskol"), Password);
         var shockerId = await CreateShocker(WebApplicationFactory, user.Id, "Kolkata");
+        var day = MaterializedPast.Date;
 
         await Insert(WebApplicationFactory,
-            // Midnight in Kolkata (UTC+5:30) is 18:30 UTC, in the middle of an hour
-            Log(user.Id, shockerId, user.Id, new DateTime(2026, 1, 1, 18, 15, 0, DateTimeKind.Utc)),
-            Log(user.Id, shockerId, user.Id, new DateTime(2026, 1, 1, 18, 45, 0, DateTimeKind.Utc)),
-            Log(user.Id, shockerId, user.Id, new DateTime(2026, 1, 1, 18, 50, 0, DateTimeKind.Utc)));
+            // Midnight in Kolkata (UTC+5:30, no DST) is 18:30 UTC, in the middle of an hour
+            Log(user.Id, shockerId, user.Id, day.AddHours(18).AddMinutes(15)),
+            Log(user.Id, shockerId, user.Id, day.AddHours(18).AddMinutes(45)),
+            Log(user.Id, shockerId, user.Id, day.AddHours(18).AddMinutes(50)));
         await RefreshControlStats(WebApplicationFactory);
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         using (var all = await GetStats(client, "?tz=Asia/Kolkata"))
-            await Assert.That(Days(all)).IsEquivalentTo(new[] { "2026-01-01", "2026-01-02" });
+            await Assert.That(Days(all)).IsEquivalentTo(new[] { Date(day), Date(day.AddDays(1)) });
 
-        using var secondDay = await GetStats(client, "?tz=Asia/Kolkata&from=2026-01-02");
-        await Assert.That(Days(secondDay)).IsEquivalentTo(new[] { "2026-01-02" });
+        using var secondDay = await GetStats(client, $"?tz=Asia/Kolkata&from={Date(day.AddDays(1))}");
+        await Assert.That(Days(secondDay)).IsEquivalentTo(new[] { Date(day.AddDays(1)) });
         await Assert.That(FindTotals(secondDay.RootElement.GetProperty("received").GetProperty("totals"), "Shock",
                 live: false)
             .GetProperty("count").GetInt64()).IsEqualTo(2);
@@ -277,8 +284,8 @@ public sealed class ControlStatsTests
     [Test]
     public async Task Stats_InvalidTimeZoneOrRange_Returns400()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("statsbad"),
-            TestHelper.UniqueEmail("statsbad"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("statsbad"),
+            UniqueNames.Email("statsbad"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var badTz = await client.GetAsync("/1/users/self/control-stats?tz=Not/AZone");
@@ -288,13 +295,13 @@ public sealed class ControlStatsTests
         await Assert.That(badRange.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
-    [Test]
-    public async Task Stats_Unauthenticated_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.GetAsync("/1/users/self/control-stats");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-    }
+    /// <summary>
+    /// Old enough to be materialized by <see cref="RefreshControlStats"/> and outside the refresh policy's 3 day
+    /// window, well within the logs' one year retention.
+    /// </summary>
+    private static DateTime MaterializedPast => DateTime.UtcNow.Date.AddDays(-30);
+
+    private static string Date(DateTime day) => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     private static async Task<JsonDocument> GetStats(HttpClient client, string query = "")
     {

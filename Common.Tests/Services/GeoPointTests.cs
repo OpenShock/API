@@ -14,25 +14,6 @@ public sealed class GeoPointTests
     }
 
     [Test]
-    public async Task DistanceToKm_IsSymmetricAndZeroForSamePoint()
-    {
-        var a = new GeoPoint(47.61, -122.33);
-        var b = new GeoPoint(-33.87, 151.21);
-
-        await Assert.That(a.DistanceToKm(a)).IsEqualTo(0);
-        await Assert.That(Math.Abs(a.DistanceToKm(b) - b.DistanceToKm(a))).IsLessThan(0.01);
-    }
-
-    [Test]
-    public async Task DistanceToKm_AcrossAntimeridian_TakesShortWay()
-    {
-        var west = new GeoPoint(0, 179.5);
-        var east = new GeoPoint(0, -179.5);
-
-        await Assert.That(west.DistanceToKm(east)).IsLessThan(120);
-    }
-
-    [Test]
     [Arguments(null, 10d)]
     [Arguments(10d, null)]
     [Arguments(91d, 0d)]

@@ -28,12 +28,31 @@ public sealed class AuditMetadataTests
         await Assert.That(unregistered).IsEmpty();
     }
 
+    // The discriminator is stored in the audit log's jsonb column, so renaming one orphans every existing row.
     [Test]
-    public async Task Discriminators_AreUnique()
+    public async Task Discriminators_AreUnchanged()
     {
-        var duplicates = Registrations.GroupBy(r => r.TypeDiscriminator).Where(g => g.Count() > 1).Select(g => g.Key).ToArray();
+        var expected = new Dictionary<Type, string>
+        {
+            [typeof(LoginMetadata)] = "login",
+            [typeof(UsernameChangedMetadata)] = "usernameChanged",
+            [typeof(EmailChangeRequestedMetadata)] = "emailChangeRequested",
+            [typeof(EmailChangedMetadata)] = "emailChanged",
+            [typeof(ApiTokenCreatedMetadata)] = "apiTokenCreated",
+            [typeof(ApiTokenDeletedMetadata)] = "apiTokenDeleted",
+            [typeof(OAuthConnectedMetadata)] = "oauthConnected",
+            [typeof(OAuthDisconnectedMetadata)] = "oauthDisconnected",
+            [typeof(AccountDeactivatedMetadata)] = "accountDeactivated",
+            [typeof(AutomationTokenCreatedMetadata)] = "automationTokenCreated",
+            [typeof(AutomationTokenUpdatedMetadata)] = "automationTokenUpdated",
+            [typeof(AutomationTokenRotatedMetadata)] = "automationTokenRotated",
+            [typeof(AutomationTokenDeletedMetadata)] = "automationTokenDeleted",
+            [typeof(AutomationTokenUsedMetadata)] = "automationTokenUsed",
+        };
 
-        await Assert.That(duplicates).IsEmpty();
+        var actual = Registrations.Select(r => $"{r.DerivedType.Name}={r.TypeDiscriminator}").Order().ToArray();
+
+        await Assert.That(actual).IsEquivalentTo(expected.Select(kv => $"{kv.Key.Name}={kv.Value}").Order().ToArray());
     }
 
     [Test]

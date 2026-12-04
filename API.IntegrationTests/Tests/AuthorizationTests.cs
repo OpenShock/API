@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -14,6 +15,8 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// </summary>
 public sealed class AuthorizationTests
 {
+    private const string Password = "SecurePassword123#";
+
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
@@ -22,6 +25,7 @@ public sealed class AuthorizationTests
     [Test]
     [Arguments("/1/devices")]
     [Arguments("/1/shockers/shared")]
+    [Arguments("/1/shares/links")]
     [Arguments("/1/tokens")]
     [Arguments("/1/sessions/self")]
     [Arguments("/1/users/self")]
@@ -35,41 +39,54 @@ public sealed class AuthorizationTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
-    [Test]
-    public async Task ProtectedPostEndpoint_NoAuth_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync("/1/devices", null);
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-    }
-
     // --- API Token on session-only endpoints ---
 
     [Test]
-    public async Task ApiToken_OnSessionOnlyEndpoint_Returns401()
+    [Arguments("GET", "/1/sessions/self")]
+    [Arguments("GET", "/1/account/profile")]
+    [Arguments("POST", "/1/tokens")]
+    public async Task ApiToken_OnSessionOnlyEndpoint_Returns401(string method, string url)
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "apitoksess", "apitoksess@test.org", "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "SessionOnlyTest");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("apitoksess"), UniqueNames.Email("apitoksess"), Password);
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "SessionOnlyTest", [.. Enum.GetValues<PermissionType>()]);
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
-        // Sessions endpoint requires UserSessionCookie only
-        var response = await client.GetAsync("/1/sessions/self");
+        using var request = new HttpRequestMessage(new HttpMethod(method), url);
+        if (method == "POST")
+        {
+            request.Content = TestHelper.JsonContent(new { name = "MintedByToken", permissions = new[] { "shockers.use" } });
+        }
+        var response = await client.SendAsync(request);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.ApiTokens.AnyAsync(t => t.UserId == userId && t.Id != tokenId)).IsFalse();
     }
 
-    // --- Session cookie on hub-only endpoint ---
+    // --- Credentials of the wrong kind ---
 
     [Test]
     public async Task SessionCookie_OnHubOnlyEndpoint_Returns401()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "sesshub", "sesshub@test.org", "SecurePassword123#");
+        var user = await CreateUser("sesshub");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         // Device self endpoint requires HubToken
         var response = await client.GetAsync("/1/device/self");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+    }
+
+    [Test]
+    public async Task HubToken_OnSessionOnlyEndpoint_Returns401()
+    {
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("hubwrong"), UniqueNames.Email("hubwrong"), Password);
+        var (_, hubToken) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, userId, "WrongHub");
+        using var client = TestHelper.CreateHubTokenClient(WebApplicationFactory, hubToken);
+
+        // Tokens endpoint requires UserSessionCookie, not HubToken
+        var response = await client.GetAsync("/1/tokens");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
@@ -79,8 +96,8 @@ public sealed class AuthorizationTests
     [Test]
     public async Task CrossUser_CannotSeeOtherUsersDevices()
     {
-        var user1 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isoown1", "isoown1@test.org", "SecurePassword123#");
-        var user2 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isoown2", "isoown2@test.org", "SecurePassword123#");
+        var user1 = await CreateUser("isoown1");
+        var user2 = await CreateUser("isoown2");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user1.Id, "PrivateHub");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user2.SessionToken);
 
@@ -92,8 +109,8 @@ public sealed class AuthorizationTests
     [Test]
     public async Task CrossUser_CannotEditOtherUsersDevices()
     {
-        var user1 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isoedit1", "isoedit1@test.org", "SecurePassword123#");
-        var user2 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isoedit2", "isoedit2@test.org", "SecurePassword123#");
+        var user1 = await CreateUser("isoedit1");
+        var user2 = await CreateUser("isoedit2");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user1.Id, "SecureHub");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user2.SessionToken);
 
@@ -103,19 +120,21 @@ public sealed class AuthorizationTests
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(await GetDeviceName(deviceId)).IsEqualTo("SecureHub");
     }
 
     [Test]
     public async Task CrossUser_CannotDeleteOtherUsersDevices()
     {
-        var user1 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isodel1", "isodel1@test.org", "SecurePassword123#");
-        var user2 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isodel2", "isodel2@test.org", "SecurePassword123#");
+        var user1 = await CreateUser("isodel1");
+        var user2 = await CreateUser("isodel2");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user1.Id, "ProtectedHub");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user2.SessionToken);
 
         var response = await client.DeleteAsync($"/1/devices/{deviceId}");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(await GetDeviceName(deviceId)).IsEqualTo("ProtectedHub");
     }
 
     // --- Cross-user isolation: tokens ---
@@ -123,8 +142,8 @@ public sealed class AuthorizationTests
     [Test]
     public async Task CrossUser_CannotSeeOtherUsersTokens()
     {
-        var user1 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isotok1", "isotok1@test.org", "SecurePassword123#");
-        var user2 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "isotok2", "isotok2@test.org", "SecurePassword123#");
+        var user1 = await CreateUser("isotok1");
+        var user2 = await CreateUser("isotok2");
 
         // Create a token for user1 via authenticated client
         using var client1 = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user1.SessionToken);
@@ -149,12 +168,15 @@ public sealed class AuthorizationTests
     // token's permissions must bind even when a valid session cookie rides along.
 
     [Test]
-    public async Task SessionCookieAndRestrictedApiToken_TokenPermissionMissing_Returns403()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SessionCookieAndRestrictedApiToken_TokenPermissionMissing_Returns403(bool cookieOfAnotherUser)
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "combown", "combown@test.org", "SecurePassword123#");
+        var owner = await CreateUser("combown");
+        var cookieUser = cookieOfAnotherUser ? await CreateUser("combxoth") : owner;
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id, "ComboHub");
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "NoDevicesEdit", [PermissionType.Shockers_Use]);
-        using var client = CreateSessionAndApiTokenClient(owner.SessionToken, rawToken);
+        using var client = CreateSessionAndApiTokenClient(cookieUser.SessionToken, rawToken);
 
         var response = await client.PatchAsync($"/1/devices/{deviceId}", TestHelper.JsonContent(new { name = "Renamed" }));
 
@@ -163,28 +185,17 @@ public sealed class AuthorizationTests
     }
 
     [Test]
-    public async Task OtherUsersSessionCookieAndRestrictedApiToken_TokenPermissionMissing_Returns403()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SessionCookieAndPermittedApiToken_ActsAsTheTokensOwner(bool cookieOfAnotherUser)
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "combxown", "combxown@test.org", "SecurePassword123#");
-        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "combxoth", "combxoth@test.org", "SecurePassword123#");
-        var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id, "ComboCrossHub");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "NoDevicesEdit", [PermissionType.Shockers_Use]);
-        using var client = CreateSessionAndApiTokenClient(other.SessionToken, rawToken);
-
-        var response = await client.PatchAsync($"/1/devices/{deviceId}", TestHelper.JsonContent(new { name = "Renamed" }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
-        await Assert.That(await GetDeviceName(deviceId)).IsEqualTo("ComboCrossHub");
-    }
-
-    [Test]
-    public async Task SessionCookieAndPermittedApiToken_Returns200()
-    {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "combok", "combok@test.org", "SecurePassword123#");
+        var owner = await CreateUser("combok");
+        var cookieUser = cookieOfAnotherUser ? await CreateUser("combokoth") : owner;
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id, "ComboOkHub");
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "DevicesEdit", [PermissionType.Devices_Edit]);
-        using var client = CreateSessionAndApiTokenClient(owner.SessionToken, rawToken);
+        using var client = CreateSessionAndApiTokenClient(cookieUser.SessionToken, rawToken);
 
+        // The device belongs to the token's owner, so this only finds it when the token's owner is the acting user.
         var response = await client.PatchAsync($"/1/devices/{deviceId}", TestHelper.JsonContent(new { name = "Renamed" }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -194,7 +205,7 @@ public sealed class AuthorizationTests
     [Test]
     public async Task SessionCookieAndApiTokenWithoutDevicesAuth_DoesNotExposeHubToken()
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "combauth", "combauth@test.org", "SecurePassword123#");
+        var owner = await CreateUser("combauth");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id, "ComboAuthHub");
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "NoDevicesAuth", [PermissionType.Devices_Edit]);
         using var client = CreateSessionAndApiTokenClient(owner.SessionToken, rawToken);
@@ -206,6 +217,21 @@ public sealed class AuthorizationTests
         var token = doc.RootElement.GetProperty("data").GetProperty("token");
         await Assert.That(token.ValueKind).IsEqualTo(JsonValueKind.Null);
     }
+
+    // --- Invalid session token ---
+
+    [Test]
+    public async Task InvalidSessionToken_Returns401()
+    {
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, "totally-invalid-session-token-abc123");
+
+        var response = await client.GetAsync("/1/devices");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+    }
+
+    private Task<AuthenticatedUser> CreateUser(string prefix) =>
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
 
     private HttpClient CreateSessionAndApiTokenClient(string sessionToken, string apiToken)
     {
@@ -219,17 +245,5 @@ public sealed class AuthorizationTests
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
         return await db.Devices.Where(x => x.Id == deviceId).Select(x => x.Name).SingleAsync();
-    }
-
-    // --- Invalid session token ---
-
-    [Test]
-    public async Task InvalidSessionToken_Returns401()
-    {
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, "totally-invalid-session-token-abc123");
-
-        var response = await client.GetAsync("/1/devices");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 }

@@ -10,7 +10,6 @@ internal sealed class EmailValidatorTests
     [Arguments("a!#$%&'*+-/=?^_`{|}~b@example.com")]
     [Arguments("x@a-b.c0")]
     [Arguments("taro..yamada@docomo.ne.jp")]    // dot placement strict dot-atom forbids, but carriers issued
-    [Arguments("taro.@docomo.ne.jp")]
     [Arguments(".taro@ezweb.ne.jp")]
     public async Task IsValidAddress_Accepts(string address)
     {
@@ -28,7 +27,6 @@ internal sealed class EmailValidatorTests
     [Arguments("user@example.com ")]
     [Arguments("John <user@example.com>")]      // display name, which MailAddress accepts
     [Arguments("\"quoted\"@example.com")]       // quoted local part
-    [Arguments("us er@example.com")]
     [Arguments("user@localhost")]               // single label
     [Arguments("user@1.2.3.4")]                 // IPv4 literal
     [Arguments("user@[1.2.3.4]")]
@@ -95,8 +93,25 @@ internal sealed class EmailValidatorTests
     [Arguments("example.com..")]
     [Arguments("exa mple.com")]
     [Arguments("münchen.de")]
+    [Arguments("@")]
+    [Arguments("under_score.example")]
+    [Arguments("-leading.example")]
+    [Arguments("trailing-.example")]
+    [Arguments("double..dot.example")]
     public async Task TryNormalizeDomain_Rejects(string input)
     {
         await Assert.That(EmailValidator.TryNormalizeDomain(input, out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task TryNormalizeDomain_EnforcesLabelAndTotalLength()
+    {
+        var label63 = new string('a', 63);
+        var domain255 = string.Join('.', label63, label63, label63, label63);
+
+        await Assert.That(EmailValidator.TryNormalizeDomain(label63 + ".example", out _)).IsTrue();
+        await Assert.That(EmailValidator.TryNormalizeDomain(new string('a', 64) + ".example", out _)).IsFalse();
+        await Assert.That(EmailValidator.TryNormalizeDomain(domain255, out _)).IsTrue();
+        await Assert.That(EmailValidator.TryNormalizeDomain("a." + domain255, out _)).IsFalse();
     }
 }

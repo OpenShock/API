@@ -1,19 +1,15 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.Cron.IntegrationTests.Tests;
 
 /// <summary>
-/// Runs the delivery job's actual claim query (<see cref="EmailOutboxQueries.DueForDelivery"/>, the single
-/// source of truth the job uses) against real Postgres via the Cron host's own pooled context - the same
-/// registration + enum-mapping path that runs in production. Guards the raw SQL (table/column names, the
-/// email_status enum, LIMIT, FOR UPDATE SKIP LOCKED, SELECT * materialization) so a schema rename breaks
-/// this test rather than only surfacing in the Cron host at runtime.
+/// Which rows the delivery job's claim query (<see cref="EmailOutboxQueries.DueForDelivery"/>) picks up, run as
+/// the job runs it: through the Cron host's pooled context, inside a transaction.
 /// </summary>
-// Serialized with EmailOutboxDeliveryTests: both share the session Postgres, and the delivery job
-// claims due rows under FOR UPDATE (oldest-first). Running concurrently, that lock makes this test's
-// FOR UPDATE SKIP LOCKED read skip its own (oldest) row. The shared key removes that window.
+// A delivery run in another class would claim or lock these rows first
 [NotInParallel("email-outbox")]
 public sealed class EmailOutboxQueryTests
 {
@@ -21,30 +17,49 @@ public sealed class EmailOutboxQueryTests
     public required CronApplicationFactory Factory { get; init; }
 
     [Test]
-    public async Task DueForDelivery_RunsTheJobsRawSql_AgainstTheRealSchema()
+    public async Task DueForDelivery_ClaimsDuePendingAndLapsedSending_OldestFirst_NotFutureOrTerminal()
     {
-        var recipient = $"outbox-claim-sql-{Guid.CreateVersion7():N}@test.org";
+        var recipient = UniqueNames.Email("outbox-claim");
+        var now = DateTime.UtcNow;
 
-        Guid id;
-        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        var duePending = await SeedAsync(recipient, EmailStatus.Pending, now - TimeSpan.FromMinutes(10));
+        var lapsedSending = await SeedAsync(recipient, EmailStatus.Sending, now - TimeSpan.FromMinutes(5));
+        await SeedAsync(recipient, EmailStatus.Pending, now + TimeSpan.FromHours(1)); // scheduled retry, not yet due
+        await SeedAsync(recipient, EmailStatus.Sending, now + TimeSpan.FromHours(1)); // lease still held
+        await SeedAsync(recipient, EmailStatus.Sent, now - TimeSpan.FromMinutes(5));
+        await SeedAsync(recipient, EmailStatus.Failed, now - TimeSpan.FromMinutes(5));
+        await SeedAsync(recipient, EmailStatus.Skipped, now - TimeSpan.FromMinutes(5));
+
+        try
         {
-            var message = EmailOutboxMessage.Create(
-                EmailType.PasswordReset, recipient, "Claim",
-                new Dictionary<string, string> { ["k"] = "v" });
-            // Dated well into the past so it sorts first and the global LIMIT can never exclude it.
-            message.NextAttemptAt = DateTime.UtcNow - TimeSpan.FromDays(1);
-            db.EmailOutbox.Add(message);
-            await db.SaveChangesAsync();
-            id = message.Id;
+            await using var scope = Factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+
+            var claimed = await db.EmailOutbox.DueForDelivery(1000).ToListAsync();
+
+            var ours = claimed.Where(m => m.Recipient == recipient).Select(m => m.Id).ToArray();
+            await Assert.That(ours.Length).IsEqualTo(2);
+            await Assert.That(ours[0]).IsEqualTo(duePending);
+            await Assert.That(ours[1]).IsEqualTo(lapsedSending);
         }
+        finally
+        {
+            await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
+            await db.EmailOutbox.Where(m => m.Recipient == recipient).ExecuteDeleteAsync();
+        }
+    }
 
-        // Resolve the pooled OpenShockContext exactly as the Cron delivery job does (DI-injected) so this
-        // covers the same registration + enum-mapping path that runs in production.
-        using var scope = Factory.Services.CreateScope();
-        var db2 = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-
-        var claimed = await db2.EmailOutbox.DueForDelivery(1).ToListAsync();
-
-        await Assert.That(claimed.Any(m => m.Id == id)).IsTrue();
+    private async Task<Guid> SeedAsync(string recipient, EmailStatus status, DateTime nextAttemptAt)
+    {
+        await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
+        var message = EmailOutboxMessage.Create(
+            EmailType.PasswordReset, recipient, "Claim",
+            new Dictionary<string, string> { ["k"] = "v" });
+        message.Status = status;
+        message.NextAttemptAt = nextAttemptAt;
+        db.EmailOutbox.Add(message);
+        await db.SaveChangesAsync();
+        return message.Id;
     }
 }

@@ -92,22 +92,6 @@ public sealed class SessionService : ISessionService
         await _loginSessions.UpdateAsync(session, ttl);
     }
 
-    public async Task<bool> DeleteSessionByTokenAsync(string sessionToken)
-    {
-        // Only hash new tokens, old ones are 64 chars long
-        if (sessionToken.Length == AuthConstants.GeneratedTokenLength)
-        {
-            sessionToken = HashingUtils.HashToken(sessionToken);
-        }
-        
-        var session = await _loginSessions.FindByIdAsync(sessionToken);
-        if (session is null) return false;
-
-        await _loginSessions.DeleteAsync(session);
-        await _redisPubService.SendSessionRevoked(session.Id);
-        return true;
-    }
-
     public async Task<bool> DeleteSessionByIdAsync(Guid sessionId)
     {
         var session = await _loginSessions.FirstOrDefaultAsync(x => x.PublicId == sessionId);

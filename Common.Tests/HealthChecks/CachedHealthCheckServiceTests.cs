@@ -45,6 +45,7 @@ public sealed class CachedHealthCheckServiceTests
 
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
+        public bool ReceivedPredicate { get; private set; }
 
         public CountingHealthCheckService(HealthReport report, TimeSpan delay = default)
         {
@@ -56,6 +57,7 @@ public sealed class CachedHealthCheckServiceTests
             CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _calls);
+            if (predicate is not null) ReceivedPredicate = true;
             if (_delay > TimeSpan.Zero) await Task.Delay(_delay, cancellationToken);
 
             return _report;
@@ -138,7 +140,7 @@ public sealed class CachedHealthCheckServiceTests
     }
 
     [Test]
-    public async Task CheckHealth_DifferentPredicates_ShareOneRun()
+    public async Task CheckHealth_DifferentPredicates_ShareOneFullRun()
     {
         var inner = new CountingHealthCheckService(
             Report(("database", HealthStatus.Healthy), ("scratch", HealthStatus.Healthy)));
@@ -151,6 +153,8 @@ public sealed class CachedHealthCheckServiceTests
         await cached.CheckHealthAsync(null);
 
         await Assert.That(inner.Calls).IsEqualTo(1);
+        // The cold call came with a predicate, but the cached run has to be the full one.
+        await Assert.That(inner.ReceivedPredicate).IsFalse();
     }
 
     // --- wiring ---
