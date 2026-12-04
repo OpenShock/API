@@ -4,7 +4,7 @@ public static class AuthConstants
 {
     public const string UserSessionCookieName = "openShockSession";
     public const string SignupBrowserCookieName = "openShockSignupBrowser";
-    public const string SignupBrowserSecureCookieName = "__Host-openShockSignupBrowser";
+    public const string SignupBrowserSecureCookieName = "__Host-" + SignupBrowserCookieName;
     public const string UserSessionHeaderName = "OpenShockSession";
     public const string ApiTokenHeaderName = "OpenShockToken";
     public const string HubTokenHeaderName = "DeviceToken";
