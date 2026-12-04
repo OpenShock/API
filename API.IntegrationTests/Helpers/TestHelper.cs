@@ -8,6 +8,7 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 using OpenShock.Internal.Common.Utils;
 
 namespace OpenShock.API.IntegrationTests.Helpers;
@@ -177,21 +178,13 @@ public static class TestHelper
     /// Generates a unique recipient address so per-test Mailpit lookups never collide with other
     /// tests' emails. Format: <c>{prefix}-{8hex}@test.org</c>.
     /// </summary>
-    public static string UniqueEmail(string prefix)
-    {
-        var suffix = Guid.NewGuid().ToString("N")[..8];
-        return $"{prefix}-{suffix}@test.org";
-    }
+    public static string UniqueEmail(string prefix) => UniqueNames.Email(prefix);
 
     /// <summary>
     /// Generates a unique username so concurrent tests in the same session never collide on the
     /// users.name unique index.
     /// </summary>
-    public static string UniqueUsername(string prefix)
-    {
-        var suffix = Guid.NewGuid().ToString("N")[..8];
-        return ($"{prefix}{suffix}").ToLowerInvariant();
-    }
+    public static string UniqueUsername(string prefix) => UniqueNames.Username(prefix);
 }
 
 public sealed record AuthenticatedUser(Guid Id, string Username, string Email, string SessionToken);

@@ -21,7 +21,7 @@ public sealed class AdminUsersViewTests
     [Test]
     public async Task PasswordHashType_ForPasswordUser_MapsToBCrypt()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "adminviewbcrypt", "adminviewbcrypt@test.org", "SecurePassword123#");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("adminviewbcrypt"), TestHelper.UniqueEmail("adminviewbcrypt"), "SecurePassword123#");
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -43,8 +43,8 @@ public sealed class AdminUsersViewTests
         db.Users.Add(new User
         {
             Id = userId,
-            Name = "adminviewoauth",
-            Email = "adminviewoauth@test.org",
+            Name = TestHelper.UniqueUsername("adminviewoauth"),
+            Email = TestHelper.UniqueEmail("adminviewoauth"),
             PasswordHash = null,
             ActivatedAt = DateTime.UtcNow
         });

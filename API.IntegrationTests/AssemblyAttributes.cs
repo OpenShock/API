@@ -1,10 +1,10 @@
 using OpenShock.API.IntegrationTests;
+using OpenShock.IntegrationTests.Shared;
 using TUnit.Core.Interfaces;
 
-// Allow up to 5 minutes per test — integration tests can be slow in CI when Docker images
-// are cold-pulled and EF migrations run for the first time. The execution timer in TUnit
-// may include class-data-source initialization time for the first test that uses the factory.
-[assembly: Timeout(5 * 60_000)]
+// The containers are started (and images pulled) by the session hook below, not by the first test, so this
+// only has to cover a test's own work, including the first boot of a shared host.
+[assembly: Timeout(120_000)]
 
 // Limit parallel test execution to avoid thread pool starvation on CI runners.
 // BCrypt password hashing in login/signup endpoints is synchronous and CPU-bound;
@@ -18,7 +18,7 @@ public sealed record CiSafeParallelLimit : IParallelLimit
     public int Limit => Math.Max(Environment.ProcessorCount * 2, 8);
 }
 
-public static class ThreadPoolSetup
+public static class TestSessionSetup
 {
     // Running tests block on the shared host's boot, which connects to Redis synchronously and needs a free thread
     [Before(TestSession)]
@@ -27,4 +27,10 @@ public static class ThreadPoolSetup
         ThreadPool.GetMinThreads(out var workerThreads, out var completionPortThreads);
         ThreadPool.SetMinThreads(Math.Max(workerThreads, new CiSafeParallelLimit().Limit * 2), completionPortThreads);
     }
+
+    // Cold image pulls and the first migration run can take minutes on CI
+    [Before(TestSession)]
+    [Timeout(15 * 60_000)]
+    public static Task WarmUpContainers(CancellationToken cancellationToken) =>
+        Task.WhenAll(PostgresFixture.WarmUpAsync(), RedisFixture.WarmUpAsync()).WaitAsync(cancellationToken);
 }

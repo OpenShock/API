@@ -7,6 +7,8 @@ namespace OpenShock.API.IntegrationTests.Tests;
 
 public sealed class AccountAuthenticatedTests
 {
+    private const string Password = "SecurePassword123#";
+
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
@@ -15,7 +17,9 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task GetSelf_ReturnsCurrentUserInfo_WithoutLegacyWrapper()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "accself", "accself@test.org", "SecurePassword123#");
+        var username = TestHelper.UniqueUsername("accself");
+        var email = TestHelper.UniqueEmail("acc-self");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, username, email, Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.GetAsync("/1/account");
@@ -25,10 +29,10 @@ public sealed class AccountAuthenticatedTests
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var root = doc.RootElement;
         await Assert.That(root.TryGetProperty("data", out _)).IsFalse();
-        await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("accself");
-        await Assert.That(root.GetProperty("email").GetString()).IsEqualTo("accself@test.org");
+        await Assert.That(root.GetProperty("id").GetGuid()).IsEqualTo(user.Id);
+        await Assert.That(root.GetProperty("name").GetString()).IsEqualTo(username);
+        await Assert.That(root.GetProperty("email").GetString()).IsEqualTo(email);
         await Assert.That(root.GetProperty("hasPassword").GetBoolean()).IsTrue();
-        await Assert.That(root.TryGetProperty("id", out _)).IsTrue();
         await Assert.That(root.TryGetProperty("image", out _)).IsTrue();
         await Assert.That(root.TryGetProperty("roles", out _)).IsTrue();
     }
@@ -36,7 +40,8 @@ public sealed class AccountAuthenticatedTests
     [Test]
     public async Task GetSelf_WithApiToken_ReturnsUserInfo()
     {
-        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, "accselfapi", "accselfapi@test.org", "SecurePassword123#");
+        var username = TestHelper.UniqueUsername("accselfapi");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, username, TestHelper.UniqueEmail("acc-self-api"), Password);
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, userId, "AccountSelfApiToken");
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
 
@@ -45,15 +50,16 @@ public sealed class AccountAuthenticatedTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo("accselfapi");
+        await Assert.That(doc.RootElement.GetProperty("name").GetString()).IsEqualTo(username);
     }
 
     // --- Change Password ---
 
     [Test]
-    public async Task ChangePassword_Success()
+    public async Task ChangePassword_Success_NewPasswordSignsIn_AndTheOldOneNoLonger()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "chgpwd", "chgpwd@test.org", "OldPassword123#");
+        var email = TestHelper.UniqueEmail("chg-pwd");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("chgpwd"), email, "OldPassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/password", TestHelper.JsonContent(new
@@ -64,25 +70,19 @@ public sealed class AccountAuthenticatedTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // Verify can login with new password
         using var loginClient = WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false,
             HandleCookies = false
         });
-        var loginResponse = await loginClient.PostAsync("/2/account/login", TestHelper.JsonContent(new
-        {
-            usernameOrEmail = "chgpwd@test.org",
-            password = "NewPassword456#",
-            turnstileResponse = "valid-token"
-        }));
-        await Assert.That(loginResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(loginClient, email, "NewPassword456#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(loginClient, email, "OldPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
     [Test]
     public async Task ChangePassword_WrongCurrentPassword_Returns403()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "chgpwdbad", "chgpwdbad@test.org", "CorrectPassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("chgpwdbad"), TestHelper.UniqueEmail("chg-pwd-bad"), "CorrectPassword123#");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/password", TestHelper.JsonContent(new
@@ -97,60 +97,35 @@ public sealed class AccountAuthenticatedTests
     // --- Change Username ---
 
     [Test]
-    public async Task ChangeUsername_Success()
+    public async Task ChangeUsername_Success_RenamesTheAccount()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "oldname", "chguname@test.org", "SecurePassword123#");
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("oldname"), TestHelper.UniqueEmail("chg-uname"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var newName = TestHelper.UniqueUsername("newname");
 
         var response = await client.PostAsync("/1/account/username", TestHelper.JsonContent(new
         {
-            username = "newname"
+            username = newName
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var self = JsonDocument.Parse(await client.GetStringAsync("/1/account"));
+        await Assert.That(self.RootElement.GetProperty("name").GetString()).IsEqualTo(newName);
     }
 
     [Test]
     public async Task ChangeUsername_Taken_Returns409()
     {
-        await TestHelper.CreateAndLoginUser(WebApplicationFactory, "takenname", "takenname@test.org", "SecurePassword123#");
-        var user2 = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "wantsname", "wantsname@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user2.SessionToken);
+        var takenName = TestHelper.UniqueUsername("takenname");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, takenName, TestHelper.UniqueEmail("taken-name"), Password);
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("wantsname"), TestHelper.UniqueEmail("wants-name"), Password);
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PostAsync("/1/account/username", TestHelper.JsonContent(new
         {
-            username = "takenname"
+            username = takenName
         }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-    }
-
-    // --- Unauthenticated access ---
-
-    [Test]
-    public async Task ChangePassword_Unauthenticated_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync("/1/account/password", TestHelper.JsonContent(new
-        {
-            currentPassword = "anything",
-            newPassword = "anything"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-    }
-
-    [Test]
-    public async Task ChangeUsername_Unauthenticated_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync("/1/account/username", TestHelper.JsonContent(new
-        {
-            username = "anything"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 }

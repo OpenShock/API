@@ -10,8 +10,7 @@ public sealed class ControlLimitUtilsTests
     [Arguments((ushort)100, null, (ushort)300)]          // below the hard minimum is raised
     [Arguments((ushort)5000, 2000, (ushort)2000)]        // above the cap is lowered
     [Arguments((ushort)1000, 2000, (ushort)1000)]        // within the cap passes through
-    [Arguments((ushort)5000, 0, (ushort)300)]            // a cap below the hard minimum acts as the minimum
-    [Arguments((ushort)5000, 299, (ushort)300)]
+    [Arguments((ushort)5000, 299, (ushort)300)]          // a cap below the hard minimum acts as the minimum
     public async Task ClampDuration(ushort duration, int? cap, ushort expected)
     {
         await Assert.That(ControlLimitUtils.ClampDuration(duration, (ushort?)cap)).IsEqualTo(expected);

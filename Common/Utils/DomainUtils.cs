@@ -52,20 +52,6 @@ public static class DomainUtils
     }
 
     /// <summary>
-    /// Returns true if <paramref name="host"/> ends with <paramref name="cookieDomain"/> on a label boundary.
-    /// Accepts cookie domains with an optional leading '.' (ignored).
-    /// Both must be valid domains (after normalizing the cookie domain).
-    /// </summary>
-    public static bool HostMatchesCookieDomain(ReadOnlySpan<char> host, ReadOnlySpan<char> cookieDomain)
-    {
-        cookieDomain = RemoveLeadingDot(cookieDomain);
-        
-        if (!IsValidDomain(host) || !IsValidDomain(cookieDomain)) return false;
-        
-        return HostMatchesCookieDomainCore(host, cookieDomain);
-    }
-
-    /// <summary>
     /// Picks the most specific matching cookie domain (most labels) from a comma-separated list.
     /// Accepts items with an optional leading '.' and optional ASCII whitespace around them.
     /// </summary>

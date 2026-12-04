@@ -356,17 +356,6 @@ public static class OpenShockServiceHelper
                 return;
             }
 
-            // If the request resolved an automation token granting RateLimit, skip every limiter on it.
-            // Selectors are sync and the AutomationTokenMiddleware (which runs before UseRateLimiter)
-            // has already populated HttpContext.Items, so this is just a dictionary lookup.
-            static RateLimitPartition<string>? TryBypass(HttpContext ctx)
-            {
-                var bypass = ctx.GetResolvedAutomationToken();
-                return bypass is not null && bypass.Types.Contains(AutomationTokenType.RateLimit)
-                    ? RateLimitPartition.GetNoLimiter($"automation-token-{bypass.Id}")
-                    : null;
-            }
-
             options.OnRejected = async (context, cancellationToken) =>
             {
                 var logger = context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
@@ -393,60 +382,14 @@ public static class OpenShockServiceHelper
 
             // Global fallback limiter
             // Fixed window at 10k requests allows 20k bursts if burst occurs at window boundary
-            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-            {
-                if (TryBypass(context) is { } bypassPartition) return bypassPartition;
-
-                var user = context.User;
-                var userId = user.FindFirstValue(ClaimTypes.NameIdentifier);
-                if (string.IsNullOrEmpty(userId))
-                {
-                    var ip = context.GetRemoteIP();
-                    if (IPAddress.IsLoopback(ip)) return RateLimitPartition.GetNoLimiter("ip-loopback-nolimit");
-
-                    return RateLimitPartition.GetSlidingWindowLimiter($"ip-{ip}", _ =>
-                        new SlidingWindowRateLimiterOptions
-                        {
-                            PermitLimit = 1000,
-                            Window = TimeSpan.FromMinutes(1),
-                            SegmentsPerWindow = 6,
-                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-                            QueueLimit = 100
-                        });
-                }
-
-                if (user.HasClaim(claim => claim is { Type: ClaimTypes.Role, Value: "Admin" or "System" }))
-                    return RateLimitPartition.GetNoLimiter("privileged-nolimit");
-
-                return RateLimitPartition.GetSlidingWindowLimiter($"user-{userId}", _ =>
-                    new SlidingWindowRateLimiterOptions
-                    {
-                        PermitLimit = 120,
-                        Window = TimeSpan.FromMinutes(1),
-                        SegmentsPerWindow = 6,
-                        // No queue: this limiter runs after authentication, so a queued request would
-                        // still execute, seconds later, with a session or API token that may have been
-                        // revoked while it waited. Over the limit means 429, now.
-                        QueueLimit = 0
-                    });
-            });
+            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(RateLimitPartitions.Global);
 
             // Authentication endpoints limiter
-            options.AddPolicy("auth", context =>
-            {
-                if (TryBypass(context) is { } bypassPartition) return bypassPartition;
-
-                var ip = context.GetRemoteIP().ToString();
-                return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions
-                {
-                    PermitLimit = 10,
-                    Window = TimeSpan.FromMinutes(1)
-                });
-            });
+            options.AddPolicy("auth", RateLimitPartitions.Auth);
 
             // Token reporting endpoint concurrency limiter
             options.AddPolicy("token-reporting", context =>
-                TryBypass(context) ??
+                RateLimitPartitions.TryBypass(context) ??
                 RateLimitPartition.GetConcurrencyLimiter("token-reporting", _ => new ConcurrencyLimiterOptions
                 {
                     PermitLimit = 5,
@@ -456,7 +399,7 @@ public static class OpenShockServiceHelper
 
             // Log fetching endpoint concurrency limiter
             options.AddPolicy("shocker-logs", context =>
-                TryBypass(context) ??
+                RateLimitPartitions.TryBypass(context) ??
                 RateLimitPartition.GetConcurrencyLimiter("shocker-logs", _ => new ConcurrencyLimiterOptions
                 {
                     PermitLimit = 10,
@@ -468,7 +411,7 @@ public static class OpenShockServiceHelper
 
             // Control stats aggregate a user's whole history, so cap how many run at once
             options.AddPolicy("control-stats", context =>
-                TryBypass(context) ??
+                RateLimitPartitions.TryBypass(context) ??
                 RateLimitPartition.GetConcurrencyLimiter("control-stats", _ => new ConcurrencyLimiterOptions
                 {
                     PermitLimit = 10,

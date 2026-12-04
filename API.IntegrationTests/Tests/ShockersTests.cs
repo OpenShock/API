@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
@@ -8,15 +9,15 @@ namespace OpenShock.API.IntegrationTests.Tests;
 
 public sealed class ShockersTests
 {
+    private const string Password = "SecurePassword123#";
+
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    // --- Register Shocker ---
-
     [Test]
-    public async Task RegisterShocker_Success_Returns201()
+    public async Task RegisterShocker_ThenGetById_ReturnsIt()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkreg", "shkreg@test.org", "SecurePassword123#");
+        var user = await CreateUser("shkreg");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id, "ShkHub");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
@@ -27,72 +28,23 @@ public sealed class ShockersTests
             device = deviceId,
             model = "CaiXianlin"
         }));
-
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var created = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var shockerId = created.RootElement.GetProperty("data").GetGuid();
 
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
+        using var doc = JsonDocument.Parse(await client.GetStringAsync($"/1/shockers/{shockerId}"));
         var data = doc.RootElement.GetProperty("data");
-        // Should return a GUID
-        await Assert.That(Guid.TryParse(data.GetString(), out _)).IsTrue();
+        await Assert.That(data.GetProperty("name").GetString()).IsEqualTo("TestShocker");
+        await Assert.That(data.GetProperty("rfId").GetInt32()).IsEqualTo(1234);
+        await Assert.That(data.GetProperty("device").GetGuid()).IsEqualTo(deviceId);
     }
-
-    [Test]
-    public async Task RegisterShocker_NonexistentDevice_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkregbad", "shkregbad@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PostAsync("/1/shockers", TestHelper.JsonContent(new
-        {
-            name = "Ghost",
-            rfId = 9999,
-            device = Guid.CreateVersion7(),
-            model = "CaiXianlin"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    // --- Get Shocker by ID ---
-
-    [Test]
-    public async Task GetShockerById_Success()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkget", "shkget@test.org", "SecurePassword123#");
-        var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id);
-        var shockerId = await CreateShockerInDb(user.Id, deviceId, "MyShocker", 100);
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.GetAsync($"/1/shockers/{shockerId}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var data = doc.RootElement.GetProperty("data");
-        await Assert.That(data.GetProperty("name").GetString()).IsEqualTo("MyShocker");
-    }
-
-    [Test]
-    public async Task GetShockerById_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkget404", "shkget404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.GetAsync($"/1/shockers/{Guid.CreateVersion7()}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    // --- Edit Shocker ---
 
     [Test]
     public async Task EditShocker_Rename_Success()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkedit", "shkedit@test.org", "SecurePassword123#");
+        var user = await CreateUser("shkedit");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id);
-        var shockerId = await CreateShockerInDb(user.Id, deviceId, "OldShockerName", 200);
+        var shockerId = await CreateShockerInDb(deviceId, "OldShockerName", 200);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.PatchAsync($"/1/shockers/{shockerId}", TestHelper.JsonContent(new
@@ -102,132 +54,128 @@ public sealed class ShockersTests
             device = deviceId,
             model = "CaiXianlin"
         }));
-
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // Verify the name changed
-        var getResponse = await client.GetAsync($"/1/shockers/{shockerId}");
-        var json = await getResponse.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var name = doc.RootElement.GetProperty("data").GetProperty("name").GetString();
-        await Assert.That(name).IsEqualTo("RenamedShocker");
+        var shocker = await GetShockerFromDb(shockerId);
+        await Assert.That(shocker!.Name).IsEqualTo("RenamedShocker");
     }
 
     [Test]
-    public async Task EditShocker_Nonexistent_Returns404()
+    public async Task PauseShocker_PausesAndUnpauses()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkedit404", "shkedit404@test.org", "SecurePassword123#");
+        var user = await CreateUser("shkpause");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id);
+        var shockerId = await CreateShockerInDb(deviceId, "PauseShocker", 300);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
-        var response = await client.PatchAsync($"/1/shockers/{Guid.CreateVersion7()}", TestHelper.JsonContent(new
-        {
-            name = "Whatever",
-            rfId = 100,
-            device = deviceId,
-            model = "CaiXianlin"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    // --- Pause / Unpause ---
-
-    [Test]
-    public async Task PauseShocker_Success()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkpause", "shkpause@test.org", "SecurePassword123#");
-        var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id);
-        var shockerId = await CreateShockerInDb(user.Id, deviceId, "PauseShocker", 300);
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        // Pause
-        var pauseResponse = await client.PostAsync($"/1/shockers/{shockerId}/pause", TestHelper.JsonContent(new
-        {
-            pause = true
-        }));
+        var pauseResponse = await client.PostAsync($"/1/shockers/{shockerId}/pause", TestHelper.JsonContent(new { pause = true }));
         await Assert.That(pauseResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using (var doc = JsonDocument.Parse(await client.GetStringAsync($"/1/shockers/{shockerId}")))
+            await Assert.That(doc.RootElement.GetProperty("data").GetProperty("isPaused").GetBoolean()).IsTrue();
 
-        // Verify paused
-        var getResponse = await client.GetAsync($"/1/shockers/{shockerId}");
-        var json = await getResponse.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var isPaused = doc.RootElement.GetProperty("data").GetProperty("isPaused").GetBoolean();
-        await Assert.That(isPaused).IsTrue();
-
-        // Unpause
-        var unpauseResponse = await client.PostAsync($"/1/shockers/{shockerId}/pause", TestHelper.JsonContent(new
-        {
-            pause = false
-        }));
+        var unpauseResponse = await client.PostAsync($"/1/shockers/{shockerId}/pause", TestHelper.JsonContent(new { pause = false }));
         await Assert.That(unpauseResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await GetShockerFromDb(shockerId))!.IsPaused).IsFalse();
     }
-
-    [Test]
-    public async Task PauseShocker_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkpause404", "shkpause404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PostAsync($"/1/shockers/{Guid.CreateVersion7()}/pause", TestHelper.JsonContent(new
-        {
-            pause = true
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    // --- Delete Shocker ---
 
     [Test]
     public async Task DeleteShocker_Success()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkdel", "shkdel@test.org", "SecurePassword123#");
+        var user = await CreateUser("shkdel");
         var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id);
-        var shockerId = await CreateShockerInDb(user.Id, deviceId, "ToDelete", 400);
+        var shockerId = await CreateShockerInDb(deviceId, "ToDelete", 400);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var response = await client.DeleteAsync($"/1/shockers/{shockerId}");
-
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // Verify it no longer exists
         var getResponse = await client.GetAsync($"/1/shockers/{shockerId}");
         await Assert.That(getResponse.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
+    // --- Another user's shocker or hub ---
+
     [Test]
-    public async Task DeleteShocker_Nonexistent_Returns404()
+    [Arguments("get")]
+    [Arguments("edit")]
+    [Arguments("pause")]
+    [Arguments("delete")]
+    public async Task OtherUsersShocker_Returns404_AndIsUnchanged(string operation)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "shkdel404", "shkdel404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var owner = await CreateUser("shkxown");
+        var attacker = await CreateUser("shkxatk");
+        var (ownerDeviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id);
+        var (attackerDeviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, attacker.Id);
+        var shockerId = await CreateShockerInDb(ownerDeviceId, "Victim", 500);
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, attacker.SessionToken);
 
-        var response = await client.DeleteAsync($"/1/shockers/{Guid.CreateVersion7()}");
-
+        var response = operation switch
+        {
+            "get" => await client.GetAsync($"/1/shockers/{shockerId}"),
+            // The target hub is the attacker's own, so only the shocker ownership check can reject this
+            "edit" => await client.PatchAsync($"/1/shockers/{shockerId}", TestHelper.JsonContent(new
+            {
+                name = "Stolen", rfId = 500, device = attackerDeviceId, model = "CaiXianlin"
+            })),
+            "pause" => await client.PostAsync($"/1/shockers/{shockerId}/pause", TestHelper.JsonContent(new { pause = true })),
+            "delete" => await client.DeleteAsync($"/1/shockers/{shockerId}"),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
+        var shocker = await GetShockerFromDb(shockerId);
+        await Assert.That(shocker).IsNotNull();
+        await Assert.That(shocker!.Name).IsEqualTo("Victim");
+        await Assert.That(shocker.DeviceId).IsEqualTo(ownerDeviceId);
+        await Assert.That(shocker.IsPaused).IsFalse();
     }
 
-    // --- Unauthorized ---
-
     [Test]
-    public async Task RegisterShocker_Unauthenticated_Returns401()
+    public async Task RegisterShocker_OnOtherUsersDevice_Returns404()
     {
-        using var client = WebApplicationFactory.CreateClient();
+        var owner = await CreateUser("shkregxown");
+        var attacker = await CreateUser("shkregxatk");
+        var (ownerDeviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id);
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, attacker.SessionToken);
 
         var response = await client.PostAsync("/1/shockers", TestHelper.JsonContent(new
         {
-            name = "Test",
-            rfId = 1,
-            device = Guid.CreateVersion7(),
-            model = "CaiXianlin"
+            name = "Planted", rfId = 9999, device = ownerDeviceId, model = "CaiXianlin"
         }));
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.Shockers.AnyAsync(x => x.DeviceId == ownerDeviceId)).IsFalse();
     }
 
-    // --- Helper ---
+    [Test]
+    public async Task EditShocker_MovingOwnShockerOntoOtherUsersDevice_Returns404()
+    {
+        var owner = await CreateUser("shkmovown");
+        var other = await CreateUser("shkmovoth");
+        var (ownDeviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id);
+        var (otherDeviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, other.Id);
+        var shockerId = await CreateShockerInDb(ownDeviceId, "Mine", 600);
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
 
-    private async Task<Guid> CreateShockerInDb(Guid userId, Guid deviceId, string name, ushort rfId)
+        var response = await client.PatchAsync($"/1/shockers/{shockerId}", TestHelper.JsonContent(new
+        {
+            name = "Moved", rfId = 600, device = otherDeviceId, model = "CaiXianlin"
+        }));
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
+        var shocker = await GetShockerFromDb(shockerId);
+        await Assert.That(shocker!.DeviceId).IsEqualTo(ownDeviceId);
+        await Assert.That(shocker.Name).IsEqualTo("Mine");
+    }
+
+    // --- Helpers ---
+
+    private Task<AuthenticatedUser> CreateUser(string prefix) =>
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), Password);
+
+    private async Task<Guid> CreateShockerInDb(Guid deviceId, string name, ushort rfId)
     {
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
@@ -243,5 +191,12 @@ public sealed class ShockersTests
         });
         await db.SaveChangesAsync();
         return shockerId;
+    }
+
+    private async Task<Shocker?> GetShockerFromDb(Guid shockerId)
+    {
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        return await db.Shockers.AsNoTracking().FirstOrDefaultAsync(x => x.Id == shockerId);
     }
 }

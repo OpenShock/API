@@ -17,14 +17,15 @@ public sealed class MailDisabledTests
     public required MailDisabledWebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    public async Task V2Signup_MailDisabled_ActivatesAccountAndEnqueuesNoEmail()
+    public async Task V2Signup_MailDisabled_ActivatesAccount_EnqueuesNoEmail_AndCanLogInImmediately()
     {
         using var client = WebApplicationFactory.CreateClient();
         var email = TestHelper.UniqueEmail("mail-disabled");
+        var username = TestHelper.UniqueUsername("maildisabled");
 
         var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
         {
-            username = "mailDisabledUser",
+            username,
             password = "SecurePassword123#",
             email,
             turnstileResponse = "valid-token"
@@ -44,21 +45,14 @@ public sealed class MailDisabledTests
         var activationMails = await db.EmailOutbox
             .CountAsync(m => m.Recipient == email && m.Type == EmailType.AccountActivation);
         await Assert.That(activationMails).IsEqualTo(0);
-    }
 
-    [Test, DependsOn(nameof(V2Signup_MailDisabled_ActivatesAccountAndEnqueuesNoEmail))]
-    public async Task V2Signup_MailDisabled_AccountCanLogInImmediately()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
+        var login = await client.PostAsync("/2/account/login", TestHelper.JsonContent(new
         {
-            usernameOrEmail = "mailDisabledUser",
+            usernameOrEmail = username,
             password = "SecurePassword123#",
             turnstileResponse = "valid-token"
         }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(login.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]

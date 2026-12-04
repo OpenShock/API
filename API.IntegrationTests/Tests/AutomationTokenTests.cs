@@ -32,13 +32,7 @@ public sealed class AutomationTokenTests
         using var client = CreateAutomationClient(secret);
         var email = TestHelper.UniqueEmail("autosignup");
 
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username = TestHelper.UniqueUsername("autosignup"),
-            password = Password,
-            email,
-            turnstileResponse = "invalid-token"
-        }));
+        var response = await PostSignupWithInvalidTurnstileAsync(client, "autosignup", email);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
@@ -59,80 +53,61 @@ public sealed class AutomationTokenTests
         await Assert.That(await HasUsedAuditAsync(db, user.Id)).IsTrue();
     }
 
-    [Test]
-    public async Task Signup_WithUnknownToken_StillRequiresTurnstile()
+    public enum IgnoredTokenCase
     {
-        using var client = CreateAutomationClient(IAutomationTokenService.GenerateSecret());
-
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username = TestHelper.UniqueUsername("autounknown"),
-            password = Password,
-            email = TestHelper.UniqueEmail("autounknown"),
-            turnstileResponse = "invalid-token"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        UnknownSecret,
+        RateLimitOnlyToken,
+        PrivilegedSession,
+        PrivilegedApiToken
     }
 
+    // Each case is a different reason the middleware does not honor the header, so Turnstile still applies.
     [Test]
-    public async Task Signup_WithRateLimitOnlyToken_StillRequiresTurnstile()
+    [Arguments(IgnoredTokenCase.UnknownSecret)]
+    [Arguments(IgnoredTokenCase.RateLimitOnlyToken)]
+    [Arguments(IgnoredTokenCase.PrivilegedSession)]
+    [Arguments(IgnoredTokenCase.PrivilegedApiToken)]
+    public async Task Signup_WithTokenThatIsNotHonored_StillRequiresTurnstile(IgnoredTokenCase @case)
     {
-        var (_, secret) = await CreateAutomationTokenInDb([AutomationTokenType.RateLimit]);
-        using var client = CreateAutomationClient(secret);
-
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
+        HttpClient client;
+        switch (@case)
         {
-            username = TestHelper.UniqueUsername("autoratelimit"),
-            password = Password,
-            email = TestHelper.UniqueEmail("autoratelimit"),
-            turnstileResponse = "invalid-token"
-        }));
+            case IgnoredTokenCase.UnknownSecret:
+                client = CreateAutomationClient(IAutomationTokenService.GenerateSecret());
+                break;
+            case IgnoredTokenCase.RateLimitOnlyToken:
+            {
+                var (_, secret) = await CreateAutomationTokenInDb([AutomationTokenType.RateLimit]);
+                client = CreateAutomationClient(secret);
+                break;
+            }
+            case IgnoredTokenCase.PrivilegedSession:
+            {
+                var (_, secret) = await CreateAutomationTokenInDb();
+                var staff = await CreateUserWithRoles("autostaffsession", [RoleType.Staff]);
+                client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, staff.SessionToken);
+                client.DefaultRequestHeaders.Add(AuthConstants.AutomationTokenHeaderName, secret);
+                break;
+            }
+            case IgnoredTokenCase.PrivilegedApiToken:
+            {
+                var (_, secret) = await CreateAutomationTokenInDb();
+                var staff = await CreateUserWithRoles("autostaffapi", [RoleType.Staff]);
+                var (_, apiToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, staff.Id);
+                client = TestHelper.CreateApiTokenClient(WebApplicationFactory, apiToken);
+                client.DefaultRequestHeaders.Add(AuthConstants.AutomationTokenHeaderName, secret);
+                break;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(@case), @case, null);
+        }
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
-    }
-
-    // --- Privileged callers (middleware) ---
-
-    [Test]
-    public async Task PrivilegedSession_TokenIsRefused()
-    {
-        var (_, secret) = await CreateAutomationTokenInDb();
-        var staff = await CreateUserWithRoles("autostaffsession", [RoleType.Staff]);
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, staff.SessionToken);
-        client.DefaultRequestHeaders.Add(AuthConstants.AutomationTokenHeaderName, secret);
-
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
+        using (client)
         {
-            username = TestHelper.UniqueUsername("autostaffsessionsignup"),
-            password = Password,
-            email = TestHelper.UniqueEmail("autostaffsessionsignup"),
-            turnstileResponse = "invalid-token"
-        }));
+            var response = await PostSignupWithInvalidTurnstileAsync(client, "autoignored");
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
-    }
-
-    [Test]
-    public async Task PrivilegedApiToken_TokenIsRefused()
-    {
-        var (_, secret) = await CreateAutomationTokenInDb();
-        var staff = await CreateUserWithRoles("autostaffapi", [RoleType.Staff]);
-        var (_, apiToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, staff.Id);
-
-        using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, apiToken);
-        client.DefaultRequestHeaders.Add(AuthConstants.AutomationTokenHeaderName, secret);
-
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username = TestHelper.UniqueUsername("autostaffapisignup"),
-            password = Password,
-            email = TestHelper.UniqueEmail("autostaffapisignup"),
-            turnstileResponse = "invalid-token"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        }
     }
 
     [Test]
@@ -145,13 +120,7 @@ public sealed class AutomationTokenTests
         using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, apiToken);
         client.DefaultRequestHeaders.Add(AuthConstants.AutomationTokenHeaderName, secret);
 
-        var response = await client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
-        {
-            username = TestHelper.UniqueUsername("autonormalapisignup"),
-            password = Password,
-            email = TestHelper.UniqueEmail("autonormalapisignup"),
-            turnstileResponse = "invalid-token"
-        }));
+        var response = await PostSignupWithInvalidTurnstileAsync(client, "autonormalapisignup");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
@@ -357,6 +326,16 @@ public sealed class AutomationTokenTests
     }
 
     // --- Helpers ---
+
+    /// <summary>Signs up with a Turnstile response the test server rejects, so it only succeeds when an automation token lifts Turnstile.</summary>
+    private static Task<HttpResponseMessage> PostSignupWithInvalidTurnstileAsync(HttpClient client, string prefix, string? email = null) =>
+        client.PostAsync("/2/account/signup", TestHelper.JsonContent(new
+        {
+            username = TestHelper.UniqueUsername(prefix),
+            password = Password,
+            email = email ?? TestHelper.UniqueEmail(prefix),
+            turnstileResponse = "invalid-token"
+        }));
 
     private HttpClient CreateAutomationClient(string secret)
     {

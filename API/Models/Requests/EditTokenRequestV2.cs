@@ -13,7 +13,7 @@ public class EditTokenRequestV2
     public required IReadOnlyList<PermissionType> Permissions { get; init; }
 
     /// <summary>
-    /// Per-token shocker control configuration. When omitted, the permissive default is used.
+    /// Per-token shocker control configuration. Required: a request without it is rejected.
     /// </summary>
     public required ShockerControlSettings ShockerControl { get; init; }
 }

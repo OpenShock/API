@@ -16,8 +16,6 @@ public interface ISessionService
 
     public Task UpdateSessionAsync(LoginSession loginSession, TimeSpan ttl);
 
-    public Task<bool> DeleteSessionByTokenAsync(string sessionToken);
-
     public Task<bool> DeleteSessionByIdAsync(Guid sessionId);
 
     public Task<int> DeleteSessionsByUserIdAsync(Guid userId);

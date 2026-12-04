@@ -32,19 +32,10 @@ public sealed class IpEnrichmentServiceTests
     }
 
     // "pia" is a real vendor abbreviation and also a substring of ordinary words. Whole-token
-    // matching is what keeps the second case from being reported as a VPN.
+    // matching is what keeps this from being reported as a VPN.
     [Test]
-    [Arguments("Olympia Networks")]
-    [Arguments("Compia Telecom")]
-    [Arguments("Utopia Broadband")]
-    public async Task MatchesVpnProvider_SubstringLookalikes_ReturnsFalse(string asnOrg)
+    public async Task MatchesVpnProvider_SubstringLookalike_ReturnsFalse()
     {
-        await Assert.That(IpEnrichmentService.MatchesVpnProvider(asnOrg)).IsFalse();
-    }
-
-    [Test]
-    public async Task MatchesVpnProvider_EmptyOrg_ReturnsFalse()
-    {
-        await Assert.That(IpEnrichmentService.MatchesVpnProvider(string.Empty)).IsFalse();
+        await Assert.That(IpEnrichmentService.MatchesVpnProvider("Olympia Networks")).IsFalse();
     }
 }

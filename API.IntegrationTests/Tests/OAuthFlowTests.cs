@@ -33,16 +33,6 @@ public sealed class OAuthFlowTests
 
     // --- handoff ---
 
-    [Test]
-    public async Task Handoff_IdentityNobodyKnows_GoesToTheSignupForm()
-    {
-        using var client = CreateClient();
-        var response = await HandoffAsync(client, MintFlowCookie(NewExternalId()));
-
-        await AssertSentBackToSignupAsync(response, pending: false);
-        await Assert.That(SetsCookie(response, AuthConstants.SignupBrowserSecureCookieName)).IsFalse();
-    }
-
     // Over HTTPS the flow cookie only counts under its __Host- name, which a browser accepts from this
     // host alone. Under the plain name it is what a sibling subdomain could have planted.
     [Test]
@@ -200,25 +190,7 @@ public sealed class OAuthFlowTests
     }
 
     [Test]
-    public async Task SignupFinalize_PendingSignup_EmailTheProviderVerified_ReplacesItWithAnAccount()
-    {
-        var externalId = NewExternalId();
-        var pendingId = await CreatePendingOAuthSignupAsync(TestHelper.UniqueEmail("oauth-finalize-replace"), "oauthfinreplace", externalId);
-        var email = TestHelper.UniqueEmail("oauth-finalize-replace-verified");
-
-        using var client = CreateClient();
-        var response = await FinalizeAsync(client, MintFlowCookie(externalId, email: email, emailVerified: true), email, TestHelper.UniqueUsername("oauthfinrepl"));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(SetsCookie(response, AuthConstants.UserSessionCookieName)).IsTrue();
-
-        var user = await FindUserByEmailAsync(WebApplicationFactory, email);
-        await Assert.That(user!.ActivatedAt).IsNotNull();
-        await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
-    }
-
-    [Test]
-    public async Task SignupFinalize_PendingSignup_UsernameTaken_KeepsThePendingSignup()
+    public async Task SignupFinalize_PendingSignup_UsernameTaken_KeepsThePendingSignup_AndARetryReplacesItWithAnAccount()
     {
         var externalId = NewExternalId();
         var pendingId = await CreatePendingOAuthSignupAsync(TestHelper.UniqueEmail("oauth-finalize-keep"), "oauthfinkeep", externalId);
@@ -232,10 +204,14 @@ public sealed class OAuthFlowTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNotNull();
 
-        // The flow is still open, so the signup can be retried with another username.
+        // The flow is still open, so the signup can be retried with another username. The provider verified
+        // the address, so the retry replaces the pending signup with an activated account and signs in.
         var retry = await FinalizeAsync(client, MintFlowCookie(externalId, email: email, emailVerified: true), email, TestHelper.UniqueUsername("oauthfinretry"));
         await Assert.That(retry.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(SetsCookie(retry, AuthConstants.UserSessionCookieName)).IsTrue();
         await Assert.That(await FindAsync(WebApplicationFactory, pendingId)).IsNull();
+        var user = await FindUserByEmailAsync(WebApplicationFactory, email);
+        await Assert.That(user!.ActivatedAt).IsNotNull();
     }
 
     [Test]

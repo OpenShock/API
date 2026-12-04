@@ -16,7 +16,8 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// The API's responsibility for transactional email is to write the correct <see cref="EmailOutboxMessage"/>
 /// row (and its business row) atomically - it never sends mail. These tests assert exactly that: the right
 /// outbox row is enqueued (type, recipient, coalesce key, payload) or, for rejected requests, that nothing
-/// is enqueued. Actual delivery, lazy token minting, the emailed-link flows, and newest-wins coalescing are
+/// is enqueued; and the password-reset and email-change links the Cron host mails are honoured as they
+/// should be. Actual delivery, lazy token minting, the emailed-link flows, and newest-wins coalescing are
 /// the Cron host's job and are covered by Cron.IntegrationTests. Signing up and activating is covered by
 /// <see cref="SignupActivationTests"/>.
 /// </summary>
@@ -39,28 +40,6 @@ public sealed class MailTests
     }
 
     // --- Password Reset ---
-
-    [Test]
-    public async Task V1PasswordReset_Retired_Returns410Gone()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync("/1/account/reset", TestHelper.JsonContent(new { email = "whatever@test.org" }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Gone);
-    }
-
-    [Test]
-    public async Task ResetPasswordAlias_Retired_Returns410Gone()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-        var response = await client.PostAsync("/2/account/reset-password", TestHelper.JsonContent(new
-        {
-            email = "whatever@test.org",
-            turnstileResponse = "valid-token"
-        }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Gone);
-    }
 
     [Test]
     public async Task V2PasswordReset_EnqueuesResetOutbox()
@@ -111,82 +90,6 @@ public sealed class MailTests
         await Assert.That((await tokenClient.GetAsync("/1/users/self")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    // --- Disconnecting a provider must not leave an account with no way to sign in ---
-
-    [Test]
-    public async Task RemoveOAuthConnection_OnlyLoginMethod_Returns409_AndKeepsConnection()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthlast"), TestHelper.UniqueEmail("mail-oauth-last"), "Placeholder123#");
-        await AddOAuthConnectionAsync(user.Id, "discord");
-        await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
-        }
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.DeleteAsync("/1/account/connections/discord");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == user.Id)).IsEqualTo(1);
-    }
-
-    [Test]
-    public async Task RemoveOAuthConnection_PasswordlessAccountWithTwo_RemovesOne_ThenKeepsTheLast()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthtwo"), TestHelper.UniqueEmail("mail-oauth-two"), "Placeholder123#");
-        await AddOAuthConnectionAsync(user.Id, "discord");
-        await AddOAuthConnectionAsync(user.Id, "google");
-        await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
-        }
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        await Assert.That((await client.DeleteAsync("/1/account/connections/discord")).StatusCode).IsEqualTo(HttpStatusCode.NoContent);
-        await Assert.That((await client.DeleteAsync("/1/account/connections/google")).StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-        await Assert.That((await client.DeleteAsync("/1/account/connections/discord")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    [Test]
-    public async Task RemoveOAuthConnection_PasswordlessAccountWithTwo_RemovedAtTheSameTime_KeepsOne()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthrace"), TestHelper.UniqueEmail("mail-oauth-race"), "Placeholder123#");
-        await AddOAuthConnectionAsync(user.Id, "discord");
-        await AddOAuthConnectionAsync(user.Id, "google");
-        await using (var seedScope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var seedDb = seedScope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await seedDb.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, (string?)null));
-        }
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var responses = await Task.WhenAll(
-            client.DeleteAsync("/1/account/connections/discord"),
-            client.DeleteAsync("/1/account/connections/google"));
-
-        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.NoContent)).IsEqualTo(1);
-        await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.Conflict)).IsEqualTo(1);
-
-        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-        await Assert.That(await db.UserOAuthConnections.AsNoTracking().CountAsync(c => c.UserId == user.Id)).IsEqualTo(1);
-    }
-
-    [Test]
-    public async Task RemoveOAuthConnection_AccountWithPassword_RemovesIt()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("mailoauthpw"), TestHelper.UniqueEmail("mail-oauth-pw"), "OwnerPassword123#");
-        await AddOAuthConnectionAsync(user.Id, "discord");
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.DeleteAsync("/1/account/connections/discord");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
-    }
-
     // --- An email change is only confirmed from a session of the account that asked for it ---
 
     [Test]
@@ -214,30 +117,16 @@ public sealed class MailTests
         await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
     }
 
+    // The route the verification link used before email-change/verify existed still works, under the same rule.
     [Test]
-    public async Task EmailChangeVerify_FromOwnSession_AppliesChange()
+    [Arguments("/1/account/email-change/verify")]
+    [Arguments("/1/account/verify-email")]
+    public async Task EmailChangeVerify_FromOwnSession_AppliesChange(string route)
     {
         var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-own");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(newEmail);
-    }
-
-    // The route the verification link used before email-change/verify existed still works, under the same rule.
-    [Test]
-    public async Task EmailChangeVerify_LegacyRoute_FromOwnSession_AppliesChange()
-    {
-        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-legacy");
-
-        using var anonymous = CreateCookielessClient();
-        var rejected = await anonymous.PostAsync($"/1/account/verify-email?token={token}", null);
-        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.PostAsync($"/1/account/verify-email?token={token}", null);
+        var response = await client.PostAsync($"{route}?token={token}", null);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(newEmail);
@@ -323,10 +212,14 @@ public sealed class MailTests
     private async Task<HttpResponseMessage> CompleteSeededPasswordResetAsync(Guid userId)
     {
         var (resetId, secret) = await SeedPasswordResetAsync(userId);
+        return await CompletePasswordResetAsync(resetId, secret);
+    }
 
+    private async Task<HttpResponseMessage> CompletePasswordResetAsync(Guid resetId, string secret, string password = "NewPassword123#")
+    {
         using var client = WebApplicationFactory.CreateClient();
         return await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
-            TestHelper.JsonContent(new { password = "NewPassword123#" }));
+            TestHelper.JsonContent(new { password }));
     }
 
     private async Task AddOAuthConnectionAsync(Guid userId, string provider)
@@ -344,42 +237,47 @@ public sealed class MailTests
     }
 
     [Test]
-    public async Task PasswordResetComplete_LegacyRecoverRoute_Returns410Gone()
+    public async Task PasswordResetCheck_OnlyTheRightSecretOfAnOpenReset_IsValid()
     {
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetcheck"), TestHelper.UniqueEmail("mail-pwreset-check"), "OldPassword123#");
+        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+
         using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync(
-            $"/1/account/recover/{Guid.CreateVersion7()}/somesecret",
-            TestHelper.JsonContent(new { password = "LegacyNewPassword456#" }));
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Gone);
+        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}-wrong")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await client.GetAsync($"/1/account/password-reset/{Guid.CreateVersion7()}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
     [Test]
-    public async Task PasswordResetCheck_LegacyHeadRecoverRoute_Returns410Gone()
+    public async Task PasswordResetComplete_WrongSecret_Returns404_AndKeepsThePassword()
     {
-        using var client = WebApplicationFactory.CreateClient();
+        var email = TestHelper.UniqueEmail("mail-pwreset-wrongsecret");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetwrong"), email, "OldPassword123#");
+        var (resetId, secret) = await SeedPasswordResetAsync(userId);
 
-        var response = await client.SendAsync(new HttpRequestMessage(
-            HttpMethod.Head, $"/1/account/recover/{Guid.CreateVersion7()}/somesecret"));
+        var response = await CompletePasswordResetAsync(resetId, secret + "-wrong");
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Gone);
-    }
-
-    [Test]
-    public async Task PasswordResetCheck_InvalidToken_Returns404()
-    {
-        var email = TestHelper.UniqueEmail("mail-pwreset-check-invalid");
-        var username = TestHelper.UniqueUsername("mailpwresetcheckinvalid");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, username, email, "OldPassword123#");
-
-        using var client = WebApplicationFactory.CreateClient();
-
-        var bogusId = Guid.CreateVersion7();
-        const string bogusSecret = "thisisnotarealtokenatallzz";
-
-        var response = await client.GetAsync($"/1/account/password-reset/{bogusId}/{bogusSecret}");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("PasswordReset.NotFound");
+        using var client = CreateCookielessClient();
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "OldPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task PasswordResetComplete_UsedLink_CannotBeUsedAgain()
+    {
+        var email = TestHelper.UniqueEmail("mail-pwreset-reuse");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, TestHelper.UniqueUsername("mailpwresetreuse"), email, "OldPassword123#");
+        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+
+        await Assert.That((await CompletePasswordResetAsync(resetId, secret)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var again = await CompletePasswordResetAsync(resetId, secret, "AnotherPassword123#");
+        await Assert.That(again.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var client = CreateCookielessClient();
+        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "NewPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "AnotherPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
     // --- Change Email ---

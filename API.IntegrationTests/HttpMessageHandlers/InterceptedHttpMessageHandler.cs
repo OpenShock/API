@@ -8,13 +8,26 @@ namespace OpenShock.API.IntegrationTests.HttpMessageHandlers;
 
 sealed class InterceptedHttpMessageHandler : DelegatingHandler
 {
+    /// <summary>The secret <see cref="WebApplicationFactory"/> configures; anything else is an invalid secret.</summary>
+    public const string TurnstileSecretKey = "turnstile-secret-key";
+
     private async Task<HttpResponseMessage> HandleCloudflareTurnstileRequest(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var formData = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
         var parsedForm = HttpUtility.ParseQueryString(formData);
         var responseToken = parsedForm["response"];
 
-        var responseDto = responseToken switch
+        // Cloudflare rejects a request with the wrong secret whatever the token, so a test passing "valid-token"
+        // also proves the API sent the configured secret.
+        var responseDto = parsedForm["secret"] != TurnstileSecretKey ? new CloudflareTurnstileVerifyResponseDto
+        {
+            Success = false,
+            ErrorCodes = ["invalid-input-secret"],
+            ChallengeTs = DateTime.UtcNow,
+            Hostname = "invalidhost",
+            Action = "invalidaction",
+            Cdata = ""
+        } : responseToken switch
         {
             "valid-token" => new CloudflareTurnstileVerifyResponseDto
             {

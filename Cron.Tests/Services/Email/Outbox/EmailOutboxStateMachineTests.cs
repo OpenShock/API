@@ -107,8 +107,20 @@ public sealed class EmailOutboxStateMachineTests
         await Assert.That(message.SentAt).IsNull();
         await Assert.That(message.FailedAt).IsNull();
         await Assert.That(message.LastError).IsEqualTo("smtp timeout");
-        // Rescheduled into the future on our own back-off curve.
-        await Assert.That(message.NextAttemptAt).IsEqualTo(Now + EmailOutboxRetryPolicy.BackoffFor(1));
+        // Rescheduled on the back-off for one failed attempt.
+        await Assert.That(message.NextAttemptAt).IsEqualTo(Now + TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
+    public async Task ApplyResult_Transient_OnSecondToLastAttempt_StillRequeues()
+    {
+        var message = NewMessage();
+        message.AttemptCount = EmailOutboxRetryPolicy.MaxAttempts - 1;
+
+        EmailOutboxStateMachine.ApplyResult(message, EmailDispatchResult.Transient("smtp timeout"), Now);
+
+        await Assert.That(message.Status).IsEqualTo(EmailStatus.Pending);
+        await Assert.That(message.FailedAt).IsNull();
         await Assert.That(message.NextAttemptAt).IsGreaterThan(Now);
     }
 
@@ -128,15 +140,15 @@ public sealed class EmailOutboxStateMachineTests
     // --- Back-off curve ---
 
     [Test]
-    public async Task BackoffFor_IsMonotonic_AndCapped()
+    [Arguments(0, 30)]        // out of range is treated as the first attempt
+    [Arguments(1, 30)]
+    [Arguments(2, 60)]
+    [Arguments(3, 120)]
+    [Arguments(7, 1920)]
+    [Arguments(8, 3600)]      // 3840s, capped at an hour
+    [Arguments(100, 3600)]
+    public async Task BackoffFor_DoublesFromThirtySeconds_CappedAtAnHour(int attempt, int expectedSeconds)
     {
-        var previous = TimeSpan.Zero;
-        for (var attempt = 1; attempt <= EmailOutboxRetryPolicy.MaxAttempts; attempt++)
-        {
-            var delay = EmailOutboxRetryPolicy.BackoffFor(attempt);
-            await Assert.That(delay).IsGreaterThanOrEqualTo(previous); // never decreases
-            await Assert.That(delay).IsLessThanOrEqualTo(TimeSpan.FromHours(1)); // capped
-            previous = delay;
-        }
+        await Assert.That(EmailOutboxRetryPolicy.BackoffFor(attempt)).IsEqualTo(TimeSpan.FromSeconds(expectedSeconds));
     }
 }

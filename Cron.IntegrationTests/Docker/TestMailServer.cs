@@ -4,33 +4,29 @@ using TUnit.Core.Interfaces;
 
 namespace OpenShock.Cron.IntegrationTests.Docker;
 
+/// <summary>
+/// Mailpit, which the Cron host delivers to over SMTP and the tests read back over its HTTP API. Static for the
+/// same reason as the shared Postgres and Redis fixtures: a session hook starts it ahead of the first test.
+/// </summary>
 public sealed class TestMailServer : IAsyncInitializer, IAsyncDisposable
 {
-    [ClassDataSource<DockerNetwork>(Shared = SharedType.PerTestSession)]
-    public required DockerNetwork DockerNetwork { get; init; }
+    private static readonly IContainer SharedContainer = new ContainerBuilder("axllent/mailpit:latest") // Same as Dev/docker-compose.yml, which does not pin it either
+        .WithPortBinding(1025, true)
+        .WithPortBinding(8025, true)
+        .WithWaitStrategy(Wait.ForUnixContainer()
+            .UntilHttpRequestIsSucceeded(r => r.ForPort(8025).ForPath("/api/v1/info")))
+        .Build();
 
-    private IContainer? _container;
-    public IContainer Container
-    {
-        get
-        {
-            _container ??= new ContainerBuilder("axllent/mailpit:latest")
-                .WithNetwork(DockerNetwork.Instance)
-                .WithName($"tunit-cron-mailpit-{Guid.CreateVersion7()}")
-                .WithPortBinding(1025, true)
-                .WithPortBinding(8025, true)
-                .WithWaitStrategy(Wait.ForUnixContainer()
-                    .UntilHttpRequestIsSucceeded(r => r.ForPort(8025).ForPath("/api/v1/info")))
-                .Build();
+    private static readonly Lazy<Task> Started = new(() => SharedContainer.StartAsync());
 
-            return _container;
-        }
-    }
+    public IContainer Container => SharedContainer;
 
-    public string SmtpHost => Container.Hostname;
-    public int SmtpPort => Container.GetMappedPublicPort(1025);
-    public string ApiBaseUrl => $"http://{Container.Hostname}:{Container.GetMappedPublicPort(8025)}";
+    public string SmtpHost => SharedContainer.Hostname;
+    public int SmtpPort => SharedContainer.GetMappedPublicPort(1025);
+    public string ApiBaseUrl => $"http://{SharedContainer.Hostname}:{SharedContainer.GetMappedPublicPort(8025)}";
 
-    public Task InitializeAsync() => Container.StartAsync();
-    public ValueTask DisposeAsync() => Container.DisposeAsync();
+    public static Task WarmUpAsync() => Started.Value;
+
+    public Task InitializeAsync() => WarmUpAsync();
+    public ValueTask DisposeAsync() => SharedContainer.DisposeAsync();
 }

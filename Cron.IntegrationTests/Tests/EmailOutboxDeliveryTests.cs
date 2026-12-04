@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 using OpenShock.Internal.Common.Utils;
 
 namespace OpenShock.Cron.IntegrationTests.Tests;
@@ -12,8 +13,9 @@ namespace OpenShock.Cron.IntegrationTests.Tests;
 /// mints the token lazily and renders the template, and the SMTP provider hands it to Mailpit. These are
 /// the behaviours that used to live (wrongly) in the API integration tests.
 /// </summary>
-// Serialized with EmailOutboxQueryTests: this class's delivery job claims due rows under FOR UPDATE,
-// whose held locks would otherwise make the query test's FOR UPDATE SKIP LOCKED read skip its row.
+// Serialized with the other classes that touch the outbox: a delivery run claims every due row in the shared
+// database under FOR UPDATE, which would make EmailOutboxQueryTests' FOR UPDATE SKIP LOCKED read skip its rows
+// or deliver them first.
 [NotInParallel("email-outbox")]
 public sealed partial class EmailOutboxDeliveryTests
 {
@@ -23,11 +25,11 @@ public sealed partial class EmailOutboxDeliveryTests
     [Test]
     public async Task PasswordReset_IsDelivered_AndEmailedTokenMatchesStoredHash()
     {
-        var email = UniqueEmail("cron-pwreset");
+        var email = UniqueNames.Email("cron-pwreset");
         using var mailpit = Factory.CreateMailpitHelper();
 
         var (userId, stamp) = await AddUserAsync(email, "Reset User");
-        var resetId = await AddPendingResetAsync(userId, stamp, email, "Reset User");
+        var (resetId, _) = await AddPendingResetAsync(userId, stamp, email, "Reset User");
 
         await Factory.RunDeliveryAsync();
 
@@ -55,8 +57,8 @@ public sealed partial class EmailOutboxDeliveryTests
     [Test]
     public async Task EmailChangeNotice_IsDelivered_ToOldAddress_WithoutAToken()
     {
-        var oldEmail = UniqueEmail("cron-notice-old");
-        var newEmail = UniqueEmail("cron-notice-new");
+        var oldEmail = UniqueNames.Email("cron-notice-old");
+        var newEmail = UniqueNames.Email("cron-notice-new");
         using var mailpit = Factory.CreateMailpitHelper();
 
         // The change notice is self-contained (no token, no row to load): just enqueue and deliver.
@@ -77,9 +79,54 @@ public sealed partial class EmailOutboxDeliveryTests
     }
 
     [Test]
+    public async Task EmailVerification_IsDelivered_ToNewAddress_AndEmailedTokenMatchesStoredHash()
+    {
+        var oldEmail = UniqueNames.Email("cron-verify-old");
+        var newEmail = UniqueNames.Email("cron-verify-new");
+        using var mailpit = Factory.CreateMailpitHelper();
+
+        var (userId, stamp) = await AddUserAsync(oldEmail, "Verify User");
+        var change = new UserEmailChange
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = userId,
+            OldEmail = oldEmail,
+            NewEmail = newEmail,
+            TokenHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
+            SecurityStampAtCreate = stamp,
+            CreatedAt = DateTime.UtcNow
+        };
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            db.UserEmailChanges.Add(change);
+            db.EmailOutbox.Add(EmailOutboxMessage.ForEmailVerification(change.Id, userId, newEmail, "Verify User"));
+            await db.SaveChangesAsync();
+        }
+
+        await Factory.RunDeliveryAsync();
+
+        var message = await mailpit.WaitForMessageAsync(newEmail);
+        await Assert.That(message).IsNotNull();
+
+        // The token is minted at send time: the link in the mail must hash to the value now stored on the change
+        var full = await mailpit.GetMessageAsync(message!.Id);
+        var token = VerifyLinkRegex().Match(full!.Html).Groups[1].Value;
+        await Assert.That(token).IsNotEmpty();
+
+        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        {
+            var stored = await db.UserEmailChanges.AsNoTracking().SingleAsync(c => c.Id == change.Id);
+            await Assert.That(HashingUtils.VerifyToken(token, stored.TokenHash).Verified).IsTrue();
+
+            var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == newEmail);
+            await Assert.That(row.Status).IsEqualTo(EmailStatus.Sent);
+        }
+    }
+
+    [Test]
     public async Task PasswordReset_NewerRequest_SupersedesOlder_OnlyNewestDelivered()
     {
-        var email = UniqueEmail("cron-pwreset-coalesce");
+        var email = UniqueNames.Email("cron-pwreset-coalesce");
         using var mailpit = Factory.CreateMailpitHelper();
 
         var (userId, stamp) = await AddUserAsync(email, "Coalesce User");
@@ -87,12 +134,13 @@ public sealed partial class EmailOutboxDeliveryTests
         // Two pending resets for the same user sharing one coalesce key, each committed in its own
         // transaction so they get distinct created_at timestamps - exactly as two separate API requests
         // would. Both are pending before delivery runs; the newest must win, the older is superseded.
-        var olderOutboxId = await AddPendingResetOutboxAsync(userId, stamp, email, "Coalesce User");
-        var newerOutboxId = await AddPendingResetOutboxAsync(userId, stamp, email, "Coalesce User");
+        var (_, olderOutboxId) = await AddPendingResetAsync(userId, stamp, email, "Coalesce User");
+        var (_, newerOutboxId) = await AddPendingResetAsync(userId, stamp, email, "Coalesce User");
 
         await Factory.RunDeliveryAsync();
 
-        // Exactly one email is delivered.
+        // Exactly one email is delivered: wait for the first to be stored, then count.
+        await Assert.That(await mailpit.WaitForMessageAsync(email)).IsNotNull();
         var delivered = await mailpit.SearchByRecipientAsync(email);
         await Assert.That(delivered.Count).IsEqualTo(1);
 
@@ -106,39 +154,20 @@ public sealed partial class EmailOutboxDeliveryTests
     }
 
     [Test]
-    public async Task AccountActivation_ForASignupThatNoLongerExists_IsSkipped()
+    [Arguments(false)] // Completed, replaced or deleted since this message was queued
+    [Arguments(true)] // Still there, but past its lifetime
+    public async Task AccountActivation_ForASignupThatCannotBeCompleted_IsSkipped_AndMintsNoCode(bool signupStillExists)
     {
-        // Completed, replaced or expired since this message was queued: there is nothing to mail a code for.
-        var email = UniqueEmail("cron-activation-gone");
+        var email = UniqueNames.Email("cron-activation-dead");
         using var mailpit = Factory.CreateMailpitHelper();
 
-        Guid outboxId;
-        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
+        var pendingSignupId = Guid.CreateVersion7();
+        string? seededHash = null;
+        if (signupStillExists)
         {
-            var outbox = EmailOutboxMessage.ForAccountActivation(Guid.CreateVersion7(), email, "Activation User");
-            db.EmailOutbox.Add(outbox);
-            await db.SaveChangesAsync();
-            outboxId = outbox.Id;
+            (pendingSignupId, seededHash) = await AddPendingSignupAsync(email, createdAt: DateTime.UtcNow - Duration.PendingSignupLifetime - TimeSpan.FromMinutes(1));
         }
 
-        await Factory.RunDeliveryAsync();
-
-        await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
-        {
-            var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Id == outboxId);
-            await Assert.That(row.Status).IsEqualTo(EmailStatus.Skipped);
-        }
-
-        await Assert.That((await mailpit.SearchByRecipientAsync(email)).Count).IsEqualTo(0);
-    }
-
-    [Test]
-    public async Task AccountActivation_ForASignupPastItsLifetime_IsSkipped_AndMintsNoCode()
-    {
-        var email = UniqueEmail("cron-activation-expired");
-        using var mailpit = Factory.CreateMailpitHelper();
-
-        var (pendingSignupId, seededHash) = await AddPendingSignupAsync(email, createdAt: DateTime.UtcNow - Duration.PendingSignupLifetime - TimeSpan.FromMinutes(1));
         Guid outboxId;
         await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
         {
@@ -155,9 +184,12 @@ public sealed partial class EmailOutboxDeliveryTests
             var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Id == outboxId);
             await Assert.That(row.Status).IsEqualTo(EmailStatus.Skipped);
 
-            var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
-            await Assert.That(pending.CodeHash).IsEqualTo(seededHash);
-            await Assert.That(pending.CodeSentAt).IsNull();
+            if (signupStillExists)
+            {
+                var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
+                await Assert.That(pending.CodeHash).IsEqualTo(seededHash);
+                await Assert.That(pending.CodeSentAt).IsNull();
+            }
         }
 
         await Assert.That((await mailpit.SearchByRecipientAsync(email)).Count).IsEqualTo(0);
@@ -166,7 +198,7 @@ public sealed partial class EmailOutboxDeliveryTests
     [Test]
     public async Task AccountActivation_IsDelivered_AndEmailedCodeMatchesStoredHash()
     {
-        var email = UniqueEmail("cron-activation");
+        var email = UniqueNames.Email("cron-activation");
         using var mailpit = Factory.CreateMailpitHelper();
 
         var (pendingSignupId, seededHash) = await AddPendingSignupAsync(email, failedAttempts: 3);
@@ -219,8 +251,6 @@ public sealed partial class EmailOutboxDeliveryTests
         return (pending.Id, pending.CodeHash);
     }
 
-    // --- Helpers ---
-
     private async Task<(Guid UserId, Guid Stamp)> AddUserAsync(string email, string name)
     {
         await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
@@ -236,44 +266,27 @@ public sealed partial class EmailOutboxDeliveryTests
         };
         db.Users.Add(user);
         await db.SaveChangesAsync();
-
-        // Read back the stamp in case the store generated it, so seeded SecurityStampAtCreate matches.
-        var stamp = await db.Users.AsNoTracking().Where(u => u.Id == user.Id).Select(u => u.SecurityStamp).FirstAsync();
-        return (user.Id, stamp);
+        return (user.Id, user.SecurityStamp);
     }
 
-    private static UserPasswordReset NewResetRow(Guid userId, Guid stamp) => new()
-    {
-        Id = Guid.CreateVersion7(),
-        UserId = userId,
-        TokenHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
-        SecurityStampAtCreate = stamp,
-        CreatedAt = DateTime.UtcNow
-    };
-
-    private async Task<Guid> AddPendingResetAsync(Guid userId, Guid stamp, string email, string name)
+    /// <summary>Seeds a reset and its outbox row in their own transaction.</summary>
+    private async Task<(Guid ResetId, Guid OutboxId)> AddPendingResetAsync(Guid userId, Guid stamp, string email, string name)
     {
         await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
-        var reset = NewResetRow(userId, stamp);
-        db.UserPasswordResets.Add(reset);
-        db.EmailOutbox.Add(EmailOutboxMessage.ForPasswordReset(reset.Id, userId, email, name));
-        await db.SaveChangesAsync();
-        return reset.Id;
-    }
-
-    /// <summary>Seeds a reset + its outbox row in their own transaction and returns the outbox row id.</summary>
-    private async Task<Guid> AddPendingResetOutboxAsync(Guid userId, Guid stamp, string email, string name)
-    {
-        await using var db = await Factory.DbContextFactory.CreateDbContextAsync();
-        var reset = NewResetRow(userId, stamp);
+        var reset = new UserPasswordReset
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = userId,
+            TokenHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
+            SecurityStampAtCreate = stamp,
+            CreatedAt = DateTime.UtcNow
+        };
         var outbox = EmailOutboxMessage.ForPasswordReset(reset.Id, userId, email, name);
         db.UserPasswordResets.Add(reset);
         db.EmailOutbox.Add(outbox);
         await db.SaveChangesAsync();
-        return outbox.Id;
+        return (reset.Id, outbox.Id);
     }
-
-    private static string UniqueEmail(string prefix) => $"{prefix}-{Guid.NewGuid().ToString("N")[..8]}@test.org";
 
     private static string? ExtractResetToken(string html)
     {
@@ -283,4 +296,8 @@ public sealed partial class EmailOutboxDeliveryTests
 
     [GeneratedRegex(@"/account/password/recover/[0-9a-fA-F\-]+/([A-Za-z0-9]+)", RegexOptions.IgnoreCase)]
     private static partial Regex ResetLinkRegex();
+
+    // HtmlEncoder may write the = as a character reference
+    [GeneratedRegex(@"/verify-email\?token(?:=|&#x3D;|&#61;)([A-Za-z0-9]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex VerifyLinkRegex();
 }

@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.IntegrationTests.Shared;
 using Testcontainers.PostgreSql;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -33,7 +34,7 @@ public sealed class LimitNormalizationMigrationTests
     [Test]
     public async Task OutOfRangeLimits_AreWrappedOnceAndThenConstrained()
     {
-        await using var container = new PostgreSqlBuilder(image: "timescale/timescaledb:latest-pg18").Build();
+        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb).Build();
         await container.StartAsync();
 
         MigrationOpenShockContext CreateContext() => new(container.GetConnectionString(), false, NullLoggerFactory.Instance);

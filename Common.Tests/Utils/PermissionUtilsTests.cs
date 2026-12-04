@@ -6,6 +6,12 @@ namespace OpenShock.Common.Tests.Utils;
 
 public sealed class PermissionUtilsTests
 {
+    private static SharePermsAndLimits Perms(bool shock, bool vibrate, bool sound, bool live) => new()
+    {
+        Shock = shock, Vibrate = vibrate, Sound = sound, Live = live,
+        Duration = null, Intensity = null
+    };
+
     [Test]
     public async Task NullPerms_AlwaysAllowed()
     {
@@ -16,116 +22,27 @@ public sealed class PermissionUtilsTests
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Shock, true, null)).IsTrue();
     }
 
+    // A denied case grants every other permission, so reading the wrong flag would let it through.
     [Test]
-    public async Task Shock_Allowed_WhenShockPermTrue()
+    [Arguments(ControlType.Shock, true, false, false, true)]
+    [Arguments(ControlType.Shock, false, true, true, false)]
+    [Arguments(ControlType.Vibrate, false, true, false, true)]
+    [Arguments(ControlType.Vibrate, true, false, true, false)]
+    [Arguments(ControlType.Sound, false, false, true, true)]
+    [Arguments(ControlType.Sound, true, true, false, false)]
+    [Arguments(ControlType.Stop, true, false, false, true)]     // stop needs any one of the three
+    [Arguments(ControlType.Stop, false, true, false, true)]
+    [Arguments(ControlType.Stop, false, false, true, true)]
+    [Arguments(ControlType.Stop, false, false, false, false)]
+    public async Task IsAllowed_ChecksTheMatchingPermission(ControlType type, bool shock, bool vibrate, bool sound, bool expected)
     {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = false, Sound = false, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Shock, false, perms)).IsTrue();
-    }
-
-    [Test]
-    public async Task Shock_Denied_WhenShockPermFalse()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = true, Sound = true, Live = true,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Shock, false, perms)).IsFalse();
-    }
-
-    [Test]
-    public async Task Vibrate_Allowed_WhenVibratePermTrue()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = true, Sound = false, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Vibrate, false, perms)).IsTrue();
-    }
-
-    [Test]
-    public async Task Vibrate_Denied_WhenVibratePermFalse()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = false, Sound = true, Live = true,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Vibrate, false, perms)).IsFalse();
-    }
-
-    [Test]
-    public async Task Sound_Allowed_WhenSoundPermTrue()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = false, Sound = true, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Sound, false, perms)).IsTrue();
-    }
-
-    [Test]
-    public async Task Sound_Denied_WhenSoundPermFalse()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = true, Sound = false, Live = true,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Sound, false, perms)).IsFalse();
-    }
-
-    [Test]
-    public async Task Stop_Allowed_WhenAnyPermTrue()
-    {
-        var shockOnly = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = false, Sound = false, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Stop, false, shockOnly)).IsTrue();
-
-        var vibrateOnly = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = true, Sound = false, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Stop, false, vibrateOnly)).IsTrue();
-
-        var soundOnly = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = false, Sound = true, Live = false,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Stop, false, soundOnly)).IsTrue();
-    }
-
-    [Test]
-    public async Task Stop_Denied_WhenAllPermsFalse()
-    {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = false, Vibrate = false, Sound = false, Live = true,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed(ControlType.Stop, false, perms)).IsFalse();
+        await Assert.That(PermissionUtils.IsAllowed(type, false, Perms(shock, vibrate, sound, live: true))).IsEqualTo(expected);
     }
 
     [Test]
     public async Task Live_Denied_WhenLivePermFalse()
     {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = true, Sound = true, Live = false,
-            Duration = null, Intensity = null
-        };
+        var perms = Perms(true, true, true, live: false);
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Shock, true, perms)).IsFalse();
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Vibrate, true, perms)).IsFalse();
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Sound, true, perms)).IsFalse();
@@ -134,11 +51,7 @@ public sealed class PermissionUtilsTests
     [Test]
     public async Task Live_Allowed_WhenLivePermTrue()
     {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = true, Sound = true, Live = true,
-            Duration = null, Intensity = null
-        };
+        var perms = Perms(true, true, true, live: true);
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Shock, true, perms)).IsTrue();
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Vibrate, true, perms)).IsTrue();
         await Assert.That(PermissionUtils.IsAllowed(ControlType.Sound, true, perms)).IsTrue();
@@ -147,11 +60,6 @@ public sealed class PermissionUtilsTests
     [Test]
     public async Task UnknownControlType_ReturnsFalse()
     {
-        var perms = new SharePermsAndLimits
-        {
-            Shock = true, Vibrate = true, Sound = true, Live = true,
-            Duration = null, Intensity = null
-        };
-        await Assert.That(PermissionUtils.IsAllowed((ControlType)999, false, perms)).IsFalse();
+        await Assert.That(PermissionUtils.IsAllowed((ControlType)999, false, Perms(true, true, true, live: true))).IsFalse();
     }
 }

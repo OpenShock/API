@@ -11,7 +11,7 @@ namespace OpenShock.Common.Models;
 /// <remarks>
 /// - Accepts versions in the form <c>MAJOR[.MINOR[.PATCH]][-PRERELEASE][+BUILD]</c>.
 /// - Numeric parts are parsed into <see cref="ushort"/>.
-/// - Leading/trailing whitespace is trimmed.
+/// - Whitespace is not trimmed: a version with leading or trailing whitespace is rejected.
 /// - Total input length is capped by <see cref="MaxLength"/>.
 /// - This is intentionally permissive and not a full SemVer 2.0 validator.
 /// </remarks>

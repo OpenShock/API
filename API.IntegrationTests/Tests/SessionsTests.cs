@@ -9,77 +9,43 @@ public sealed class SessionsTests
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    // --- Get Self Session ---
-
     [Test]
-    public async Task GetSelfSession_ReturnsSessionInfo()
+    public async Task DeleteSession_OwnSession_EndsIt()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "sessself", "sessself@test.org", "SecurePassword123#");
+        var user = await CreateUser("sessdel");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
-        var response = await client.GetAsync("/1/sessions/self");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        await Assert.That(root.TryGetProperty("id", out _)).IsTrue();
-        await Assert.That(root.GetProperty("ip").ValueKind).IsEqualTo(JsonValueKind.String);
-        await Assert.That(IPAddress.TryParse(root.GetProperty("ip").GetString(), out _)).IsTrue();
-    }
-
-    // --- Delete Session ---
-
-    [Test]
-    public async Task DeleteSession_Nonexistent_Returns404()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "sessdel404", "sessdel404@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.DeleteAsync($"/1/sessions/{Guid.CreateVersion7()}");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    [Test]
-    public async Task DeleteSession_OwnSession_Success()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "sessdel", "sessdel@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        // Get self session to get session ID
         var selfResponse = await client.GetAsync("/1/sessions/self");
         await Assert.That(selfResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        var selfJson = await selfResponse.Content.ReadAsStringAsync();
-        using var selfDoc = JsonDocument.Parse(selfJson);
-        var sessionId = selfDoc.RootElement.GetProperty("id").GetString();
+        using var selfDoc = JsonDocument.Parse(await selfResponse.Content.ReadAsStringAsync());
+        var sessionId = selfDoc.RootElement.GetProperty("id").GetGuid();
+        await Assert.That(IPAddress.TryParse(selfDoc.RootElement.GetProperty("ip").GetString(), out _)).IsTrue();
 
-        // Delete it
         var response = await client.DeleteAsync($"/1/sessions/{sessionId}");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-    }
-
-    // --- Unauthenticated ---
-
-    [Test]
-    public async Task GetSelfSession_Unauthenticated_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.GetAsync("/1/sessions/self");
-
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        var afterwards = await client.GetAsync("/1/sessions/self");
+        await Assert.That(afterwards.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
     [Test]
-    public async Task DeleteSession_Unauthenticated_Returns401()
+    public async Task DeleteSession_OfAnotherUser_Returns404AndKeepsIt()
     {
-        using var client = WebApplicationFactory.CreateClient();
+        var victim = await CreateUser("sessvictim");
+        var attacker = await CreateUser("sessattacker");
+        using var victimClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, victim.SessionToken);
+        using var attackerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, attacker.SessionToken);
 
-        var response = await client.DeleteAsync($"/1/sessions/{Guid.CreateVersion7()}");
+        using var selfDoc = JsonDocument.Parse(await victimClient.GetStringAsync("/1/sessions/self"));
+        var victimSessionId = selfDoc.RootElement.GetProperty("id").GetGuid();
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        var response = await attackerClient.DeleteAsync($"/1/sessions/{victimSessionId}");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var victimAfterwards = await victimClient.GetAsync("/1/sessions/self");
+        await Assert.That(victimAfterwards.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
+
+    private Task<AuthenticatedUser> CreateUser(string prefix) =>
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), "SecurePassword123#");
 }

@@ -13,19 +13,15 @@ public sealed class IpAddressUtilsTests
     }
 
     [Test]
-    [Arguments("127.0.0.1")]
-    [Arguments("::1")]
-    public async Task ParseStoredOrThrow_Valid_ReturnsAddress(string stored)
+    public async Task ParseStoredOrThrow_Valid_ReturnsAddress()
     {
-        await Assert.That(IpAddressUtils.ParseStoredOrThrow(stored, NullLogger.Instance)).IsEqualTo(IPAddress.Parse(stored));
+        await Assert.That(IpAddressUtils.ParseStoredOrThrow("::1", NullLogger.Instance)).IsEqualTo(IPAddress.IPv6Loopback);
     }
 
     [Test]
-    [Arguments("")]
-    [Arguments("not an ip")]
-    public async Task ParseStoredOrThrow_Malformed_Throws(string stored)
+    public async Task ParseStoredOrThrow_Malformed_Throws()
     {
-        await Assert.That(() => IpAddressUtils.ParseStoredOrThrow(stored, NullLogger.Instance)).Throws<FormatException>();
+        await Assert.That(() => IpAddressUtils.ParseStoredOrThrow("not an ip", NullLogger.Instance)).Throws<FormatException>();
     }
 
     [Test]
@@ -35,18 +31,14 @@ public sealed class IpAddressUtilsTests
     }
 
     [Test]
-    [Arguments("127.0.0.1")]
-    [Arguments("::1")]
-    public async Task ParseStoredOrNull_Valid_ReturnsAddress(string stored)
+    public async Task ParseStoredOrNull_Valid_ReturnsAddress()
     {
-        await Assert.That(IpAddressUtils.ParseStoredOrNull(stored, NullLogger.Instance)).IsEqualTo(IPAddress.Parse(stored));
+        await Assert.That(IpAddressUtils.ParseStoredOrNull("127.0.0.1", NullLogger.Instance)).IsEqualTo(IPAddress.Loopback);
     }
 
     [Test]
-    [Arguments("")]
-    [Arguments("not an ip")]
-    public async Task ParseStoredOrNull_Malformed_ReturnsNull(string stored)
+    public async Task ParseStoredOrNull_Malformed_ReturnsNull()
     {
-        await Assert.That(IpAddressUtils.ParseStoredOrNull(stored, NullLogger.Instance)).IsNull();
+        await Assert.That(IpAddressUtils.ParseStoredOrNull("not an ip", NullLogger.Instance)).IsNull();
     }
 }

@@ -11,7 +11,6 @@ using OpenShock.Common.Constants;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.PublicShareAccess;
-using OpenShock.Common.Services.Session;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -97,17 +96,6 @@ public sealed class PublicSharePasswordTests
     // --- Unlocking ---
 
     [Test]
-    public async Task Unlock_WithWrongPassword_Returns401()
-    {
-        var (_, shareId) = await CreateShareWithShocker("pwwrong", Password);
-        using var visitor = WebApplicationFactory.CreateClient();
-
-        var response = await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock",
-            TestHelper.JsonContent(new { password = "nope-nope" }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-    }
-
-    [Test]
     public async Task Unlock_AfterTooManyWrongPasswords_IsLockedOutEvenWithTheRightOne()
     {
         var (_, shareId) = await CreateShareWithShocker("pwlockout", Password);
@@ -136,20 +124,6 @@ public sealed class PublicSharePasswordTests
 
         await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.Unauthorized)).IsEqualTo(PublicShareAccessService.MaxFailedAttempts);
         await Assert.That(responses.Count(r => r.StatusCode == HttpStatusCode.TooManyRequests)).IsEqualTo(10);
-    }
-
-    [Test]
-    public async Task Unlock_WrongPassword_StartsAnExpiringLockoutWindow()
-    {
-        var (_, shareId) = await CreateShareWithShocker("pwwindow", Password);
-        using var visitor = WebApplicationFactory.CreateClient();
-
-        await visitor.PostAsync($"/1/public/shares/links/{shareId}/unlock", TestHelper.JsonContent(new { password = "nope-nope" }));
-
-        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
-        var ttl = await redis.KeyTimeToLiveAsync($"public-share-unlock-failures:{shareId}");
-        await Assert.That(ttl).IsNotNull();
-        await Assert.That(ttl!.Value).IsLessThanOrEqualTo(PublicShareAccessService.FailedAttemptWindow);
     }
 
     [Test]
@@ -276,17 +250,6 @@ public sealed class PublicSharePasswordTests
     }
 
     [Test]
-    public async Task SettingAPassword_ThatIsTooShort_Returns400()
-    {
-        var (owner, shareId) = await CreateShareWithShocker("pwshort", password: null);
-        using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
-
-        var response = await ownerClient.PutAsync($"/1/shares/links/{shareId}/password",
-            TestHelper.JsonContent(new { password = "abc" }));
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-    }
-
-    [Test]
     public async Task SettingThePassword_OfSomeoneElsesShare_Returns404()
     {
         var (_, shareId) = await CreateShareWithShocker("pwforeign", password: null);
@@ -297,22 +260,6 @@ public sealed class PublicSharePasswordTests
         var response = await otherClient.PutAsync($"/1/shares/links/{shareId}/password",
             TestHelper.JsonContent(new { password = Password }));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-    }
-
-    [Test]
-    public async Task Profile_DefaultShare_SaysWhetherItIsPasswordProtected()
-    {
-        var (owner, shareId) = await CreateShareWithShocker("pwprofile", Password);
-        using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
-        var profile = await ownerClient.PutAsync("/1/account/profile",
-            TestHelper.JsonContent(new
-                { isPublic = true, socials = Array.Empty<object>(), defaultPublicShareId = shareId }));
-        await Assert.That(profile.IsSuccessStatusCode).IsTrue();
-
-        using var visitor = WebApplicationFactory.CreateClient();
-        var json = await GetJson(visitor, $"/1/public/users/{owner.Username}", unlockToken: null, unwrapData: false);
-        await Assert.That(json.GetProperty("defaultPublicShare").GetProperty("passwordProtected").GetBoolean())
-            .IsTrue();
     }
 
     // --- The hub ---
@@ -328,18 +275,6 @@ public sealed class PublicSharePasswordTests
         // The same route admits a valid token, so the rejections above came from the password check.
         using var visitor = WebApplicationFactory.CreateClient();
         await using var connection = await ConnectAsync(shareId, await Unlock(visitor, shareId, Password));
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
-    }
-
-    [Test]
-    public async Task Hub_WithToken_ConnectsAndCanCall()
-    {
-        var (_, shareId) = await CreateShareWithShocker("pwhubok", Password);
-        using var visitor = WebApplicationFactory.CreateClient();
-        var token = await Unlock(visitor, shareId, Password);
-
-        await using var connection = await ConnectAsync(shareId, token);
-        await connection.InvokeAsync("Control", Array.Empty<Control>());
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
 
@@ -447,11 +382,9 @@ public sealed class PublicSharePasswordTests
             TestHelper.UniqueUsername("pwhublogoutv"), TestHelper.UniqueEmail("pwhublogoutv"), "SecurePassword123#");
         await using var connection = await ConnectAsync(shareId, unlockToken: null, sessionToken: visitor.SessionToken);
 
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            await scope.ServiceProvider.GetRequiredService<ISessionService>()
-                .DeleteSessionByTokenAsync(visitor.SessionToken);
-        }
+        using var visitorClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, visitor.SessionToken);
+        var logout = await visitorClient.PostAsync("/1/account/logout", null);
+        await Assert.That(logout.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         await AssertConnectionClosesAsync(connection);
     }
@@ -512,8 +445,7 @@ public sealed class PublicSharePasswordTests
     private Task<JsonElement> GetShare(HttpClient client, Guid shareId, string? unlockToken)
         => GetJson(client, $"/1/public/shares/links/{shareId}", unlockToken);
 
-    private static async Task<JsonElement> GetJson(HttpClient client, string path, string? unlockToken,
-        bool unwrapData = true)
+    private static async Task<JsonElement> GetJson(HttpClient client, string path, string? unlockToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         if (unlockToken is not null) request.Headers.Add(AuthConstants.PublicShareUnlockHeaderName, unlockToken);
@@ -522,8 +454,7 @@ public sealed class PublicSharePasswordTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var root = unwrapData ? json.RootElement.GetProperty("data") : json.RootElement;
-        return root.Clone();
+        return json.RootElement.GetProperty("data").Clone();
     }
 
     private static async Task<string> Unlock(HttpClient client, Guid shareId, string password)

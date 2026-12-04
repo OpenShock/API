@@ -63,7 +63,9 @@ public sealed class EmailProviderBlacklistTests
     {
         var suffix = Guid.NewGuid().ToString("N")[..12];
         using var client = await CreateAdminClient("blacklistinvalid");
-        string[] invalid = ["localhost", "127.0.0.1", "not a domain", "@", new string('a', 250) + ".example", "under_score.example", "-leading.example", "trailing-.example", "double..dot.example", "two-dots.example..", "user@", "1.2.3.4", "münchen.example"];
+        // Which entries are domains is EmailValidator.TryNormalizeDomain's business (EmailValidatorTests); these
+        // are the shapes it rejects that its tests do not list.
+        string[] invalid = ["@", new string('a', 250) + ".example", "under_score.example", "-leading.example", "trailing-.example", "double..dot.example"];
 
         try
         {

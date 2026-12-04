@@ -8,7 +8,7 @@ namespace OpenShock.Common.Tests.Redis;
 
 /// <summary>
 /// The API publishes these messages and the gateway consumes them, so during a rolling deploy old and new builds
-/// talk to each other. The pinned bytes guard the wire format, the round trips guard the union dispatch.
+/// talk to each other. The pinned bytes guard the wire format, decoding them back guards the union dispatch.
 /// </summary>
 public sealed class PubSubSerializationTests
 {
@@ -16,43 +16,35 @@ public sealed class PubSubSerializationTests
     private static readonly MessagePackSerializerOptions Options = MessagePackSerializerOptions.Standard.WithResolver(
         CompositeResolver.Create(NativeGuidResolver.Instance, StandardResolver.Instance));
 
-    private static T RoundTrip<T>(T value) =>
-        MessagePackSerializer.Deserialize<T>(MessagePackSerializer.Serialize(value, Options), Options);
+    private static T FromHex<T>(string hex) => MessagePackSerializer.Deserialize<T>(Convert.FromHexString(hex), Options);
+
+    private static string ToHex<T>(T value) => Convert.ToHexString(MessagePackSerializer.Serialize(value, Options));
+
+    private static readonly Guid FixedId = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");
+    private static readonly string FixedIdHex = Convert.ToHexString(FixedId.ToByteArray());
 
     [Test]
-    public async Task DeviceMessage_WireFormat_IsUnchanged()
+    public async Task DeviceMessage_Trigger_WireFormat_IsUnchanged()
     {
-        var bytes = MessagePackSerializer.Serialize(DeviceMessage.Create(DeviceTriggerType.DeviceReboot), Options);
-
         // [ [unionKey 0, [Type 2]] ]
-        await Assert.That(Convert.ToHexString(bytes)).IsEqualTo("9192009102");
-    }
+        const string hex = "9192009102";
 
-    [Test]
-    public async Task DeviceStatus_WireFormat_IsUnchanged()
-    {
-        var deviceId = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");
-        var bytes = MessagePackSerializer.Serialize(DeviceStatus.Create(deviceId, DeviceBoolStateType.Online, true), Options);
-        var guidHex = Convert.ToHexString(deviceId.ToByteArray());
+        await Assert.That(ToHex(DeviceMessage.Create(DeviceTriggerType.DeviceReboot))).IsEqualTo(hex);
 
-        // [ bin8(16) deviceId, [unionKey 0, [Type 0, State true]] ]
-        await Assert.That(Convert.ToHexString(bytes)).IsEqualTo($"92C410{guidHex}92009200C3");
-    }
-
-    [Test]
-    public async Task DeviceMessage_Trigger_RoundTrips()
-    {
-        var payload = RoundTrip(DeviceMessage.Create(DeviceTriggerType.DeviceEmergencyStop)).Payload;
-
+        var payload = FromHex<DeviceMessage>(hex).Payload;
         await Assert.That(payload).IsTypeOf<DeviceTriggerPayload>();
-        await Assert.That(((DeviceTriggerPayload)payload).Type).IsEqualTo(DeviceTriggerType.DeviceEmergencyStop);
+        await Assert.That(((DeviceTriggerPayload)payload).Type).IsEqualTo(DeviceTriggerType.DeviceReboot);
     }
 
     [Test]
-    public async Task DeviceMessage_Toggle_RoundTrips()
+    public async Task DeviceMessage_Toggle_WireFormat_IsUnchanged()
     {
-        var payload = RoundTrip(DeviceMessage.Create(DeviceToggleTarget.CaptivePortal, true)).Payload;
+        // [ [unionKey 1, [Target 0, State true]] ]
+        const string hex = "9192019200C3";
 
+        await Assert.That(ToHex(DeviceMessage.Create(DeviceToggleTarget.CaptivePortal, true))).IsEqualTo(hex);
+
+        var payload = FromHex<DeviceMessage>(hex).Payload;
         await Assert.That(payload).IsTypeOf<DeviceTogglePayload>();
         var toggle = (DeviceTogglePayload)payload;
         await Assert.That(toggle.Target).IsEqualTo(DeviceToggleTarget.CaptivePortal);
@@ -60,21 +52,24 @@ public sealed class PubSubSerializationTests
     }
 
     [Test]
-    public async Task DeviceMessage_Control_RoundTrips()
+    public async Task DeviceMessage_Control_WireFormat_IsUnchanged()
     {
         var command = new ShockerControlCommand
         {
-            ShockerId = Guid.CreateVersion7(),
+            ShockerId = FixedId,
             RfId = 1234,
             Intensity = 50,
             Duration = 1000,
             Type = ControlType.Vibrate,
-            Model = ShockerModelType.CaiXianlin,
+            Model = ShockerModelType.Petrainer998DR,
             Exclusive = true
         };
+        // [ [unionKey 2, [ [ [bin8(16) ShockerId, RfId 1234, Intensity 50, Duration 1000, Type 2, Model 2, Exclusive true] ] ]] ]
+        var hex = $"919202919197C410{FixedIdHex}CD04D232CD03E80202C3";
 
-        var payload = RoundTrip(DeviceMessage.Create(new DeviceControlPayload { Controls = [command] })).Payload;
+        await Assert.That(ToHex(DeviceMessage.Create(new DeviceControlPayload { Controls = [command] }))).IsEqualTo(hex);
 
+        var payload = FromHex<DeviceMessage>(hex).Payload;
         await Assert.That(payload).IsTypeOf<DeviceControlPayload>();
         var controls = ((DeviceControlPayload)payload).Controls;
         await Assert.That(controls).Count().IsEqualTo(1);
@@ -88,24 +83,29 @@ public sealed class PubSubSerializationTests
     }
 
     [Test]
-    public async Task DeviceMessage_OtaInstall_RoundTrips()
+    public async Task DeviceMessage_OtaInstall_WireFormat_IsUnchanged()
     {
         var version = SemVersion.Parse("1.4.2-beta.1");
+        // [ [unionKey 3, [ [Major 1, Minor 4, Patch 2, Prerelease "beta.1", Build nil] ]] ]
+        const string hex = "9192039195010402A6626574612E31C0";
 
-        var payload = RoundTrip(DeviceMessage.Create(new DeviceOtaInstallPayload { Version = version })).Payload;
+        await Assert.That(ToHex(DeviceMessage.Create(new DeviceOtaInstallPayload { Version = version }))).IsEqualTo(hex);
 
+        var payload = FromHex<DeviceMessage>(hex).Payload;
         await Assert.That(payload).IsTypeOf<DeviceOtaInstallPayload>();
         await Assert.That(((DeviceOtaInstallPayload)payload).Version).IsEqualTo(version);
     }
 
     [Test]
-    public async Task DeviceStatus_BoolState_RoundTrips()
+    public async Task DeviceStatus_WireFormat_IsUnchanged()
     {
-        var deviceId = Guid.CreateVersion7();
+        // [ bin8(16) deviceId, [unionKey 0, [Type 1, State true]] ]
+        var hex = $"92C410{FixedIdHex}92009201C3";
 
-        var status = RoundTrip(DeviceStatus.Create(deviceId, DeviceBoolStateType.EStopped, true));
+        await Assert.That(ToHex(DeviceStatus.Create(FixedId, DeviceBoolStateType.EStopped, true))).IsEqualTo(hex);
 
-        await Assert.That(status.DeviceId).IsEqualTo(deviceId);
+        var status = FromHex<DeviceStatus>(hex);
+        await Assert.That(status.DeviceId).IsEqualTo(FixedId);
         await Assert.That(status.Payload).IsTypeOf<DeviceBoolStatePayload>();
         var state = (DeviceBoolStatePayload)status.Payload;
         await Assert.That(state.Type).IsEqualTo(DeviceBoolStateType.EStopped);

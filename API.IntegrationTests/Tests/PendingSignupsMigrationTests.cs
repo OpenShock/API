@@ -1,9 +1,11 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Utils;
+using OpenShock.IntegrationTests.Shared;
 using Testcontainers.PostgreSql;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -19,7 +21,7 @@ public sealed class PendingSignupsMigrationTests
     [Test]
     public async Task NeverActivatedAccounts_BecomePendingSignups_AndTheRestIsLeftAlone()
     {
-        await using var container = new PostgreSqlBuilder(image: "timescale/timescaledb:latest-pg18").Build();
+        await using var container = new PostgreSqlBuilder(image: ContainerImages.TimescaleDb).Build();
         await container.StartAsync();
 
         MigrationOpenShockContext CreateContext() => new(container.GetConnectionString(), false, NullLoggerFactory.Instance);
@@ -30,6 +32,7 @@ public sealed class PendingSignupsMigrationTests
         var staff = Guid.CreateVersion7();
         var deactivated = Guid.CreateVersion7();
         var ownsHub = Guid.CreateVersion7();
+        var ownsApiToken = Guid.CreateVersion7();
         var twoIdentities = Guid.CreateVersion7();
         var noCredential = Guid.CreateVersion7();
         var invited = Guid.CreateVersion7();
@@ -46,6 +49,7 @@ public sealed class PendingSignupsMigrationTests
                 NewUser(staff, "migratestaff", passwordHash, isActivated: false, RoleType.Staff),
                 NewUser(deactivated, "migratedeactivated", passwordHash, isActivated: false),
                 NewUser(ownsHub, "migratehub", passwordHash, isActivated: false),
+                NewUser(ownsApiToken, "migrateapitoken", passwordHash, isActivated: false),
                 NewUser(twoIdentities, "migratetwoidentities", passwordHash: null, isActivated: false),
                 // Nothing to resume a signup with, so there is nothing to move it to.
                 NewUser(noCredential, "migratenocredential", passwordHash: null, isActivated: false),
@@ -59,6 +63,7 @@ public sealed class PendingSignupsMigrationTests
                 new UserOAuthConnection { UserId = twoIdentities, ProviderKey = "google", ExternalId = "migrate-two-google", DisplayName = "Second" });
             db.UserDeactivations.Add(new UserDeactivation { DeactivatedUserId = deactivated, DeactivatedByUserId = deactivated, DeleteLater = false });
             db.Devices.Add(new Device { Id = Guid.CreateVersion7(), OwnerId = ownsHub, Name = "Hub", Token = "pending-signups-migration-token" });
+            db.ApiTokens.Add(new ApiToken { Id = Guid.CreateVersion7(), UserId = ownsApiToken, Name = "Token", TokenHash = HashingUtils.HashToken("pending-signups-migration-api-token"), CreatedByIp = IPAddress.Loopback, Permissions = [PermissionType.Shockers_Use] });
             await db.SaveChangesAsync();
 
             // The table the migration drops, with the link that was mailed for one of the accounts.
@@ -80,6 +85,7 @@ public sealed class PendingSignupsMigrationTests
             await Assert.That(users).Contains(staff);
             await Assert.That(users).Contains(deactivated);
             await Assert.That(users).Contains(ownsHub);
+            await Assert.That(users).Contains(ownsApiToken);
             await Assert.That(users).Contains(twoIdentities);
             await Assert.That(users).Contains(noCredential);
             await Assert.That(users).Contains(invited);

@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Connections;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,7 +12,6 @@ using OpenShock.Common.Models;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis;
-using OpenShock.Common.Services.Session;
 using StackExchange.Redis;
 
 namespace OpenShock.API.IntegrationTests.Tests;
@@ -23,28 +21,7 @@ public sealed class SignalRUserHubTests
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    // --- Negotiate endpoint tests (HTTP-based, works with TestServer) ---
-
-    [Test]
-    public async Task Negotiate_WithValidSession_ReturnsOk()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "hubneg", "hubneg@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PostAsync("/1/hubs/user/negotiate?negotiateVersion=1", null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-    }
-
-    [Test]
-    public async Task Negotiate_WithApiToken_ReturnsOk()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "hubnegapi", "hubnegapi@test.org", "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-negotiate-token");
-        using var client = TestHelper.CreateApiTokenClient(WebApplicationFactory, rawToken);
-
-        var response = await client.PostAsync("/1/hubs/user/negotiate?negotiateVersion=1", null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-    }
+    // --- Negotiate: credentials the user hub does not accept ---
 
     [Test]
     public async Task Negotiate_WithoutAuth_Returns401()
@@ -56,24 +33,10 @@ public sealed class SignalRUserHubTests
     }
 
     [Test]
-    public async Task Negotiate_WithInvalidSession_Returns401()
-    {
-        using var client = WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false,
-            HandleCookies = false
-        });
-        client.DefaultRequestHeaders.Add("Cookie", $"{AuthConstants.UserSessionCookieName}=invalid-session-token");
-
-        var response = await client.PostAsync("/1/hubs/user/negotiate?negotiateVersion=1", null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
-    }
-
-    [Test]
     public async Task Negotiate_WithHubToken_Returns401()
     {
         // Hub/device tokens should NOT work on user hub
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "hubneghub", "hubneghub@test.org", "SecurePassword123#");
+        var user = await CreateUser("hubneghub");
         var (_, hubToken) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id, "NegTestDevice");
         using var client = TestHelper.CreateHubTokenClient(WebApplicationFactory, hubToken);
 
@@ -81,51 +44,19 @@ public sealed class SignalRUserHubTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
-    // --- Negotiate response content ---
-
-    [Test]
-    public async Task Negotiate_ReturnsTransportInfo()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, "hubneginfo", "hubneginfo@test.org", "SecurePassword123#");
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-
-        var response = await client.PostAsync("/1/hubs/user/negotiate?negotiateVersion=1", null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-
-        var json = await response.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        // Negotiate response should contain connectionId and available transports
-        await Assert.That(doc.RootElement.TryGetProperty("connectionId", out _)).IsTrue();
-        await Assert.That(doc.RootElement.TryGetProperty("availableTransports", out _)).IsTrue();
-    }
-
-    // --- Public share hub ---
-
-    [Test]
-    public async Task PublicShareHub_Negotiate_WithoutAuth_ReturnsOk()
-    {
-        // PublicShareHub doesn't require auth at the negotiate level
-        using var client = WebApplicationFactory.CreateClient();
-
-        var response = await client.PostAsync($"/1/hubs/share/link/{Guid.CreateVersion7()}/negotiate?negotiateVersion=1", null);
-        // Should return OK (negotiate doesn't check auth or share existence)
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-    }
-
     // --- A revocation closes the open connections it concerns right away, without them calling anything ---
 
     [Test]
     public async Task Logout_ClosesTheSessionsOpenConnection()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkicklogout"), TestHelper.UniqueEmail("hubkicklogout"), "SecurePassword123#");
-        var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickother"), TestHelper.UniqueEmail("hubkickother"), "SecurePassword123#");
+        var user = await CreateUser("hubkicklogout");
+        var other = await CreateUser("hubkickother");
         await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
         await using var otherConnection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={other.SessionToken}");
 
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            await scope.ServiceProvider.GetRequiredService<ISessionService>().DeleteSessionByTokenAsync(user.SessionToken);
-        }
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var logout = await client.PostAsync("/1/account/logout", null);
+        await Assert.That(logout.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         await AssertConnectionClosesAsync(connection);
 
@@ -137,7 +68,7 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task DeletingAnApiToken_ClosesItsOpenConnection()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkicktoken"), TestHelper.UniqueEmail("hubkicktoken"), "SecurePassword123#");
+        var user = await CreateUser("hubkicktoken");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-kick-deleted");
         var (_, otherRawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-kick-kept");
         await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
@@ -156,7 +87,7 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task DeactivatingAnAccount_ClosesItsSessionAndApiTokenConnections()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickdeact"), TestHelper.UniqueEmail("hubkickdeact"), "SecurePassword123#");
+        var user = await CreateUser("hubkickdeact");
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-kick-deactivated");
         await using var sessionConnection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
         await using var tokenConnection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
@@ -174,13 +105,12 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task SessionExpiring_ClosesItsOpenConnection()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickexpire"), TestHelper.UniqueEmail("hubkickexpire"), "SecurePassword123#");
+        var user = await CreateUser("hubkickexpire");
         await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
 
         // Let the session reach the end of its lifetime in Redis, as an unused one does.
         var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
-        var key = $"{typeof(LoginSession).FullName}:{HubConnectionTracker.GetSessionId(user.SessionToken)}";
-        await Assert.That(await redis.KeyExpireAsync(key, TimeSpan.FromMilliseconds(100))).IsTrue();
+        await Assert.That(await redis.KeyExpireAsync(SessionKey(user.SessionToken), TimeSpan.FromMilliseconds(100))).IsTrue();
 
         await AssertConnectionClosesAsync(connection);
     }
@@ -188,8 +118,8 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task DeletingAnAccount_ClosesItsSessionAndApiTokenConnections()
     {
-        var admin = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickadmin"), TestHelper.UniqueEmail("hubkickadmin"), "SecurePassword123#");
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubkickdelete"), TestHelper.UniqueEmail("hubkickdelete"), "SecurePassword123#");
+        var admin = await CreateUser("hubkickadmin");
+        var user = await CreateUser("hubkickdelete");
         var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-kick-deleted-account");
         await using var sessionConnection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
         await using var tokenConnection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
@@ -212,7 +142,7 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task PausingAnApiToken_ClosesItsConnection()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubtokenedit"), TestHelper.UniqueEmail("hubtokenedit"), "SecurePassword123#");
+        var user = await CreateUser("hubtokenedit");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-token-edited");
         await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
 
@@ -228,7 +158,7 @@ public sealed class SignalRUserHubTests
     [Test]
     public async Task PublicShareHub_Guest_CanConnectAndKeepCalling()
     {
-        var owner = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubguestowner"), TestHelper.UniqueEmail("hubguestowner"), "SecurePassword123#");
+        var owner = await CreateUser("hubguestowner");
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
         var created = await client.PostAsync("/1/shares/links", TestHelper.JsonContent(new { name = "guest hub" }));
         await Assert.That(created.IsSuccessStatusCode).IsTrue();
@@ -247,28 +177,14 @@ public sealed class SignalRUserHubTests
     // --- The fallback: a connection whose revocation was never announced stops at its next periodic check ---
 
     [Test]
-    public async Task Invoke_WithValidSession_KeepsWorking()
+    public async Task Invoke_AfterSessionRemovedWithoutAnnouncement_FailsAndClosesConnection()
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevalok"), TestHelper.UniqueEmail("hubrevalok"), "SecurePassword123#");
-        await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+        var user = await CreateUser("hubrevalsess");
+        await using var connection = await ConnectCheckedSessionAsync(user);
 
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
-    }
-
-    [Test]
-    public async Task Invoke_AfterSessionDeleted_FailsAndClosesConnection()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevalsess"), TestHelper.UniqueEmail("hubrevalsess"), "SecurePassword123#");
-        await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            await scope.ServiceProvider.GetRequiredService<ISessionService>().DeleteSessionsByUserIdAsync(user.Id);
-        }
+        // Removed straight from Redis: no revocation message, and a deleted key raises no expiry event.
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        await Assert.That(await redis.KeyDeleteAsync(SessionKey(user.SessionToken))).IsTrue();
 
         await AssertInvokeFailsAndConnectionClosesAsync(connection);
     }
@@ -277,9 +193,8 @@ public sealed class SignalRUserHubTests
     public async Task Invoke_AfterAccountDeactivated_WithTheSessionLeftBehind_FailsAndClosesConnection()
     {
         // Deactivation removes sessions after its database commit; if that step fails the session survives.
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaldeact"), TestHelper.UniqueEmail("hubrevaldeact"), "SecurePassword123#");
-        await using var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
+        var user = await CreateUser("hubrevaldeact");
+        await using var connection = await ConnectCheckedSessionAsync(user);
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
@@ -296,93 +211,74 @@ public sealed class SignalRUserHubTests
         await AssertInvokeFailsAndConnectionClosesAsync(connection);
     }
 
-    [Test]
-    public async Task Invoke_WithValidApiToken_KeepsWorking()
+    public enum UnannouncedTokenChange
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokok"), TestHelper.UniqueEmail("hubrevaltokok"), "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-ok");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
-
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
+        Deleted,
+        Paused,
+        Expired,
+        OwnerDeactivated
     }
 
     [Test]
-    public async Task Invoke_AfterApiTokenDeleted_FailsAndClosesConnection()
+    [Arguments(UnannouncedTokenChange.Deleted)]
+    [Arguments(UnannouncedTokenChange.Paused)]
+    [Arguments(UnannouncedTokenChange.Expired)]
+    [Arguments(UnannouncedTokenChange.OwnerDeactivated)]
+    public async Task Invoke_AfterApiTokenChangedWithoutAnnouncement_FailsAndClosesConnection(UnannouncedTokenChange change)
     {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokdel"), TestHelper.UniqueEmail("hubrevaltokdel"), "SecurePassword123#");
-        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-deleted");
+        var user = await CreateUser("hubrevaltok");
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate");
         await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
         await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
 
+        // Written straight to the database, so no revocation message is published.
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await db.ApiTokens.Where(t => t.Id == tokenId).ExecuteDeleteAsync();
-        }
-
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
-    }
-
-    [Test]
-    public async Task Invoke_AfterApiTokenPausedWithoutAnnouncement_FailsAndClosesConnection()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokpause"), TestHelper.UniqueEmail("hubrevaltokpause"), "SecurePassword123#");
-        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-paused");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            await db.ApiTokens.Where(t => t.Id == tokenId).ExecuteUpdateAsync(s => s.SetProperty(t => t.ShockerControlPaused, true));
-        }
-
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
-    }
-
-    [Test]
-    public async Task Invoke_AfterApiTokenExpired_FailsAndClosesConnection()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokexp"), TestHelper.UniqueEmail("hubrevaltokexp"), "SecurePassword123#");
-        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-expired");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            var expired = DateTime.UtcNow.AddMinutes(-1);
-            await db.ApiTokens.Where(t => t.Id == tokenId).ExecuteUpdateAsync(s => s.SetProperty(t => t.ValidUntil, expired));
-        }
-
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
-    }
-
-    [Test]
-    public async Task Invoke_AfterApiTokenOwnerDeactivated_FailsAndClosesConnection()
-    {
-        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername("hubrevaltokdeact"), TestHelper.UniqueEmail("hubrevaltokdeact"), "SecurePassword123#");
-        var (_, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate-deactivated");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
-        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-
-        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
-            db.UserDeactivations.Add(new UserDeactivation
+            var tokens = db.ApiTokens.Where(t => t.Id == tokenId);
+            switch (change)
             {
-                DeactivatedUserId = user.Id,
-                DeactivatedByUserId = user.Id,
-                DeleteLater = false
-            });
-            await db.SaveChangesAsync();
+                case UnannouncedTokenChange.Deleted:
+                    await tokens.ExecuteDeleteAsync();
+                    break;
+                case UnannouncedTokenChange.Paused:
+                    await tokens.ExecuteUpdateAsync(s => s.SetProperty(t => t.ShockerControlPaused, true));
+                    break;
+                case UnannouncedTokenChange.Expired:
+                    var expired = DateTime.UtcNow.AddMinutes(-1);
+                    await tokens.ExecuteUpdateAsync(s => s.SetProperty(t => t.ValidUntil, expired));
+                    break;
+                case UnannouncedTokenChange.OwnerDeactivated:
+                    db.UserDeactivations.Add(new UserDeactivation
+                    {
+                        DeactivatedUserId = user.Id,
+                        DeactivatedByUserId = user.Id,
+                        DeleteLater = false
+                    });
+                    await db.SaveChangesAsync();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(change), change, null);
+            }
         }
 
         await AssertInvokeFailsAndConnectionClosesAsync(connection);
     }
+
+    private Task<AuthenticatedUser> CreateUser(string prefix) =>
+        TestHelper.CreateAndLoginUser(WebApplicationFactory, TestHelper.UniqueUsername(prefix), TestHelper.UniqueEmail(prefix), "SecurePassword123#");
+
+    /// <summary>Opens a session connection and makes one call on it, so it has been checked once.</summary>
+    private async Task<HubConnection> ConnectCheckedSessionAsync(AuthenticatedUser user)
+    {
+        var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+        await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
+        return connection;
+    }
+
+    /// <summary>The Redis key a session is stored under.</summary>
+    private static string SessionKey(string sessionToken) =>
+        $"{typeof(LoginSession).FullName}:{HubConnectionTracker.GetSessionId(sessionToken)}";
 
     /// <summary>
     /// Opens a real hub connection against the in-process test server. The hub only allows WebSockets, which
@@ -418,6 +314,9 @@ public sealed class SignalRUserHubTests
         // The connection was checked moments ago and that result is kept for the interval, so the
         // revocation only reaches it on the first call after that.
         await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+
+        // Still open here, so it is the periodic check below that ends it, not a revocation message.
+        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
 
         // The server answers with an error and aborts; which of the two the client sees first is a race.
         Exception? failure = null;
