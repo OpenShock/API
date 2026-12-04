@@ -33,6 +33,7 @@ public sealed class User
 
     // Navigations
     public UserDeactivation? UserDeactivation { get; set; }
+    public UserProfile? Profile { get; set; }
     public ICollection<UserOAuthConnection> OAuthConnections { get; set; } = [];
     public ICollection<ApiToken> ApiTokens { get; } = [];
     public ICollection<ApiTokenReport> ReportedApiTokens { get; } = [];

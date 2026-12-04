@@ -2,9 +2,11 @@
 using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb.Converters;
+using OpenShock.Common.Validation;
 using OpenShock.Internal.Common.Constants;
 
 namespace OpenShock.Common.OpenShockDb;
@@ -102,6 +104,8 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
     public DbSet<PendingSignup> PendingSignups { get; set; }
 
     public DbSet<UserDeactivation> UserDeactivations { get; set; }
+
+    public DbSet<UserProfile> UserProfiles { get; set; }
 
     public DbSet<UserEmailChange> UserEmailChanges { get; set; }
 
@@ -380,7 +384,13 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.HasKey(e => e.Id).HasName("shockers_pkey");
 
             entity.ToTable("shockers", t =>
-                t.HasCheckConstraint("ck_shockers_rf_id", $"rf_id BETWEEN {ushort.MinValue} AND {ushort.MaxValue}"));
+            {
+                t.HasCheckConstraint("ck_shockers_rf_id", $"rf_id BETWEEN {ushort.MinValue} AND {ushort.MaxValue}");
+                t.HasCheckConstraint("ck_shockers_max_intensity",
+                    $"max_intensity BETWEEN {HardLimits.MinControlIntensity} AND {HardLimits.MaxControlIntensity}");
+                t.HasCheckConstraint("ck_shockers_max_duration",
+                    $"max_duration BETWEEN {HardLimits.MinControlDuration} AND {HardLimits.MaxControlDuration}");
+            });
 
             entity.HasIndex(e => e.DeviceId);
 
@@ -397,6 +407,24 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.IsPaused)
                 .HasDefaultValue(false)
                 .HasColumnName("is_paused");
+            entity.Property(e => e.AllowShock)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_shock");
+            entity.Property(e => e.AllowVibrate)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_vibrate");
+            entity.Property(e => e.AllowSound)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_sound");
+            entity.Property(e => e.AllowLiveControl)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("allow_livecontrol");
+            entity.Property(e => e.MaxIntensity).HasColumnName("max_intensity");
+            entity.Property(e => e.MaxDuration).HasColumnName("max_duration");
             entity.Property(e => e.Model).HasColumnType("shocker_model_type").HasColumnName("model");
             entity.Property(e => e.RfId).HasColumnName("rf_id");
 
@@ -508,9 +536,13 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
         {
             entity.HasKey(e => e.Id).HasName("public_shares_pkey");
 
-            entity.ToTable("public_shares");
+            entity.ToTable("public_shares", t =>
+                t.HasCheckConstraint("ck_public_shares_slug", $"slug ~ '{SlugValidator.PostgresPattern}'"));
 
             entity.HasIndex(e => e.OwnerId);
+            entity.HasIndex(e => new { e.OwnerId, e.Slug })
+                .IsUnique()
+                .HasFilter("slug IS NOT NULL");
 
             entity.Property(e => e.Id)
                 .ValueGeneratedOnAdd()
@@ -522,6 +554,15 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.Name)
                 .HasMaxLength(HardLimits.PublicShareNameMaxLength)
                 .HasColumnName("name");
+            entity.Property(e => e.Slug)
+                .UseCollation("C")
+                .HasMaxLength(ApiHardLimits.PublicShareSlugMaxLength)
+                .HasColumnName("slug");
+            entity.Property(e => e.PasswordHash)
+                .UseCollation("C")
+                .HasMaxLength(ApiHardLimits.PasswordHashMaxLength)
+                .HasColumnName("password_hash");
+            entity.Property(e => e.PasswordStamp).HasColumnName("password_stamp");
             entity.Property(e => e.OwnerId).HasColumnName("owner_id");
 
             entity.HasOne(d => d.Owner).WithMany(p => p.OwnedPublicShares)
@@ -594,6 +635,53 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasForeignKey(d => d.CreatedByAutomationTokenId)
                 .OnDelete(DeleteBehavior.Restrict)
                 .HasConstraintName("fk_users_created_by_automation_token_id");
+        });
+
+        modelBuilder.Entity<UserProfile>(entity =>
+        {
+            entity.HasKey(e => e.UserId).HasName("user_profiles_pkey");
+
+            entity.ToTable("user_profiles");
+
+            entity.HasIndex(e => e.DefaultPublicShareId);
+
+            entity.Property(e => e.UserId)
+                .HasColumnName("user_id");
+            entity.Property(e => e.IsPublic)
+                .HasColumnName("is_public");
+            entity.Property(e => e.Pronouns)
+                .HasMaxLength(ApiHardLimits.UserProfilePronounsMaxLength)
+                .HasColumnName("pronouns");
+            entity.Property(e => e.Bio)
+                .HasMaxLength(ApiHardLimits.UserProfileBioMaxLength)
+                .HasColumnName("bio");
+            entity.Property(e => e.Socials)
+                .HasColumnType("jsonb")
+                .HasColumnName("socials")
+                .HasConversion(
+                    v => JsonSerializer.Serialize(v, (JsonSerializerOptions?)null),
+                    v => JsonSerializer.Deserialize<List<UserProfileSocial>>(v, (JsonSerializerOptions?)null) ?? new List<UserProfileSocial>(),
+                    new ValueComparer<List<UserProfileSocial>>(
+                        (a, b) => JsonSerializer.Serialize(a, (JsonSerializerOptions?)null) == JsonSerializer.Serialize(b, (JsonSerializerOptions?)null),
+                        v => JsonSerializer.Serialize(v, (JsonSerializerOptions?)null).GetHashCode(),
+                        v => JsonSerializer.Deserialize<List<UserProfileSocial>>(JsonSerializer.Serialize(v, (JsonSerializerOptions?)null), (JsonSerializerOptions?)null)!));
+            entity.Property(e => e.DefaultPublicShareId)
+                .HasColumnName("default_public_share_id");
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("created_at");
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("updated_at");
+
+            entity.HasOne(d => d.User).WithOne(p => p.Profile)
+                .HasForeignKey<UserProfile>(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_user_profiles_user_id");
+            entity.HasOne(d => d.DefaultPublicShare).WithMany()
+                .HasForeignKey(d => d.DefaultPublicShareId)
+                .OnDelete(DeleteBehavior.SetNull)
+                .HasConstraintName("fk_user_profiles_default_public_share_id");
         });
 
         modelBuilder.Entity<UserOAuthConnection>(entity =>

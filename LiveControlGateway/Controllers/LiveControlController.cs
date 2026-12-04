@@ -47,16 +47,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private static readonly TimeSpan PingInterval = TimeSpan.FromSeconds(5);
 
-    private static readonly SharePermsAndLimits OwnerPermsAndLimitsLive = new()
-    {
-        Shock = true,
-        Vibrate = true,
-        Sound = true,
-        Duration = null,
-        Intensity = null,
-        Live = true
-    };
-
     private User _currentUser = null!;
     private ControlLogSender _logSender = null!;
 
@@ -151,13 +141,22 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
                 new LiveShockerPermission
                 {
                     Paused = x.IsPaused,
-                    PermsAndLimits = OwnerPermsAndLimitsLive
+                    PermsAndLimits = new SharePermsAndLimits
+                    {
+                        Shock = x.AllowShock,
+                        Vibrate = x.AllowVibrate,
+                        Sound = x.AllowSound,
+                        Duration = x.MaxDuration,
+                        Intensity = x.MaxIntensity,
+                        Live = x.AllowLiveControl
+                    }
                 });
             return;
         }
 
         _sharedShockers = await db.UserShares
-            .Where(x => x.Shocker.DeviceId == Id && x.SharedWithUserId == _currentUser.Id && x.Shocker.Device.Owner.UserDeactivation == null).Select(x => new
+            .Where(x => x.Shocker.DeviceId == Id && x.SharedWithUserId == _currentUser.Id && x.Shocker.Device.Owner.UserDeactivation == null)
+            .Select(x => new
             {
                 x.ShockerId,
                 Lsp = new LiveShockerPermission
@@ -165,12 +164,12 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
                     Paused = x.Shocker.IsPaused || x.IsPaused,
                     PermsAndLimits = new SharePermsAndLimits
                     {
-                        Sound = x.AllowSound,
-                        Vibrate = x.AllowVibrate,
-                        Shock = x.AllowShock,
-                        Duration = x.MaxDuration,
-                        Intensity = x.MaxIntensity,
-                        Live = x.AllowLiveControl
+                        Sound = x.AllowSound && x.Shocker.AllowSound,
+                        Vibrate = x.AllowVibrate && x.Shocker.AllowVibrate,
+                        Shock = x.AllowShock && x.Shocker.AllowShock,
+                        Duration = ControlLimitUtils.MinCap(x.MaxDuration, x.Shocker.MaxDuration),
+                        Intensity = ControlLimitUtils.MinCap(x.MaxIntensity, x.Shocker.MaxIntensity),
+                        Live = x.AllowLiveControl && x.Shocker.AllowLiveControl
                     }
                 }
             }).ToDictionaryAsync(x => x.ShockerId, x => x.Lsp);
@@ -519,7 +518,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private async Task ForwardFrame(ClientLiveFrame frame, SharePermsAndLimits perms)
     {
-        // Apply the token's intensity scoping first (if any), then clamp to the share limits.
+        // Apply the token's intensity scoping first (if any), then clamp to the shocker and share limits.
         var scopedIntensity = _tokenLimits?.ApplyIntensity(frame.Intensity) ?? frame.Intensity;
         var intensity = ControlLimitUtils.ClampIntensity(scopedIntensity, perms.Intensity);
 

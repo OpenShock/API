@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261128213633_PendingSignups";
+    public override string LastMigrationId => "20261204000000_PendingSignups";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -796,12 +796,35 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uuid")
                     .HasColumnName("owner_id");
 
+                b.Property<string>("PasswordHash")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)")
+                    .HasColumnName("password_hash")
+                    .UseCollation("C");
+
+                b.Property<Guid?>("PasswordStamp")
+                    .HasColumnType("uuid")
+                    .HasColumnName("password_stamp");
+
+                b.Property<string>("Slug")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasColumnName("slug")
+                    .UseCollation("C");
+
                 b.HasKey("Id")
                     .HasName("public_shares_pkey");
 
                 b.HasIndex("OwnerId");
 
-                b.ToTable("public_shares");
+                b.HasIndex("OwnerId", "Slug")
+                    .IsUnique()
+                    .HasFilter("slug IS NOT NULL");
+
+                b.ToTable("public_shares", t =>
+                    {
+                        t.HasCheckConstraint("ck_public_shares_slug", "slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'");
+                    });
             });
 
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.PublicShareShocker", b =>
@@ -878,6 +901,30 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uuid")
                     .HasColumnName("id");
 
+                b.Property<bool>("AllowLiveControl")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_livecontrol");
+
+                b.Property<bool>("AllowShock")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_shock");
+
+                b.Property<bool>("AllowSound")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_sound");
+
+                b.Property<bool>("AllowVibrate")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("allow_vibrate");
+
                 b.Property<DateTime>("CreatedAt")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("timestamp with time zone")
@@ -893,6 +940,14 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean")
                     .HasDefaultValue(false)
                     .HasColumnName("is_paused");
+
+                b.Property<int?>("MaxDuration")
+                    .HasColumnType("integer")
+                    .HasColumnName("max_duration");
+
+                b.Property<byte?>("MaxIntensity")
+                    .HasColumnType("smallint")
+                    .HasColumnName("max_intensity");
 
                 b.Property<ShockerModelType>("Model")
                     .HasColumnType("shocker_model_type")
@@ -915,6 +970,10 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
 
                 b.ToTable("shockers", t =>
                     {
+                        t.HasCheckConstraint("ck_shockers_max_duration", "max_duration BETWEEN 300 AND 65535");
+
+                        t.HasCheckConstraint("ck_shockers_max_intensity", "max_intensity BETWEEN 0 AND 100");
+
                         t.HasCheckConstraint("ck_shockers_rf_id", "rf_id BETWEEN 0 AND 65535");
                     });
             });
@@ -1414,6 +1473,55 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.ToTable("user_password_resets");
             });
 
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserProfile", b =>
+            {
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("user_id");
+
+                b.Property<string>("Bio")
+                    .HasMaxLength(1000)
+                    .HasColumnType("character varying(1000)")
+                    .HasColumnName("bio");
+
+                b.Property<DateTime>("CreatedAt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at")
+                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                b.Property<Guid?>("DefaultPublicShareId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("default_public_share_id");
+
+                b.Property<bool>("IsPublic")
+                    .HasColumnType("boolean")
+                    .HasColumnName("is_public");
+
+                b.Property<string>("Pronouns")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)")
+                    .HasColumnName("pronouns");
+
+                b.Property<string>("Socials")
+                    .IsRequired()
+                    .HasColumnType("jsonb")
+                    .HasColumnName("socials");
+
+                b.Property<DateTime>("UpdatedAt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("updated_at")
+                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                b.HasKey("UserId")
+                    .HasName("user_profiles_pkey");
+
+                b.HasIndex("DefaultPublicShareId");
+
+                b.ToTable("user_profiles");
+            });
+
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserShare", b =>
             {
                 b.Property<Guid>("SharedWithUserId")
@@ -1799,6 +1907,26 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("User");
             });
 
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserProfile", b =>
+            {
+                b.HasOne("OpenShock.Common.OpenShockDb.PublicShare", "DefaultPublicShare")
+                    .WithMany()
+                    .HasForeignKey("DefaultPublicShareId")
+                    .OnDelete(DeleteBehavior.SetNull)
+                    .HasConstraintName("fk_user_profiles_default_public_share_id");
+
+                b.HasOne("OpenShock.Common.OpenShockDb.User", "User")
+                    .WithOne("Profile")
+                    .HasForeignKey("OpenShock.Common.OpenShockDb.UserProfile", "UserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired()
+                    .HasConstraintName("fk_user_profiles_user_id");
+
+                b.Navigation("DefaultPublicShare");
+
+                b.Navigation("User");
+            });
+
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserShare", b =>
             {
                 b.HasOne("OpenShock.Common.OpenShockDb.User", "SharedWithUser")
@@ -1914,6 +2042,8 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("OwnedPublicShares");
 
                 b.Navigation("PasswordResets");
+
+                b.Navigation("Profile");
 
                 b.Navigation("ReportedApiTokens");
 

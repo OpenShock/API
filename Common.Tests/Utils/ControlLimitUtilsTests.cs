@@ -27,4 +27,16 @@ public sealed class ControlLimitUtilsTests
     {
         await Assert.That(ControlLimitUtils.ClampIntensity(intensity, (byte?)cap)).IsEqualTo(expected);
     }
+
+    [Test]
+    [Arguments(null, null, null)]
+    [Arguments(40, null, 40)]
+    [Arguments(null, 40, 40)]
+    [Arguments(30, 60, 30)]
+    [Arguments(60, 30, 30)]
+    public async Task MinCap(int? a, int? b, int? expected)
+    {
+        await Assert.That((int?)ControlLimitUtils.MinCap((byte?)a, (byte?)b)).IsEqualTo(expected);
+        await Assert.That((int?)ControlLimitUtils.MinCap((ushort?)a, (ushort?)b)).IsEqualTo(expected);
+    }
 }

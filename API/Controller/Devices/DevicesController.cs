@@ -110,7 +110,7 @@ public sealed partial class DevicesController
     /// <response code="500">Failed to save regenerated token</response>
     [HttpPut("{deviceId}")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Devices_Edit)]
+    [TokenPermission(PermissionType.Devices_Auth)]
     [ProducesResponseType<string>(StatusCodes.Status200OK, MediaTypeNames.Text.Plain)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // DeviceNotFound
     public async Task<IActionResult> RegenerateDeviceToken([FromRoute] Guid deviceId, CancellationToken cancellationToken)

@@ -14,6 +14,18 @@ public sealed class Shocker
 
     public bool IsPaused { get; set; }
 
+    public bool AllowShock { get; set; } = true;
+
+    public bool AllowVibrate { get; set; } = true;
+
+    public bool AllowSound { get; set; } = true;
+
+    public bool AllowLiveControl { get; set; } = true;
+
+    public byte? MaxIntensity { get; set; }
+
+    public ushort? MaxDuration { get; set; }
+
     public DateTime CreatedAt { get; init; }
 
     // Navigations
