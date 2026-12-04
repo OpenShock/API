@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace OpenShock.Common.Migrations;
 
 /// <inheritdoc />
-public partial class _20261128213633_PendingSignups : Migration
+public partial class _20261204000000_PendingSignups : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

@@ -14,7 +14,7 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// </summary>
 public sealed class PendingSignupsMigrationTests
 {
-    private const string MigrationBefore = "20261126000339_PostgresNativeCleanup";
+    private const string MigrationBefore = "20261203012615_PublicSharePasswords";
 
     [Test]
     public async Task NeverActivatedAccounts_BecomePendingSignups_AndTheRestIsLeftAlone()
