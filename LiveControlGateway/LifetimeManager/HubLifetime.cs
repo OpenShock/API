@@ -5,6 +5,7 @@ using System.Net;
 using MessagePack;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.Models;
@@ -54,6 +55,7 @@ public sealed class HubLifetime : IAsyncDisposable
     private readonly IBatchUpdateService _batchUpdateService;
     private readonly IHubContext<UserHub, IUserHub> _userHub;
     private readonly GatewayMetrics _metrics;
+    private readonly ConnectionAuthorityRegistry _authorityRegistry;
 
     private readonly RedisChannel _deviceMsgChannel;
     private readonly ISubscriber _subscriber;
@@ -99,6 +101,7 @@ public sealed class HubLifetime : IAsyncDisposable
     /// <param name="batchUpdateService"></param>
     /// <param name="userHub"></param>
     /// <param name="metrics"></param>
+    /// <param name="authorityRegistry"></param>
     /// <param name="logger"></param>
     public HubLifetime([Range(1, 10)] byte tps, IHubController hubController,
         IDbContextFactory<OpenShockContext> dbContextFactory,
@@ -108,6 +111,7 @@ public sealed class HubLifetime : IAsyncDisposable
         IBatchUpdateService batchUpdateService,
         IHubContext<UserHub, IUserHub> userHub,
         GatewayMetrics metrics,
+        ConnectionAuthorityRegistry authorityRegistry,
         ILogger<HubLifetime> logger)
     {
         HubController = hubController;
@@ -118,6 +122,7 @@ public sealed class HubLifetime : IAsyncDisposable
         _batchUpdateService = batchUpdateService;
         _userHub = userHub;
         _metrics = metrics;
+        _authorityRegistry = authorityRegistry;
         _logger = logger;
 
         _waitBetweenTicks = TimeSpan.FromMilliseconds(1000.0 / tps);
@@ -455,8 +460,9 @@ public sealed class HubLifetime : IAsyncDisposable
         await using var db = await _dbContextFactory.CreateDbContextAsync(_cancellationSource.Token);
         await UpdateShockers(db, _cancellationSource.Token);
 
-        foreach (var websocketController in _liveControlClients)
-            await websocketController.UpdatePermissions(db);
+        // The live control connections on this hub, and the hub's own socket, look at what they may do again.
+        // Not awaited: the commands queued behind this message on the hub's channel must not wait for it.
+        _authorityRegistry.Signal(new AuthorityChange(AuthorityChangeKind.Device, HubController.Id));
     }
 
     /// <summary>
