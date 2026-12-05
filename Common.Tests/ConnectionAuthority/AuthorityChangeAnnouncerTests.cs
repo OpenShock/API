@@ -81,7 +81,8 @@ public sealed class AuthorityChangeAnnouncerTests
 
         await announcer.AnnounceAsync(AuthorityChange.Device(Guid.NewGuid()));
         log.Unreachable = false;
-        await Until(() => announcer.Waiting == 0);
+        await Until(() => announcer.Waiting == 0 && !announcer.IsRetrying);
+        await Assert.That(announcer.IsRetrying).IsFalse();
 
         // A second outage, after the first retry loop has ended.
         log.Unreachable = true;

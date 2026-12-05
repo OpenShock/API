@@ -1,5 +1,7 @@
+using MessagePack;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.Common.ConnectionAuthority;
+using StackExchange.Redis;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -56,6 +58,26 @@ public sealed class AuthorityChangeLogTests
         }
 
         await Assert.That(seen.Where(changes.Contains)).IsEquivalentTo(changes);
+    }
+
+    /// <summary>
+    /// A newer version can announce a kind of change this one does not know. That decodes to nothing without an
+    /// error, and must not pass for a mark: the reader has to treat it as "anything may have changed".
+    /// </summary>
+    [Test]
+    public async Task ReadAfter_ChangeOfAnUnknownKind_IsUnreadable()
+    {
+        var mark = await Log.MarkAsync();
+
+        // A union as MessagePack writes it, [key, value], with a key no AuthorityChange has.
+        var payload = MessagePackSerializer.Serialize(new object[] { 250, new object[] { Guid.NewGuid() } });
+        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var id = await redis.StreamAddAsync("authority-changes", "c", (RedisValue)new ReadOnlyMemory<byte>(payload));
+
+        var entry = (await Log.ReadAfterAsync(mark, 10_000)).Single(entry => entry.Position.ToString() == id.ToString());
+
+        await Assert.That(entry.Change).IsNull();
+        await Assert.That(entry.Unreadable).IsTrue();
     }
 
     [Test]

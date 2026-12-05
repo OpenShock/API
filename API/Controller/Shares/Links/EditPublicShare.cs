@@ -54,10 +54,11 @@ public sealed partial class ShareLinksController
             return Problem(PublicShareError.SlugTaken);
         }
 
-        await deviceUpdateService.UpdatePublicShare(publicShareId);
-
-        // When the share ends may have moved, and open connections to it hold the old time.
+        // When the share ends may have moved, and open connections to it hold the old time. Before the push to
+        // them, which can fail: announcing cannot.
         await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
+
+        await deviceUpdateService.UpdatePublicShare(publicShareId);
         return Ok(OwnPublicShareResponse.GetFromEf(share));
     }
 }

@@ -83,15 +83,22 @@ public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
         var payload = entry[ChangeField];
         if (payload.IsNull) return new LogEntry(position, Change: null);
 
+        AuthorityChange? change;
         try
         {
-            return new LogEntry(position, MessagePackSerializer.Deserialize<AuthorityChange>((ReadOnlyMemory<byte>)payload));
+            change = MessagePackSerializer.Deserialize<AuthorityChange?>((ReadOnlyMemory<byte>)payload);
         }
         catch (Exception e)
         {
             _logger.LogError(e, "Failed to read the authority change at [{Position}]", position);
             return new LogEntry(position, Change: null, Unreadable: true);
         }
+
+        if (change is not null) return new LogEntry(position, change);
+
+        // A kind of change this version does not know, written by a newer one: it reads as nothing, not as an error.
+        _logger.LogWarning("The authority change at [{Position}] is of a kind this version does not know", position);
+        return new LogEntry(position, Change: null, Unreadable: true);
     }
 
     private static LogPosition Parse(RedisValue id) =>

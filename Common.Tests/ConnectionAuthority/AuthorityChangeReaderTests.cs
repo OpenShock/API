@@ -36,9 +36,17 @@ public sealed class AuthorityChangeReaderTests
             return Task.FromResult<LogPosition?>(_entries.Count == 0 ? null : _entries[0].Position);
         }
 
+        /// <summary>Runs once, just before the next read: something that happens to the log between two looks at it.</summary>
+        public Action? BeforeNextRead { get; set; }
+
         public Task<IReadOnlyList<LogEntry>> ReadAfterAsync(LogPosition position, int count)
         {
             ThrowIfUnreachable();
+
+            var beforeRead = BeforeNextRead;
+            BeforeNextRead = null;
+            beforeRead?.Invoke();
+
             return Task.FromResult<IReadOnlyList<LogEntry>>(_entries.Where(e => e.Position.CompareTo(position) > 0).Take(count).ToArray());
         }
 
@@ -54,10 +62,16 @@ public sealed class AuthorityChangeReaderTests
 
     private sealed class CountingResolver : IGrantResolver
     {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<ConnectionSubject> _checked = new();
+
         public int Calls;
+
+        /// <summary>How often the connection behind <paramref name="handle"/> was looked up.</summary>
+        public int CallsFor(ConnectionHandle handle) => _checked.Count(subject => subject == handle.Subject);
 
         public Task<Grant?> ResolveAsync(ConnectionSubject subject, CancellationToken cancellationToken)
         {
+            _checked.Enqueue(subject);
             Interlocked.Increment(ref Calls);
             return Task.FromResult<Grant?>(Grant.Empty);
         }
@@ -122,7 +136,11 @@ public sealed class AuthorityChangeReaderTests
 
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
 
+        // Each was looked up once already, when it connected.
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
+        await Assert.That(setup.Resolver.CallsFor(affected)).IsEqualTo(2);
+        await Assert.That(setup.Resolver.CallsFor(other)).IsEqualTo(1);
+
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(0);
     }
 
@@ -230,6 +248,29 @@ public sealed class AuthorityChangeReaderTests
         setup.Log.TrimTo(2);
 
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(2);
+
+        // Reading goes on from there.
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
+    }
+
+    /// <summary>The log is trimmed whenever something is appended, also in the middle of being read.</summary>
+    [Test]
+    public async Task CatchUp_TrimmedWhileReading_ChecksEveryConnection()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+        var affected = await setup.Connect(tokenId);
+        var other = await setup.Connect(Guid.NewGuid());
+
+        // The change for this connection is trimmed away just before the read, which then returns only what is
+        // left as if nothing were missing.
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+        for (var i = 0; i < 4; i++) await setup.Log.AppendAsync(AuthorityChange.Device(Guid.NewGuid()));
+        setup.Log.BeforeNextRead = () => setup.Log.TrimTo(2);
+
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(2);
+        await Assert.That(setup.Resolver.CallsFor(affected)).IsEqualTo(2);
 
         // Reading goes on from there.
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));

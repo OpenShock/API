@@ -10,7 +10,10 @@ public enum RefreshResult
     /// <summary>The connection may not go on and was closed.</summary>
     Revoked,
 
-    /// <summary>The check itself failed (database or Redis trouble). The connection stays open and is checked again later.</summary>
+    /// <summary>
+    /// The check itself failed (database or Redis trouble). The connection stays open and is checked again later,
+    /// for as long as <see cref="ConnectionAuthorityOptions.CloseAfterChangeUnchecked"/> allows.
+    /// </summary>
     Failed
 }
 
@@ -26,6 +29,11 @@ public enum RefreshResult
 /// that existed when it started. So a check that fails, or one that was already running, cannot make the
 /// connection look checked: until a later check succeeds it has no usable <see cref="Grant"/> and is not
 /// <see cref="WasCheckedWithin">fresh</see>.
+/// </para>
+/// <para>
+/// That stops what the connection asks for, not what is pushed to it, which goes to whatever is open. So how long
+/// a reason has gone unchecked while checks fail is kept too, for the registry to end the connection over, see
+/// <see cref="ConnectionAuthorityRegistry.Sweep"/>.
 /// </para>
 /// </remarks>
 public sealed class ConnectionHandle : IDisposable
@@ -49,6 +57,12 @@ public sealed class ConnectionHandle : IDisposable
 
     // 0 means "never checked": Stopwatch timestamps are never 0 in practice.
     private long _lastChecked;
+
+    /// <summary>Since when there has been a reason no successful check covers. Only means something while there is one.</summary>
+    private long _uncheckedSince;
+
+    /// <summary>Whether a check that had such a reason to cover has failed.</summary>
+    private bool _checkFailed;
 
     internal ConnectionHandle(ConnectionAuthorityRegistry registry, ConnectionSubject subject, IAuthorizedConnection connection)
     {
@@ -87,7 +101,7 @@ public sealed class ConnectionHandle : IDisposable
         lock (_lock)
         {
             _subject = subject;
-            _changes++;
+            CountChange();
         }
     }
 
@@ -100,11 +114,14 @@ public sealed class ConnectionHandle : IDisposable
         }
     }
 
-    /// <summary>Check again unless <see cref="WasCheckedWithin"/> says the last check is still good.</summary>
+    /// <summary>
+    /// Check again unless <see cref="WasCheckedWithin"/> says the last check is still good and what it granted
+    /// has not reached its expiry since. Nothing announces an expiry, so a recent check does not cover it.
+    /// </summary>
     public Task<RefreshResult> EnsureFreshAsync(TimeSpan maxAge)
     {
         if (_revoked) return Task.FromResult(RefreshResult.Revoked);
-        if (WasCheckedWithin(maxAge)) return Task.FromResult(RefreshResult.Valid);
+        if (WasCheckedWithin(maxAge) && Grant?.IsExpired(DateTime.UtcNow) != true) return Task.FromResult(RefreshResult.Valid);
         return RefreshAsync();
     }
 
@@ -139,7 +156,37 @@ public sealed class ConnectionHandle : IDisposable
     {
         lock (_lock)
         {
-            _changes++;
+            CountChange();
+        }
+    }
+
+    /// <summary>Call under the lock.</summary>
+    private void CountChange()
+    {
+        if (_changes == _checkedChanges) _uncheckedSince = Stopwatch.GetTimestamp();
+        _changes++;
+    }
+
+    /// <summary>
+    /// Whether a reason to check again has gone without a successful check for at least <paramref name="limit"/>
+    /// and a check for it failed. Not while one is merely waiting its turn: only a check that was tried and could
+    /// not be made says that what the connection may do cannot be learned right now.
+    /// </summary>
+    internal bool HasBeenUncheckedFor(TimeSpan limit)
+    {
+        lock (_lock)
+        {
+            return !_revoked && _checkFailed && _changes != _checkedChanges && Stopwatch.GetElapsedTime(_uncheckedSince) >= limit;
+        }
+    }
+
+    /// <summary>A check could not be made.</summary>
+    /// <param name="changes">The changes the check would have covered, from <see cref="BeginCheck"/>.</param>
+    internal void CheckFailed(long changes)
+    {
+        lock (_lock)
+        {
+            if (changes != _checkedChanges) _checkFailed = true;
         }
     }
 
@@ -173,7 +220,11 @@ public sealed class ConnectionHandle : IDisposable
 
             lock (_lock)
             {
-                if (_rerun && !_revoked)
+                // A check that found the connection good, but started before the last reason to check it, says
+                // nothing about that reason: whoever waits for this must not be told the connection is good.
+                var outdated = result == RefreshResult.Valid && _changes != _checkedChanges;
+
+                if ((_rerun || outdated) && !_revoked)
                 {
                     _rerun = false;
                     continue;
@@ -205,6 +256,10 @@ public sealed class ConnectionHandle : IDisposable
             _grant = grant;
             _checkedChanges = changes;
             _lastChecked = Stopwatch.GetTimestamp();
+
+            // What is still not covered came after this check started, so it has not waited longer than this.
+            _uncheckedSince = _lastChecked;
+            _checkFailed = false;
         }
 
         return true;

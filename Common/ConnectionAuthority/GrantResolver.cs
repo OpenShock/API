@@ -125,10 +125,10 @@ public sealed class GrantResolver : IGrantResolver
         var active = await _db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, cancellationToken);
         if (!active) return null;
 
-        // Reaching its lifetime ends a session without anyone deleting it, so the grant ends with it.
-        return session.Expires?.UtcDateTime is { } expiresAt && expiresAt > DateTime.UtcNow
-            ? new Grant { ExpiresAt = expiresAt }
-            : Grant.Empty;
+        // Reaching its lifetime ends a session without anyone deleting it, so the grant ends with it. That can
+        // happen while the account was being looked up, and then there is nothing left to grant.
+        if (session.Expires?.UtcDateTime is not { } expiresAt) return Grant.Empty;
+        return expiresAt > DateTime.UtcNow ? new Grant { ExpiresAt = expiresAt } : null;
     }
 
     private static DateTime? Earliest(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a < b ? a : b;

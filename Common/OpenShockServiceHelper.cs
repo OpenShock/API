@@ -429,8 +429,8 @@ public static class OpenShockServiceHelper
     {
         services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>()
             .BindConfiguration(OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName)
-            .Validate(options => options.Interval > TimeSpan.Zero && options.LiveControlInterval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero && options.CloseAfterLogUnreachable >= TimeSpan.Zero,
-                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval, LiveControlInterval and CatchUpInterval must be greater than zero, and CloseAfterLogUnreachable not negative.")
+            .Validate(options => options.Interval > TimeSpan.Zero && options.LiveControlInterval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero && options.CloseAfterLogUnreachable >= TimeSpan.Zero && options.CloseAfterChangeUnchecked >= TimeSpan.Zero,
+                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval, LiveControlInterval and CatchUpInterval must be greater than zero, and CloseAfterLogUnreachable and CloseAfterChangeUnchecked not negative.")
             .ValidateOnStart();
         services.AddSingleton<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityRegistry>();
         services.AddScoped<OpenShock.Common.ConnectionAuthority.IGrantResolver, OpenShock.Common.ConnectionAuthority.GrantResolver>();

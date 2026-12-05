@@ -39,6 +39,9 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
     /// <summary>How many changes are waiting to be logged.</summary>
     internal int Waiting => _waiting.Count;
 
+    /// <summary>Whether something is running that tries what is waiting again.</summary>
+    internal bool IsRetrying => Volatile.Read(ref _retrying) != 0;
+
     /// <summary>Never throws.</summary>
     public async Task AnnounceAsync(AuthorityChange change)
     {

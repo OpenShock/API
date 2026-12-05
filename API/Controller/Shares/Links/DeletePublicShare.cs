@@ -39,8 +39,9 @@ public sealed partial class ShareLinksController
 
         if (result <= 0) return Problem(PublicShareError.PublicShareNotFound);
 
-        await deviceUpdateService.UpdatePublicShare(publicShareId);
+        // Before the push to the connections on it, which can fail: announcing cannot.
         await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
+        await deviceUpdateService.UpdatePublicShare(publicShareId);
         return LegacyEmptyOk("Deleted public share");
     }
 }

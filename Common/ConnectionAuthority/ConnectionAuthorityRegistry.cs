@@ -18,11 +18,14 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// <see cref="Sweep"/>. This covers every connection, idle or not, so none stays open for much longer than
 /// <see cref="Interval"/> after what it depends on is gone.</item>
 /// </list>
-/// A check that fails (database or Redis trouble) never closes a connection. What it leaves behind depends on
-/// why it ran. After an announced change the connection has no usable <see cref="ConnectionHandle.Grant"/> until
-/// a check succeeds, so a pause or a revocation that was announced takes effect even while it cannot be looked
-/// up. After a check that ran only because time passed, the connection keeps what it had. Either way the check is
-/// tried again at every sweep.
+/// A check that fails (database or Redis trouble) does not close a connection by itself. What it leaves behind
+/// depends on why it ran. After an announced change the connection has no usable
+/// <see cref="ConnectionHandle.Grant"/> until a check succeeds, so a pause or a revocation that was announced
+/// takes effect on everything the connection asks for even while it cannot be looked up. What is pushed to it
+/// (its user's control logs and device updates, a public share's updates) does not ask the grant and still
+/// arrives, so that state is only put up with for <see cref="CloseAfterChangeUnchecked"/>: after it the
+/// connection is closed. After a check that ran only because time passed, the connection keeps what it had and
+/// stays. Either way the check is tried again at every sweep.
 /// <para>
 /// Local to the process: every instance tracks its own connections and reacts to the same Redis messages.
 /// A change is matched against every connection, which is fine for how rarely authority changes.
@@ -60,6 +63,9 @@ public sealed class ConnectionAuthorityRegistry
 
     /// <summary>How long the log of announced changes may be out of reach before <see cref="CloseAllAsync"/>.</summary>
     public TimeSpan CloseAfterLogUnreachable => _options.Value.CloseAfterLogUnreachable;
+
+    /// <summary>How long a change announced for a connection may go unchecked, while checking fails, before the connection is closed.</summary>
+    public TimeSpan CloseAfterChangeUnchecked => _options.Value.CloseAfterChangeUnchecked;
 
     public int Count => _handles.Count;
 
@@ -118,14 +124,26 @@ public sealed class ConnectionAuthorityRegistry
 
     /// <summary>
     /// Time as a reason to check again: connections whose last good check is older than their interval or did
-    /// not cover a change announced since, and connections whose grant has reached its expiry.
+    /// not cover a change announced since, and connections whose grant has reached its expiry. And time as a
+    /// limit: a connection whose announced change could not be checked for <see cref="CloseAfterChangeUnchecked"/>
+    /// is closed.
     /// </summary>
     public void Sweep(DateTime now)
     {
         var interval = Interval;
         var liveControlInterval = LiveControlInterval;
+        var closeAfterChangeUnchecked = CloseAfterChangeUnchecked;
         foreach (var handle in _handles.Keys)
         {
+            if (handle.HasBeenUncheckedFor(closeAfterChangeUnchecked))
+            {
+                _logger.LogWarning("Closing {Subject}: a change was announced for it and what it may do now could not be looked up", handle.Subject);
+
+                // Never throws, and closing is not worth holding the other connections up for.
+                _ = RevokeAsync(handle, log: false);
+                continue;
+            }
+
             var expired = handle.Grant is { } grant && grant.IsExpired(now);
             var maxAge = handle.Subject is LiveControlSubject ? liveControlInterval : interval;
 
@@ -153,6 +171,7 @@ public sealed class ConnectionAuthorityRegistry
         {
             // A transient failure must not drop a legitimate connection. It is checked again at the next sweep.
             _logger.LogWarning(e, "Error while checking what a {Subject} may do", subject);
+            handle.CheckFailed(changes);
             return RefreshResult.Failed;
         }
         finally

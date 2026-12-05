@@ -33,4 +33,13 @@ public sealed class ConnectionAuthorityOptions
     /// Zero closes them at the first failed read.
     /// </summary>
     public TimeSpan CloseAfterLogUnreachable { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How long a connection may stay open after a change was announced for it while the check that change calls
+    /// for keeps failing. It may do nothing in that time, but is still sent what is pushed to its user or public
+    /// share, and whether it still should be is exactly what cannot be looked up. Past this it is closed instead;
+    /// the client connects again once the check can be made. Long enough to sit out a restart or failover of the
+    /// database. Zero closes it at the first sweep after a failed check.
+    /// </summary>
+    public TimeSpan CloseAfterChangeUnchecked { get; set; } = TimeSpan.FromSeconds(15);
 }

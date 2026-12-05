@@ -67,22 +67,24 @@ public sealed class AuthorityChangeReader
 
     private async Task ReadOnAsync()
     {
-        var oldest = await _log.OldestAsync();
-        if (oldest is not { } oldestPosition || oldestPosition.CompareTo(_position) > 0)
-        {
-            _logger.LogWarning("The authority change log no longer reaches back to where this instance read to, checking {Count} open connection(s)", _registry.Count);
-
-            // The mark first: a change announced from here on is read, and one from before it is seen by the
-            // checks, which start after this.
-            _position = await _log.MarkAsync();
-            _registry.SignalAll();
-            return;
-        }
-
         IReadOnlyList<LogEntry> entries;
         do
         {
             entries = await _log.ReadAfterAsync(_position, BatchSize);
+
+            // Looked at after the read, every time, so it holds for what was just read: the log can be trimmed
+            // at any moment, and only while the entry read last is still in it is nothing missing in between.
+            var oldest = await _log.OldestAsync();
+            if (oldest is not { } oldestPosition || oldestPosition.CompareTo(_position) > 0)
+            {
+                _logger.LogWarning("The authority change log no longer reaches back to where this instance read to, checking {Count} open connection(s)", _registry.Count);
+
+                // The mark first: a change announced from here on is read, and one from before it is seen by the
+                // checks, which start after this.
+                _position = await _log.MarkAsync();
+                _registry.SignalAll();
+                return;
+            }
 
             foreach (var entry in entries)
             {

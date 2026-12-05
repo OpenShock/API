@@ -39,7 +39,7 @@ public sealed class ConnectionAuthorityRegistryTests
         }
     }
 
-    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null, TimeSpan? liveControlInterval = null)
+    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null, TimeSpan? liveControlInterval = null, TimeSpan? closeAfterChangeUnchecked = null)
     {
         var resolver = new FakeResolver();
         var services = new ServiceCollection();
@@ -49,7 +49,8 @@ public sealed class ConnectionAuthorityRegistryTests
         var options = Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions
         {
             Interval = interval ?? TimeSpan.FromMinutes(1),
-            LiveControlInterval = liveControlInterval ?? interval ?? TimeSpan.FromMinutes(1)
+            LiveControlInterval = liveControlInterval ?? interval ?? TimeSpan.FromMinutes(1),
+            CloseAfterChangeUnchecked = closeAfterChangeUnchecked ?? TimeSpan.FromHours(1)
         });
         var registry = new ConnectionAuthorityRegistry(provider.GetRequiredService<IServiceScopeFactory>(), options, NullLogger<ConnectionAuthorityRegistry>.Instance);
         return (registry, resolver);
@@ -60,7 +61,7 @@ public sealed class ConnectionAuthorityRegistryTests
         deviceId ?? Guid.NewGuid(),
         ownerId ?? Guid.NewGuid());
 
-    private static SignalRSubject SignalR() => new(new ApiTokenCredential(Guid.NewGuid(), Guid.NewGuid()));
+    private static SignalRSubject SignalR(Guid? tokenId = null) => new(new ApiTokenCredential(Guid.NewGuid(), tokenId ?? Guid.NewGuid()));
 
     private static SignalRSubject OnPublicShare(ConnectionHandle handle, Guid publicShareId) =>
         (SignalRSubject)handle.Subject with { PublicShare = new PublicShareAccess(publicShareId, Guid.NewGuid(), PasswordStamp: null) };
@@ -226,6 +227,62 @@ public sealed class ConnectionAuthorityRegistryTests
         await Assert.That(handle.Grant).IsSameReferenceAs(current);
     }
 
+    /// <summary>
+    /// The change is counted before its check is requested, and the running check can finish in between. Whoever
+    /// waits for that check must not be told the connection is good on what it read before the change.
+    /// </summary>
+    [Test]
+    public async Task Invalidate_DuringARunningLook_IsNotAnsweredFromThatLook()
+    {
+        var (registry, resolver) = Create();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+
+        var stale = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        var current = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(2) };
+        var staleReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStaleRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var reads = 0;
+        resolver.Resolve = async _ =>
+        {
+            if (Interlocked.Increment(ref reads) > 1) return current;
+
+            staleReadStarted.SetResult();
+            await releaseStaleRead.Task;
+            return stale;
+        };
+
+        var waiting = handle.RefreshAsync();
+        await staleReadStarted.Task;
+
+        handle.Invalidate();
+        releaseStaleRead.SetResult();
+
+        await Assert.That(await waiting).IsEqualTo(RefreshResult.Valid);
+        await Assert.That(reads).IsEqualTo(2);
+        await Assert.That(handle.Grant).IsSameReferenceAs(current);
+    }
+
+    [Test]
+    public async Task EnsureFresh_GrantExpiredSinceTheLastLook_LooksAgain()
+    {
+        var (registry, resolver) = Create();
+        resolver.Resolve = _ => Task.FromResult<Grant?>(new Grant { ExpiresAt = DateTime.UtcNow.AddSeconds(-1) });
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
+        var callsAfterRegister = resolver.Calls;
+
+        // Checked a moment ago, but what that granted has ended since. The lookup cannot be made right now.
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Failed);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+
+        // And once it can, the token is found expired.
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
     [Test]
     public async Task EnsureFresh_LooksAgainOnlyOnceTheLastLookIsTooOld()
     {
@@ -268,18 +325,20 @@ public sealed class ConnectionAuthorityRegistryTests
 
     /// <summary>
     /// A connection gets its second subject while a check of the first is still running. That check must not make
-    /// the new subject count as checked.
+    /// the new subject count as checked: whoever waits for it gets the answer of a check of the new subject.
     /// </summary>
     [Test]
-    public async Task UpdateSubject_DuringARunningCheck_StaysUncheckedUntilTheNewSubjectIs()
+    public async Task UpdateSubject_DuringARunningCheck_IsNotAnsweredUntilTheNewSubjectIsChecked()
     {
         var (registry, resolver) = Create();
         var (handle, _) = await registry.RegisterAsync(SignalR(), new FakeConnection());
 
         var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        resolver.Resolve = async _ =>
+        var checkedSubjects = new List<ConnectionSubject>();
+        resolver.Resolve = async subject =>
         {
+            lock (checkedSubjects) checkedSubjects.Add(subject);
             checkStarted.TrySetResult();
             await releaseCheck.Task;
             return Grant.Empty;
@@ -290,27 +349,21 @@ public sealed class ConnectionAuthorityRegistryTests
 
         var publicShareId = Guid.NewGuid();
         handle.UpdateSubject(OnPublicShare(handle, publicShareId));
-        releaseCheck.SetResult();
-        await running;
 
+        // The check of the old subject is still running, and says nothing about the new one.
         await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsFalse();
         await Assert.That(handle.Grant).IsNull();
 
-        ConnectionSubject? checkedSubject = null;
-        resolver.Resolve = subject =>
-        {
-            checkedSubject = subject;
-            return Task.FromResult<Grant?>(Grant.Empty);
-        };
-        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Valid);
-        await Assert.That(PublicShareOf(checkedSubject)).IsEqualTo(publicShareId);
+        releaseCheck.SetResult();
+
+        await Assert.That(await running).IsEqualTo(RefreshResult.Valid);
+        await Assert.That(checkedSubjects.Count).IsEqualTo(2);
+        await Assert.That(PublicShareOf(checkedSubjects[0])).IsNull();
+        await Assert.That(PublicShareOf(checkedSubjects[1])).IsEqualTo(publicShareId);
         await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsTrue();
+        await Assert.That(handle.Grant).IsNotNull();
     }
 
-    /// <summary>
-    /// An announced change whose check fails: the connection is not closed for it, but what it was granted before
-    /// the change is gone, and it is closed once the check can be made.
-    /// </summary>
     [Test]
     public async Task Signal_CheckFails_NothingIsGrantedUntilACheckSucceeds()
     {
@@ -357,6 +410,107 @@ public sealed class ConnectionAuthorityRegistryTests
 
         await Assert.That(handle.Grant).IsSameReferenceAs(paused);
         await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsTrue();
+    }
+
+    /// <summary>
+    /// Such a connection may do nothing, but is still sent what is pushed to its user or public share. That is not
+    /// put up with for longer than the limit.
+    /// </summary>
+    [Test]
+    public async Task Sweep_ChangeStillUncheckedAfterTheLimit_Closes()
+    {
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromMilliseconds(50));
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+        var other = new FakeConnection();
+        await registry.RegisterAsync(SignalR(), other);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+
+        // Within the limit it stays, and is checked again.
+        var callsBefore = resolver.Calls;
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+        await Assert.That(resolver.Calls).IsEqualTo(callsBefore + 1);
+        await Assert.That(connection.Closed).IsEqualTo(0);
+
+        await Task.Delay(100);
+        registry.Sweep(DateTime.UtcNow);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(other.Closed).IsEqualTo(0);
+        await Assert.That(registry.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Sweep_ChangeCheckedWithinTheLimit_Stays()
+    {
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromMilliseconds(50));
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+
+        resolver.Resolve = _ => Task.FromResult<Grant?>(Grant.Empty);
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+
+        await Task.Delay(100);
+        registry.Sweep(DateTime.UtcNow);
+
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(handle.Grant).IsNotNull();
+    }
+
+    /// <summary>An outage alone drops nobody: without a change announced for it, a connection keeps what it had.</summary>
+    [Test]
+    public async Task Sweep_CheckFailsWithNoChangeAnnounced_NeverCloses()
+    {
+        var (registry, resolver) = Create(interval: TimeSpan.Zero, closeAfterChangeUnchecked: TimeSpan.Zero);
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        for (var i = 0; i < 3; i++)
+        {
+            registry.Sweep(DateTime.UtcNow);
+            await Settle(handle);
+        }
+
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(handle.Grant).IsNotNull();
+    }
+
+    /// <summary>A check that has not had its turn yet is not a check that failed.</summary>
+    [Test]
+    public async Task Sweep_ChangeNotCheckedYet_DoesNotClose()
+    {
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.Zero);
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        resolver.Resolve = async _ =>
+        {
+            await release.Task;
+            return Grant.Empty;
+        };
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        registry.Sweep(DateTime.UtcNow);
+
+        await Assert.That(connection.Closed).IsEqualTo(0);
+
+        release.SetResult();
+        await Settle(handle);
+        await Assert.That(handle.Grant).IsNotNull();
     }
 
     [Test]
