@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
@@ -10,6 +12,11 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// was trimmed away and reading on misses nothing. Once it is not (this instance fell too far behind, or the log
 /// was lost with the store), what was missed is unknown, so every connection is checked and reading starts over
 /// from a new mark.
+/// <para>
+/// While the log cannot be reached at all, nothing here can learn that a connection should end. That is put up
+/// with for <see cref="ConnectionAuthorityOptions.CloseAfterLogUnreachable"/>; after it every connection is closed,
+/// and again at each failed read for those that came since.
+/// </para>
 /// </remarks>
 public sealed class AuthorityChangeReader
 {
@@ -20,6 +27,9 @@ public sealed class AuthorityChangeReader
     private readonly ILogger<AuthorityChangeReader> _logger;
 
     private LogPosition _position;
+
+    /// <summary>When reading first failed, while it still does.</summary>
+    private long? _unreachableSince;
 
     public AuthorityChangeReader(IAuthorityChangeLog log, ConnectionAuthorityRegistry registry, ILogger<AuthorityChangeReader> logger)
     {
@@ -36,6 +46,26 @@ public sealed class AuthorityChangeReader
     /// be reached; calling again later carries on from the same place.
     /// </summary>
     public async Task CatchUpAsync()
+    {
+        try
+        {
+            await ReadOnAsync();
+            _unreachableSince = null;
+        }
+        catch
+        {
+            _unreachableSince ??= Stopwatch.GetTimestamp();
+
+            if (Stopwatch.GetElapsedTime(_unreachableSince.Value) >= _registry.CloseAfterLogUnreachable)
+            {
+                await _registry.CloseAllAsync();
+            }
+
+            throw;
+        }
+    }
+
+    private async Task ReadOnAsync()
     {
         var oldest = await _log.OldestAsync();
         if (oldest is not { } oldestPosition || oldestPosition.CompareTo(_position) > 0)

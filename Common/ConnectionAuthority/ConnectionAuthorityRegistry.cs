@@ -58,6 +58,9 @@ public sealed class ConnectionAuthorityRegistry
     /// <summary>How often the log of announced changes is read without being told to, see <see cref="AuthorityChangeSubscriber"/>.</summary>
     public TimeSpan CatchUpInterval => _options.Value.CatchUpInterval;
 
+    /// <summary>How long the log of announced changes may be out of reach before <see cref="CloseAllAsync"/>.</summary>
+    public TimeSpan CloseAfterLogUnreachable => _options.Value.CloseAfterLogUnreachable;
+
     public int Count => _handles.Count;
 
     /// <summary>
@@ -163,12 +166,26 @@ public sealed class ConnectionAuthorityRegistry
         return RefreshResult.Revoked;
     }
 
-    private async Task RevokeAsync(ConnectionHandle handle)
+    /// <summary>
+    /// Close every connection, whatever it may do: this instance can no longer learn of a change to it. Not a
+    /// verdict on any of them; a client that connects again is checked as usual.
+    /// </summary>
+    public async Task CloseAllAsync()
+    {
+        var handles = _handles.Keys.ToArray();
+        if (handles.Length == 0) return;
+
+        _logger.LogWarning("Closing all {Count} open connection(s): changes in authority can no longer be learned of", handles.Length);
+
+        await Task.WhenAll(handles.Select(handle => RevokeAsync(handle, log: false)));
+    }
+
+    private async Task RevokeAsync(ConnectionHandle handle, bool log = true)
     {
         if (!handle.MarkRevoked()) return;
         Remove(handle);
 
-        _logger.LogInformation("Closing {Subject}: it may no longer go on", handle.Subject);
+        if (log) _logger.LogInformation("Closing {Subject}: it may no longer go on", handle.Subject);
 
         try
         {

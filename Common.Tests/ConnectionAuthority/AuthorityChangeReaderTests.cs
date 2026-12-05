@@ -65,7 +65,13 @@ public sealed class AuthorityChangeReaderTests
 
     private sealed class FakeConnection : IAuthorizedConnection
     {
-        public Task CloseAsync() => Task.CompletedTask;
+        public int Closed;
+
+        public Task CloseAsync()
+        {
+            Interlocked.Increment(ref Closed);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed record Setup(FakeLog Log, AuthorityChangeReader Reader, ConnectionAuthorityRegistry Registry, CountingResolver Resolver)
@@ -87,7 +93,7 @@ public sealed class AuthorityChangeReaderTests
         }
     }
 
-    private static async Task<Setup> Create()
+    private static async Task<Setup> Create(TimeSpan? closeAfterLogUnreachable = null)
     {
         var resolver = new CountingResolver();
         var services = new ServiceCollection();
@@ -96,7 +102,7 @@ public sealed class AuthorityChangeReaderTests
 
         var registry = new ConnectionAuthorityRegistry(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions()),
+            Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions { CloseAfterLogUnreachable = closeAfterLogUnreachable ?? TimeSpan.FromHours(1) }),
             NullLogger<ConnectionAuthorityRegistry>.Instance);
 
         var log = new FakeLog();
@@ -154,6 +160,48 @@ public sealed class AuthorityChangeReaderTests
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
 
         await Assert.That(await setup.CatchUp(handle)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CatchUp_LogUnreachableForTooLong_ClosesEveryConnection()
+    {
+        var setup = await Create(closeAfterLogUnreachable: TimeSpan.FromMilliseconds(50));
+        var handle = await setup.Connect(Guid.NewGuid());
+        setup.Log.Unreachable = true;
+
+        // Not yet: a short loss is sat out.
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+        await Assert.That(handle.IsRevoked).IsFalse();
+
+        await Task.Delay(100);
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(setup.Registry.Count).IsEqualTo(0);
+
+        // One that connects while the log is still gone goes the same way at the next read.
+        var later = await setup.Connect(Guid.NewGuid());
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+        await Assert.That(later.IsRevoked).IsTrue();
+    }
+
+    [Test]
+    public async Task CatchUp_LogBackInTime_ClosesNothing_AndTheWaitStartsOver()
+    {
+        var setup = await Create(closeAfterLogUnreachable: TimeSpan.FromMilliseconds(50));
+        var handle = await setup.Connect(Guid.NewGuid());
+
+        setup.Log.Unreachable = true;
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+        setup.Log.Unreachable = false;
+        await setup.Reader.CatchUpAsync();
+
+        // A new loss long after the first one is a new one, not the old one grown past the limit.
+        await Task.Delay(100);
+        setup.Log.Unreachable = true;
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+
+        await Assert.That(handle.IsRevoked).IsFalse();
     }
 
     [Test]

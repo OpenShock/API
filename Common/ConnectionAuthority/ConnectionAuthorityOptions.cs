@@ -25,4 +25,12 @@ public sealed class ConnectionAuthorityOptions
     /// a change waits when the message that says so was lost.
     /// </summary>
     public TimeSpan CatchUpInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long the log of announced changes may be out of reach before every connection on this instance is
+    /// closed. Without the log nothing here can learn that a connection should end, so past this they are ended
+    /// instead; clients connect again once it is back. Long enough to sit out a restart or failover of the store.
+    /// Zero closes them at the first failed read.
+    /// </summary>
+    public TimeSpan CloseAfterLogUnreachable { get; set; } = TimeSpan.FromSeconds(15);
 }
