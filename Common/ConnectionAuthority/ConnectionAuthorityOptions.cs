@@ -3,10 +3,13 @@ namespace OpenShock.Common.ConnectionAuthority;
 public sealed class ConnectionAuthorityOptions
 {
     /// <summary>
-    /// How long a connection's last successful check stays good. Changes normally reach a connection at once
-    /// through Redis; this bounds how long one can go on, or an idle one stay open, when that message was lost.
+    /// How long a connection's last successful check stays good when nothing was announced for it. Every change
+    /// is announced and reaches a connection within seconds, and a grant that expires is checked when it does, so
+    /// this is not what normally ends a connection. It is the backstop for a change that was never announced: one
+    /// written past the application, or one still waiting to be announced when its process ended. Each open
+    /// connection costs one lookup per interval.
     /// </summary>
-    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(1);
+    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// How often the log of announced changes is read when nothing said there was something new. Bounds how long

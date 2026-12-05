@@ -78,6 +78,7 @@ public static class OpenShockServiceHelper
         services.AddSingleton<IRedisConnectionProvider, RedisConnectionProvider>(serviceProvider =>
             new RedisConnectionProvider(serviceProvider.GetRequiredService<IConnectionMultiplexer>()));
         services.AddSingleton<OpenShock.Common.ConnectionAuthority.IAuthorityChangeLog, OpenShock.Common.ConnectionAuthority.RedisAuthorityChangeLog>();
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.AuthorityChangeAnnouncer>();
         services.AddSingleton<IRedisPubService, RedisPubService>();
 
         // Readiness for the store we just registered. IsConnected alone flips late while the

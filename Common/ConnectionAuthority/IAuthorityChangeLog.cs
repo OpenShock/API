@@ -6,7 +6,10 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// </summary>
 public interface IAuthorityChangeLog
 {
-    /// <summary>Announce a change. Throws when the log cannot be reached.</summary>
+    /// <summary>
+    /// Add a change and tell everyone reading that there is something new. Throws when the log cannot be reached;
+    /// to announce a change without having to handle that, use <see cref="AuthorityChangeAnnouncer"/>.
+    /// </summary>
     Task AppendAsync(AuthorityChange change);
 
     /// <summary>

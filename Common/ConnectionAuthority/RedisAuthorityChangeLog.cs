@@ -1,4 +1,5 @@
 using MessagePack;
+using OpenShock.Common.Services.RedisPubSub;
 using StackExchange.Redis;
 
 namespace OpenShock.Common.ConnectionAuthority;
@@ -21,17 +22,32 @@ public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
     private const int MaxLength = 10_000;
 
     private readonly IDatabase _db;
+    private readonly ISubscriber _subscriber;
     private readonly ILogger<RedisAuthorityChangeLog> _logger;
 
     public RedisAuthorityChangeLog(IConnectionMultiplexer connectionMultiplexer, ILogger<RedisAuthorityChangeLog> logger)
     {
         _db = connectionMultiplexer.GetDatabase();
+        _subscriber = connectionMultiplexer.GetSubscriber();
         _logger = logger;
     }
 
     /// <inheritdoc />
-    public Task AppendAsync(AuthorityChange change) =>
-        AddAsync(ChangeField, (RedisValue)new ReadOnlyMemory<byte>(MessagePackSerializer.Serialize(change)));
+    public async Task AppendAsync(AuthorityChange change)
+    {
+        await AddAsync(ChangeField, (RedisValue)new ReadOnlyMemory<byte>(MessagePackSerializer.Serialize(change)));
+
+        try
+        {
+            // The entry is what carries the change. This only says there is something new to read, so that
+            // nobody has to wait for their next look at the log.
+            await _subscriber.PublishAsync(RedisChannels.AuthorityChanged, RedisValue.EmptyString);
+        }
+        catch (Exception e)
+        {
+            _logger.LogDebug(e, "Failed to say that there is a new authority change; it is read a little later");
+        }
+    }
 
     /// <inheritdoc />
     public async Task<LogPosition> MarkAsync() => Parse(await AddAsync(MarkField, 1));

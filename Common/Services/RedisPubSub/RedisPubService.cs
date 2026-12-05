@@ -9,14 +9,12 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public sealed class RedisPubService : IRedisPubService
 {
     private readonly ISubscriber _subscriber;
-    private readonly IAuthorityChangeLog _authorityChangeLog;
-    private readonly ILogger<RedisPubService> _logger;
+    private readonly AuthorityChangeAnnouncer _authorityChanges;
 
-    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, IAuthorityChangeLog authorityChangeLog, ILogger<RedisPubService> logger)
+    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, AuthorityChangeAnnouncer authorityChanges)
     {
         _subscriber = connectionMultiplexer.GetSubscriber();
-        _authorityChangeLog = authorityChangeLog;
-        _logger = logger;
+        _authorityChanges = authorityChanges;
     }
 
     private Task<long> Publish<T>(RedisChannel channel, T msg) => _subscriber.PublishAsync(channel, (RedisValue)new ReadOnlyMemory<byte>(MessagePackSerializer.Serialize(msg)));
@@ -27,22 +25,7 @@ public sealed class RedisPubService : IRedisPubService
         return PublishMessage(deviceId, DeviceMessage.Create(DeviceTriggerType.DeviceInfoUpdated));
     }
 
-    public async Task SendAuthorityChanged(AuthorityChange change)
-    {
-        try
-        {
-            // The log is what carries the change. The message only says there is something new to read, so that
-            // nobody has to wait for their next look at the log.
-            await _authorityChangeLog.AppendAsync(change);
-            await _subscriber.PublishAsync(RedisChannels.AuthorityChanged, RedisValue.EmptyString);
-        }
-        catch (Exception e)
-        {
-            // The change itself is already saved and the caller can do nothing about this. The connections it
-            // affects find out at their next periodic check.
-            _logger.LogWarning(e, "Failed to announce a change in authority ({Change}); open connections find out at their next check", change);
-        }
-    }
+    public Task SendAuthorityChanged(AuthorityChange change) => _authorityChanges.AnnounceAsync(change);
 
     public Task SendEmailOutboxPending()
     {

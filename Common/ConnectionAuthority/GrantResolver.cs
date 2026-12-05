@@ -123,7 +123,12 @@ public sealed class GrantResolver : IGrantResolver
         // That deletion happens in Redis after the database commit and can fail, leaving the session behind.
         // The account itself is the authority, as it is when a session authenticates a request.
         var active = await _db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, cancellationToken);
-        return active ? Grant.Empty : null;
+        if (!active) return null;
+
+        // Reaching its lifetime ends a session without anyone deleting it, so the grant ends with it.
+        return session.Expires?.UtcDateTime is { } expiresAt && expiresAt > DateTime.UtcNow
+            ? new Grant { ExpiresAt = expiresAt }
+            : Grant.Empty;
     }
 
     private static DateTime? Earliest(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a < b ? a : b;

@@ -8,8 +8,10 @@ using OpenShock.API.Errors;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
+using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Webhook;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Problems;
@@ -38,6 +40,7 @@ public sealed partial class TokensController
         [FromServices] ICloudflareTurnstileService turnstileService,
         [FromServices] IAutomationTokenService automationTokens,
         [FromServices] IWebhookService webhookService,
+        [FromServices] IRedisPubService redisPubService,
         CancellationToken cancellationToken)
     {
         var remoteIP = HttpContext.GetRemoteIP();
@@ -66,9 +69,20 @@ public sealed partial class TokensController
                 hashes[i] = HashingUtils.HashToken(body.Secrets[i]);
             }
             
-            nAffected = await _db.ApiTokens
+            var tokenIds = await _db.ApiTokens
                 .Where(x => hashes.Contains(x.TokenHash))
+                .Select(x => x.Id)
+                .ToArrayAsync();
+
+            nAffected = await _db.ApiTokens
+                .Where(x => tokenIds.Contains(x.Id))
                 .ExecuteDeleteAsync();
+
+            // A leaked token must also stop what is already connected with it.
+            foreach (var tokenId in tokenIds)
+            {
+                await redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
+            }
         }
         catch (Exception e)
         {

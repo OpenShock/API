@@ -2,9 +2,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.Audit;
+using OpenShock.Common.Services.RedisPubSub;
 
 namespace OpenShock.API.Controller.Admin;
 
@@ -22,6 +24,7 @@ public sealed partial class AdminController
     public async Task<IActionResult> DeleteAutomationToken(
         [FromRoute] Guid id,
         [FromServices] IAuditService auditService,
+        [FromServices] IRedisPubService redisPubService,
         CancellationToken ct)
     {
         PedanticallyEnsureAdmin();
@@ -69,6 +72,9 @@ public sealed partial class AdminController
             _logger.LogInformation(
                 "Deleted account {UserId} together with automation token {AutomationTokenId}",
                 userId, token.Id);
+
+            // Closes what the account still had open.
+            await redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
         }
 
         return Ok();

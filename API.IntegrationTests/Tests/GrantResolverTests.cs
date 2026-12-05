@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.ConnectionAuthority;
+using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.Session;
@@ -110,6 +111,20 @@ public sealed class GrantResolverTests
         await Deactivate(owner.Id);
 
         await Assert.That(await Resolve(LiveControlBySession(recipient, deviceId, owner.Id))).IsNull();
+    }
+
+    [Test]
+    public async Task LiveControl_Session_GrantEndsWhenTheSessionDoes()
+    {
+        // Nothing reliably announces a session reaching its lifetime, so the grant carries when that is.
+        var owner = await CreateUser("grantsessexp");
+        var (deviceId, _) = await CreateShockerOnDevice(owner.Id);
+
+        var grant = await Resolve(LiveControlBySession(owner, deviceId, owner.Id));
+
+        var expected = DateTime.UtcNow.Add(Duration.LoginSessionLifetime);
+        await Assert.That(grant!.ExpiresAt).IsNotNull();
+        await Assert.That((grant.ExpiresAt!.Value - expected).Duration()).IsLessThan(TimeSpan.FromMinutes(5));
     }
 
     [Test]

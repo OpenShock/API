@@ -1,3 +1,4 @@
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.IntegrationTests.Shared;
 using StackExchange.Redis;
 using System.Net;
@@ -287,6 +288,31 @@ public sealed class PublicSharePasswordTests
         await using var connection = await ConnectAsync(shareId, unlockToken: null, sessionToken: owner.SessionToken);
         await connection.InvokeAsync("Control", Array.Empty<Control>());
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
+    }
+
+    /// <summary>
+    /// An open connection holds the time the share ends as it was when last checked. Moving it has to be
+    /// announced, or the connection would only find out at the rare periodic check.
+    /// </summary>
+    [Test]
+    public async Task Hub_MovingTheExpiryCloser_ClosesOpenConnectionsWhenItIsReached()
+    {
+        var (owner, shareId) = await CreateShareWithShocker("pwhubexpiry", password: null);
+        await using var connection = await ConnectAsync(shareId, unlockToken: null);
+
+        var log = WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
+        var before = await log.MarkAsync();
+
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
+        var response = await client.PutAsync($"/1/shares/links/{shareId}",
+            TestHelper.JsonContent(new { name = "Ends soon", expiresOn = DateTime.UtcNow.AddSeconds(3), slug = (string?)null }));
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        // The check interval is short in tests and would find it too, so the announcement is looked for itself.
+        var announced = (await log.ReadAfterAsync(before, 10_000)).Any(entry => entry.Change == AuthorityChange.PublicShare(shareId));
+        await Assert.That(announced).IsTrue();
+
+        await AssertConnectionClosesAsync(connection);
     }
 
     [Test]

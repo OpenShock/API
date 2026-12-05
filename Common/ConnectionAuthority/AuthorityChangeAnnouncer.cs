@@ -1,0 +1,88 @@
+using System.Collections.Concurrent;
+
+namespace OpenShock.Common.ConnectionAuthority;
+
+/// <summary>
+/// Gets a change in authority into the <see cref="IAuthorityChangeLog"/>, now or as soon as the log can be
+/// reached again.
+/// </summary>
+/// <remarks>
+/// The change itself is already saved when it is announced, so the caller is never made to fail or wait for
+/// this. A change that cannot be logged is kept here and tried again until it can. The order they end up in does
+/// not matter: a change only names what to look at again.
+/// <para>
+/// What is kept is lost if the process ends first. The connections it affects then find out at their next
+/// periodic check, see <see cref="ConnectionAuthorityOptions.Interval"/>.
+/// </para>
+/// </remarks>
+public sealed class AuthorityChangeAnnouncer
+{
+    /// <summary>More than this waiting means Redis has been gone for long; newer ones are left to the periodic check.</summary>
+    private const int MaxWaiting = 10_000;
+
+    private readonly IAuthorityChangeLog _log;
+    private readonly ILogger<AuthorityChangeAnnouncer> _logger;
+
+    private readonly ConcurrentQueue<AuthorityChange> _waiting = new();
+    private int _retrying;
+
+    public AuthorityChangeAnnouncer(IAuthorityChangeLog log, ILogger<AuthorityChangeAnnouncer> logger)
+    {
+        _log = log;
+        _logger = logger;
+    }
+
+    /// <summary>How long to wait between attempts to log what is waiting.</summary>
+    internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How many changes are waiting to be logged.</summary>
+    internal int Waiting => _waiting.Count;
+
+    /// <summary>Never throws.</summary>
+    public async Task AnnounceAsync(AuthorityChange change)
+    {
+        try
+        {
+            await _log.AppendAsync(change);
+        }
+        catch (Exception e)
+        {
+            if (_waiting.Count >= MaxWaiting)
+            {
+                _logger.LogError(e, "Failed to announce a change in authority ({Change}) and too many are waiting already; open connections find out at their next periodic check", change);
+                return;
+            }
+
+            _logger.LogWarning(e, "Failed to announce a change in authority ({Change}); trying again until it can be", change);
+            _waiting.Enqueue(change);
+
+            if (Interlocked.CompareExchange(ref _retrying, 1, 0) == 0) _ = Task.Run(RetryAsync);
+        }
+    }
+
+    private async Task RetryAsync()
+    {
+        while (true)
+        {
+            await Task.Delay(RetryDelay);
+
+            try
+            {
+                while (_waiting.TryPeek(out var change))
+                {
+                    await _log.AppendAsync(change);
+                    _waiting.TryDequeue(out _);
+                }
+            }
+            catch (Exception e)
+            {
+                _logger.LogDebug(e, "Still cannot announce {Count} change(s) in authority", _waiting.Count);
+                continue;
+            }
+
+            // One may have been added between the last look and here; whoever added it saw this still running.
+            Volatile.Write(ref _retrying, 0);
+            if (_waiting.IsEmpty || Interlocked.CompareExchange(ref _retrying, 1, 0) != 0) return;
+        }
+    }
+}

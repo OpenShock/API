@@ -21,9 +21,10 @@ public interface IRedisPubService
     /// may do now, and are closed if that is nothing.
     /// </summary>
     /// <remarks>
-    /// Call it after the change is saved. Never throws: a failure to announce is logged, and the connections it
-    /// affects find out at their next periodic check. Callers need no handling of their own. Once announced, the
-    /// change waits in the <see cref="IAuthorityChangeLog"/> for an instance that was not listening.
+    /// Call it after the change is saved, for every change: the periodic check that would otherwise find it is
+    /// rare. Never throws and needs no handling by the caller: a change that cannot be announced now is announced
+    /// as soon as it can be, see <see cref="AuthorityChangeAnnouncer"/>. Once announced, it waits in the
+    /// <see cref="IAuthorityChangeLog"/> for an instance that was not listening.
     /// </remarks>
     Task SendAuthorityChanged(AuthorityChange change);
 
