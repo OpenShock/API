@@ -27,8 +27,13 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
     public required RedisFixture Redis { get; init; }
 
-    /// <summary>How long an open connection can go on after a change to its authority that was never announced, in tests.</summary>
-    public static readonly TimeSpan ConnectionCheckInterval = TimeSpan.FromSeconds(1);
+    /// <summary>
+    /// How long an open connection can go on after a change to its authority that was never announced. Far longer
+    /// than any test waits for a connection to close, so a test that expects an announced change to close one
+    /// cannot pass on the periodic check instead. The tests of that check itself use
+    /// <see cref="FrequentConnectionCheckWebApplicationFactory"/>.
+    /// </summary>
+    public virtual TimeSpan ConnectionCheckInterval => TimeSpan.FromMinutes(15);
 
     protected override void ConfigureClient(HttpClient client)
     {
@@ -111,8 +116,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IIpEnrichmentService>();
             services.AddSingleton<IIpEnrichmentService, HeaderIpEnrichmentService>();
 
-            // Hub connections re-check their session or API token at most once per interval. Kept short so
-            // the tests that revoke one do not have to wait out the production interval.
+            // How often a hub connection is checked without a reason to, see ConnectionCheckInterval.
             services.Configure<ConnectionAuthorityOptions>(options =>
             {
                 options.Interval = ConnectionCheckInterval;

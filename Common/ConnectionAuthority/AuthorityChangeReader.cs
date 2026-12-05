@@ -58,7 +58,8 @@ public sealed class AuthorityChangeReader
 
             if (Stopwatch.GetElapsedTime(_unreachableSince.Value) >= _registry.CloseAfterLogUnreachable)
             {
-                await _registry.CloseAllAsync();
+                // Does not wait for the connections to be gone: reading must go on whatever they do.
+                _registry.CloseAll();
             }
 
             throw;

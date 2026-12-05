@@ -19,11 +19,14 @@ public sealed class AuthorityChangeAnnouncerTests
             }
         }
 
-        public Task AppendAsync(AuthorityChange change)
+        /// <summary>Runs after a change is in the log and before whoever appended it hears so.</summary>
+        public Func<Task>? AfterAppend { get; set; }
+
+        public async Task AppendAsync(AuthorityChange change)
         {
             if (Unreachable) throw new InvalidOperationException("redis is down");
             lock (_appended) _appended.Add(change);
-            return Task.CompletedTask;
+            if (AfterAppend is { } afterAppend) await afterAppend();
         }
 
         public Task<LogPosition> MarkAsync() => throw new NotSupportedException();
@@ -107,6 +110,45 @@ public sealed class AuthorityChangeAnnouncerTests
         await announcer.DisposeAsync();
 
         await Assert.That(log.Appended).IsEquivalentTo(new[] { change });
+    }
+
+    /// <summary>
+    /// Shutdown and the retry both take from what is waiting. If they did so at the same time, one would remove
+    /// a change the other had not logged yet, and that change would never be.
+    /// </summary>
+    [Test]
+    public async Task Dispose_WhileTheRetryIsLogging_LogsEveryWaitingChangeOnce()
+    {
+        var log = new FlakyLog { Unreachable = true };
+        var announcer = Create(log);
+        var first = AuthorityChange.User(Guid.NewGuid());
+        var second = AuthorityChange.ApiToken(Guid.NewGuid());
+        await announcer.AnnounceAsync(first);
+        await announcer.AnnounceAsync(second);
+
+        // The retry gets the first change into the log and is held before it takes it off the queue.
+        var retryAppended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = 0;
+        log.AfterAppend = async () =>
+        {
+            if (Interlocked.Exchange(ref held, 1) != 0) return;
+
+            retryAppended.SetResult();
+            await releaseRetry.Task;
+        };
+        log.Unreachable = false;
+        await retryAppended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var disposing = announcer.DisposeAsync().AsTask();
+        await Task.Delay(50);
+        await Assert.That(disposing.IsCompleted).IsFalse();
+
+        releaseRetry.SetResult();
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => announcer.Waiting == 0);
+
+        await Assert.That(log.Appended).IsEquivalentTo(new[] { first, second }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 
     [Test]

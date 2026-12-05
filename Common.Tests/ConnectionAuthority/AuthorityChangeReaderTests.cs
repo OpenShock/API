@@ -81,10 +81,13 @@ public sealed class AuthorityChangeReaderTests
     {
         public int Closed;
 
+        /// <summary>When closing is done. Replace for a connection whose other end takes its time.</summary>
+        public Task Closing { get; init; } = Task.CompletedTask;
+
         public Task CloseAsync()
         {
             Interlocked.Increment(ref Closed);
-            return Task.CompletedTask;
+            return Closing;
         }
     }
 
@@ -201,6 +204,32 @@ public sealed class AuthorityChangeReaderTests
         var later = await setup.Connect(Guid.NewGuid());
         await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
         await Assert.That(later.IsRevoked).IsTrue();
+    }
+
+    /// <summary>
+    /// A connection whose other end stopped reading can take forever to close. Reading the log must not wait for
+    /// it, or the connections that came since would never hear of a change again.
+    /// </summary>
+    [Test]
+    public async Task CatchUp_LogUnreachableForTooLong_DoesNotWaitForAConnectionToClose()
+    {
+        var setup = await Create(closeAfterLogUnreachable: TimeSpan.Zero);
+        var neverClosed = new TaskCompletionSource();
+        var stalled = new FakeConnection { Closing = neverClosed.Task };
+        var (handle, _) = await setup.Registry.RegisterAsync(new SignalRSubject(new ApiTokenCredential(Guid.NewGuid(), Guid.NewGuid())), stalled);
+        setup.Log.Unreachable = true;
+
+        await Assert.That(async () => await setup.Reader.CatchUpAsync().WaitAsync(TimeSpan.FromSeconds(10))).Throws<InvalidOperationException>();
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(stalled.Closed).IsEqualTo(1);
+
+        // And reading carries on once the log is back.
+        setup.Log.Unreachable = false;
+        var tokenId = Guid.NewGuid();
+        var later = await setup.Connect(tokenId);
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+        await Assert.That(await setup.CatchUp(later)).IsEqualTo(1);
     }
 
     [Test]

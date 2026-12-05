@@ -23,6 +23,13 @@ public sealed class SignalRUserHubTests
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
+    /// <summary>
+    /// A host that checks connections often, for the tests of the periodic check. They open their connection
+    /// against this one; everything else can go through either, the hosts share the database and Redis.
+    /// </summary>
+    [ClassDataSource<FrequentConnectionCheckWebApplicationFactory>(Shared = SharedType.PerTestSession)]
+    public required FrequentConnectionCheckWebApplicationFactory FrequentChecks { get; init; }
+
     // --- Negotiate: credentials the user hub does not accept ---
 
     [Test]
@@ -167,10 +174,10 @@ public sealed class SignalRUserHubTests
         using var json = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var shareId = json.RootElement.GetProperty("data").GetGuid();
 
-        await using var connection = await ConnectAsync(null, null, $"/1/hubs/share/link/{shareId}?name=Guest");
+        await using var connection = await ConnectAsync(FrequentChecks, null, null, $"/1/hubs/share/link/{shareId}?name=Guest");
 
         await connection.InvokeAsync("Control", Array.Empty<Control>());
-        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(FrequentChecks.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
         await connection.InvokeAsync("Control", Array.Empty<Control>());
 
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
@@ -182,7 +189,7 @@ public sealed class SignalRUserHubTests
     public async Task Idle_AfterSessionRemovedWithoutAnnouncement_ClosesConnection()
     {
         var user = await CreateUser("hubrevalsess");
-        await using var connection = await ConnectCheckedSessionAsync(user);
+        await using var connection = await ConnectCheckedSessionAsync(FrequentChecks, user);
 
         // Removed straight from Redis: no revocation message, and a deleted key raises no expiry event.
         var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
@@ -196,7 +203,7 @@ public sealed class SignalRUserHubTests
     {
         // Deactivation removes sessions after its database commit; if that step fails the session survives.
         var user = await CreateUser("hubrevaldeact");
-        await using var connection = await ConnectCheckedSessionAsync(user);
+        await using var connection = await ConnectCheckedSessionAsync(FrequentChecks, user);
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
@@ -230,7 +237,7 @@ public sealed class SignalRUserHubTests
     {
         var user = await CreateUser("hubrevaltok");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate");
-        await using var connection = await ConnectAsync(AuthConstants.ApiTokenHeaderName, rawToken);
+        await using var connection = await ConnectAsync(FrequentChecks, AuthConstants.ApiTokenHeaderName, rawToken);
         await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
 
         // Written straight to the database, so no revocation message is published.
@@ -271,9 +278,9 @@ public sealed class SignalRUserHubTests
         TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), "SecurePassword123#");
 
     /// <summary>Opens a session connection and makes one call on it, so it has been checked once.</summary>
-    private async Task<HubConnection> ConnectCheckedSessionAsync(AuthenticatedUser user)
+    private static async Task<HubConnection> ConnectCheckedSessionAsync(WebApplicationFactory factory, AuthenticatedUser user)
     {
-        var connection = await ConnectAsync("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+        var connection = await ConnectAsync(factory, "Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
         await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
         return connection;
     }
@@ -322,7 +329,11 @@ public sealed class SignalRUserHubTests
         await Assert.That(async () => await connection.InvokeAsync("Reboot", Guid.CreateVersion7())).ThrowsException();
     }
 
-    /// <summary>Waits for the server to close the connection, without calling anything on it.</summary>
+    /// <summary>
+    /// Waits for the server to close the connection, without calling anything on it. On the default host only
+    /// an announced change or a session's expiry event can do that in this time, see
+    /// <see cref="WebApplicationFactory.ConnectionCheckInterval"/>.
+    /// </summary>
     private static async Task AssertConnectionClosesAsync(HubConnection connection)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);

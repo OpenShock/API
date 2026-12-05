@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace OpenShock.Common.ConnectionAuthority;
 
 public enum RefreshResult
@@ -55,11 +53,22 @@ public sealed class ConnectionHandle : IDisposable
     /// <summary><see cref="_changes"/> as it was when the last successful check started.</summary>
     private long _checkedChanges;
 
-    // 0 means "never checked": Stopwatch timestamps are never 0 in practice.
+    /// <summary><see cref="_changes"/> as it was when the last check started, whether or not it succeeded.</summary>
+    private long _startedChanges;
+
+    // 0 means "never checked": timestamps are never 0 in practice.
     private long _lastChecked;
 
-    /// <summary>Since when there has been a reason no successful check covers. Only means something while there is one.</summary>
+    /// <summary>
+    /// When the oldest reason no successful check covers was counted. Only means something while there is one.
+    /// </summary>
     private long _uncheckedSince;
+
+    /// <summary>
+    /// When the first reason since the last check started was counted: the oldest one that check cannot cover.
+    /// Only means something while there is one.
+    /// </summary>
+    private long _changedSinceStart;
 
     /// <summary>Whether a check that had such a reason to cover has failed.</summary>
     private bool _checkFailed;
@@ -72,6 +81,8 @@ public sealed class ConnectionHandle : IDisposable
     }
 
     public ConnectionSubject Subject => _subject;
+
+    private TimeProvider Time => _registry.Time;
 
     /// <summary>
     /// What the connection may do, as of the last successful check. Null until the first one, once the connection
@@ -110,7 +121,7 @@ public sealed class ConnectionHandle : IDisposable
     {
         lock (_lock)
         {
-            return _lastChecked != 0 && _changes == _checkedChanges && Stopwatch.GetElapsedTime(_lastChecked) < maxAge;
+            return _lastChecked != 0 && _changes == _checkedChanges && Time.GetElapsedTime(_lastChecked) < maxAge;
         }
     }
 
@@ -163,20 +174,31 @@ public sealed class ConnectionHandle : IDisposable
     /// <summary>Call under the lock.</summary>
     private void CountChange()
     {
-        if (_changes == _checkedChanges) _uncheckedSince = Stopwatch.GetTimestamp();
+        var now = Time.GetTimestamp();
+        if (_changes == _checkedChanges) _uncheckedSince = now;
+        if (_changes == _startedChanges) _changedSinceStart = now;
         _changes++;
     }
 
     /// <summary>
-    /// Whether a reason to check again has gone without a successful check for at least <paramref name="limit"/>
-    /// and a check for it failed. Not while one is merely waiting its turn: only a check that was tried and could
-    /// not be made says that what the connection may do cannot be learned right now.
+    /// Revoke the connection if a reason to check again has gone without a successful check for at least
+    /// <paramref name="limit"/> and a check for it failed. Not while one is merely waiting its turn: only a check
+    /// that was tried and could not be made says that what the connection may do cannot be learned right now.
+    /// <para>
+    /// Decided and marked in one step, so a check that succeeds a moment later finds the connection revoked
+    /// instead of having it closed after it was found good.
+    /// </para>
     /// </summary>
-    internal bool HasBeenUncheckedFor(TimeSpan limit)
+    /// <returns>True for the one caller that has to close the connection.</returns>
+    internal bool MarkRevokedIfUncheckedFor(TimeSpan limit)
     {
         lock (_lock)
         {
-            return !_revoked && _checkFailed && _changes != _checkedChanges && Stopwatch.GetElapsedTime(_uncheckedSince) >= limit;
+            if (_revoked || !_checkFailed || _changes == _checkedChanges) return false;
+            if (Time.GetElapsedTime(_uncheckedSince) < limit) return false;
+
+            _revoked = true;
+            return true;
         }
     }
 
@@ -220,11 +242,19 @@ public sealed class ConnectionHandle : IDisposable
 
             lock (_lock)
             {
+                // Revoked while the check ran, by the registry for a reason of its own. That stands whatever the
+                // check found: nobody is told that a closed connection is good.
+                if (_revoked)
+                {
+                    _running = null;
+                    return RefreshResult.Revoked;
+                }
+
                 // A check that found the connection good, but started before the last reason to check it, says
                 // nothing about that reason: whoever waits for this must not be told the connection is good.
                 var outdated = result == RefreshResult.Valid && _changes != _checkedChanges;
 
-                if ((_rerun || outdated) && !_revoked)
+                if (_rerun || outdated)
                 {
                     _rerun = false;
                     continue;
@@ -241,6 +271,7 @@ public sealed class ConnectionHandle : IDisposable
     {
         lock (_lock)
         {
+            _startedChanges = _changes;
             return (_subject, _changes);
         }
     }
@@ -255,10 +286,11 @@ public sealed class ConnectionHandle : IDisposable
         {
             _grant = grant;
             _checkedChanges = changes;
-            _lastChecked = Stopwatch.GetTimestamp();
+            _lastChecked = Time.GetTimestamp();
 
-            // What is still not covered came after this check started, so it has not waited longer than this.
-            _uncheckedSince = _lastChecked;
+            // What is still not covered was counted after this check started. It has waited since then, not since
+            // now, and no check has been tried for it yet.
+            if (_changes != changes) _uncheckedSince = _changedSinceStart;
             _checkFailed = false;
         }
 

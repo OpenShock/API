@@ -52,6 +52,9 @@ public sealed class ConnectionAuthorityRegistry
         _logger = logger;
     }
 
+    /// <summary>What elapsed time is measured with. Only replaced in tests.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
+
     /// <summary>How long a successful check stays good before time alone is a reason to check again.</summary>
     public TimeSpan Interval => _options.Value.Interval;
 
@@ -61,7 +64,7 @@ public sealed class ConnectionAuthorityRegistry
     /// <summary>How often the log of announced changes is read without being told to, see <see cref="AuthorityChangeSubscriber"/>.</summary>
     public TimeSpan CatchUpInterval => _options.Value.CatchUpInterval;
 
-    /// <summary>How long the log of announced changes may be out of reach before <see cref="CloseAllAsync"/>.</summary>
+    /// <summary>How long the log of announced changes may be out of reach before <see cref="CloseAll"/>.</summary>
     public TimeSpan CloseAfterLogUnreachable => _options.Value.CloseAfterLogUnreachable;
 
     /// <summary>How long a change announced for a connection may go unchecked, while checking fails, before the connection is closed.</summary>
@@ -135,12 +138,12 @@ public sealed class ConnectionAuthorityRegistry
         var closeAfterChangeUnchecked = CloseAfterChangeUnchecked;
         foreach (var handle in _handles.Keys)
         {
-            if (handle.HasBeenUncheckedFor(closeAfterChangeUnchecked))
+            if (handle.MarkRevokedIfUncheckedFor(closeAfterChangeUnchecked))
             {
                 _logger.LogWarning("Closing {Subject}: a change was announced for it and what it may do now could not be looked up", handle.Subject);
 
                 // Never throws, and closing is not worth holding the other connections up for.
-                _ = RevokeAsync(handle, log: false);
+                _ = CloseRevokedAsync(handle);
                 continue;
             }
 
@@ -189,22 +192,34 @@ public sealed class ConnectionAuthorityRegistry
     /// Close every connection, whatever it may do: this instance can no longer learn of a change to it. Not a
     /// verdict on any of them; a client that connects again is checked as usual.
     /// </summary>
-    public async Task CloseAllAsync()
+    /// <remarks>
+    /// Returns once every connection is revoked and its close has started, without waiting for the closes: one
+    /// can take as long as the other end likes, and the caller has a log to get back to reading.
+    /// </remarks>
+    public void CloseAll()
     {
         var handles = _handles.Keys.ToArray();
         if (handles.Length == 0) return;
 
         _logger.LogWarning("Closing all {Count} open connection(s): changes in authority can no longer be learned of", handles.Length);
 
-        await Task.WhenAll(handles.Select(handle => RevokeAsync(handle, log: false)));
+        // Never throws.
+        foreach (var handle in handles) _ = RevokeAsync(handle, log: false);
     }
 
-    private async Task RevokeAsync(ConnectionHandle handle, bool log = true)
+    private Task RevokeAsync(ConnectionHandle handle, bool log = true)
     {
-        if (!handle.MarkRevoked()) return;
-        Remove(handle);
+        if (!handle.MarkRevoked()) return Task.CompletedTask;
 
         if (log) _logger.LogInformation("Closing {Subject}: it may no longer go on", handle.Subject);
+
+        return CloseRevokedAsync(handle);
+    }
+
+    /// <summary>For the one caller that revoked the handle. Never throws.</summary>
+    private async Task CloseRevokedAsync(ConnectionHandle handle)
+    {
+        Remove(handle);
 
         try
         {

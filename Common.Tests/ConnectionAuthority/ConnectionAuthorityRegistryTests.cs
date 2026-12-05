@@ -26,6 +26,9 @@ public sealed class ConnectionAuthorityRegistryTests
         public int Closed;
         public Grant? LastApplied;
 
+        /// <summary>When closing is done. Replace for a connection whose other end takes its time.</summary>
+        public Task Closing { get; set; } = Task.CompletedTask;
+
         public bool TryApplyGrant(Grant grant)
         {
             LastApplied = grant;
@@ -35,11 +38,23 @@ public sealed class ConnectionAuthorityRegistryTests
         public Task CloseAsync()
         {
             Interlocked.Increment(ref Closed);
-            return Task.CompletedTask;
+            return Closing;
         }
     }
 
-    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null, TimeSpan? liveControlInterval = null, TimeSpan? closeAfterChangeUnchecked = null)
+    /// <summary>Elapsed time that only passes when a test says so.</summary>
+    private sealed class ManualTime : TimeProvider
+    {
+        private long _timestamp = TimeSpan.TicksPerHour;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _timestamp, by.Ticks);
+    }
+
+    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null, TimeSpan? liveControlInterval = null, TimeSpan? closeAfterChangeUnchecked = null, TimeProvider? time = null)
     {
         var resolver = new FakeResolver();
         var services = new ServiceCollection();
@@ -52,7 +67,10 @@ public sealed class ConnectionAuthorityRegistryTests
             LiveControlInterval = liveControlInterval ?? interval ?? TimeSpan.FromMinutes(1),
             CloseAfterChangeUnchecked = closeAfterChangeUnchecked ?? TimeSpan.FromHours(1)
         });
-        var registry = new ConnectionAuthorityRegistry(provider.GetRequiredService<IServiceScopeFactory>(), options, NullLogger<ConnectionAuthorityRegistry>.Instance);
+        var registry = new ConnectionAuthorityRegistry(provider.GetRequiredService<IServiceScopeFactory>(), options, NullLogger<ConnectionAuthorityRegistry>.Instance)
+        {
+            Time = time ?? TimeProvider.System
+        };
         return (registry, resolver);
     }
 
@@ -419,7 +437,8 @@ public sealed class ConnectionAuthorityRegistryTests
     [Test]
     public async Task Sweep_ChangeStillUncheckedAfterTheLimit_Closes()
     {
-        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromMilliseconds(50));
+        var time = new ManualTime();
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromSeconds(15), time: time);
         var tokenId = Guid.NewGuid();
         var connection = new FakeConnection();
         var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
@@ -431,13 +450,14 @@ public sealed class ConnectionAuthorityRegistryTests
         await Settle(handle);
 
         // Within the limit it stays, and is checked again.
+        time.Advance(TimeSpan.FromSeconds(14));
         var callsBefore = resolver.Calls;
         registry.Sweep(DateTime.UtcNow);
         await Settle(handle);
         await Assert.That(resolver.Calls).IsEqualTo(callsBefore + 1);
         await Assert.That(connection.Closed).IsEqualTo(0);
 
-        await Task.Delay(100);
+        time.Advance(TimeSpan.FromSeconds(1));
         registry.Sweep(DateTime.UtcNow);
 
         await Assert.That(handle.IsRevoked).IsTrue();
@@ -449,7 +469,8 @@ public sealed class ConnectionAuthorityRegistryTests
     [Test]
     public async Task Sweep_ChangeCheckedWithinTheLimit_Stays()
     {
-        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromMilliseconds(50));
+        var time = new ManualTime();
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromSeconds(15), time: time);
         var tokenId = Guid.NewGuid();
         var connection = new FakeConnection();
         var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
@@ -458,15 +479,96 @@ public sealed class ConnectionAuthorityRegistryTests
         registry.Signal(AuthorityChange.ApiToken(tokenId));
         await Settle(handle);
 
+        time.Advance(TimeSpan.FromSeconds(14));
         resolver.Resolve = _ => Task.FromResult<Grant?>(Grant.Empty);
         registry.Sweep(DateTime.UtcNow);
         await Settle(handle);
 
-        await Task.Delay(100);
+        time.Advance(TimeSpan.FromMinutes(1));
         registry.Sweep(DateTime.UtcNow);
 
         await Assert.That(connection.Closed).IsEqualTo(0);
         await Assert.That(handle.Grant).IsNotNull();
+    }
+
+    /// <summary>
+    /// The limit is acted on as things are when the connection would be closed. A check that got through after
+    /// the limit, but before the sweep came by, has settled the change.
+    /// </summary>
+    [Test]
+    public async Task Sweep_ChangeCheckedAfterTheLimitButBeforeTheSweep_Stays()
+    {
+        var time = new ManualTime();
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromSeconds(15), time: time);
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+
+        time.Advance(TimeSpan.FromSeconds(20));
+        resolver.Resolve = _ => Task.FromResult<Grant?>(Grant.Empty);
+        await Assert.That(await handle.RefreshAsync()).IsEqualTo(RefreshResult.Valid);
+
+        registry.Sweep(DateTime.UtcNow);
+
+        await Assert.That(handle.IsRevoked).IsFalse();
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(registry.Count).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// A change announced while an older check runs is not covered by it. When that check succeeds, the newer
+    /// change has still waited since it was announced, not since the check finished.
+    /// </summary>
+    [Test]
+    public async Task Sweep_ChangeAnnouncedDuringACheckThatSucceeds_KeepsItsOwnLimit()
+    {
+        var time = new ManualTime();
+        var (registry, resolver) = Create(closeAfterChangeUnchecked: TimeSpan.FromSeconds(15), time: time);
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+
+        // The check of the first change takes a while and then succeeds. Every check after it fails.
+        var firstCheckStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checks = 0;
+        resolver.Resolve = async _ =>
+        {
+            if (Interlocked.Increment(ref checks) > 1) throw new InvalidOperationException("database is down");
+
+            firstCheckStarted.SetResult();
+            await releaseFirstCheck.Task;
+            return Grant.Empty;
+        };
+
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await firstCheckStarted.Task;
+
+        // The second change, 5 seconds in. The first check finishes at 14 seconds, and the one for the second
+        // change that follows it fails.
+        time.Advance(TimeSpan.FromSeconds(5));
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        time.Advance(TimeSpan.FromSeconds(9));
+        releaseFirstCheck.SetResult();
+        await Settle(handle);
+        await Assert.That(handle.Grant).IsNull();
+
+        // At 19 seconds the second change has gone unchecked for 14.
+        time.Advance(TimeSpan.FromSeconds(5));
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+        await Assert.That(connection.Closed).IsEqualTo(0);
+
+        // At 20 seconds for 15, though the first check succeeded only 6 seconds ago.
+        time.Advance(TimeSpan.FromSeconds(1));
+        registry.Sweep(DateTime.UtcNow);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
     }
 
     /// <summary>An outage alone drops nobody: without a change announced for it, a connection keeps what it had.</summary>
@@ -636,6 +738,54 @@ public sealed class ConnectionAuthorityRegistryTests
         await Assert.That(reads).IsEqualTo(2);
         await Assert.That(handle.IsRevoked).IsTrue();
         await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CloseAll_RevokesEveryConnection_WithoutWaitingForThemToClose()
+    {
+        var (registry, _) = Create();
+        var neverClosed = new TaskCompletionSource();
+        var stalled = new FakeConnection { Closing = neverClosed.Task };
+        var other = new FakeConnection();
+        var (stalledHandle, _) = await registry.RegisterAsync(SignalR(), stalled);
+        var (otherHandle, _) = await registry.RegisterAsync(LiveControl(), other);
+
+        registry.CloseAll();
+
+        await Assert.That(stalledHandle.IsRevoked).IsTrue();
+        await Assert.That(otherHandle.IsRevoked).IsTrue();
+        await Assert.That(stalled.Closed).IsEqualTo(1);
+        await Assert.That(other.Closed).IsEqualTo(1);
+        await Assert.That(registry.Count).IsEqualTo(0);
+    }
+
+    /// <summary>A check that finds the connection good does not undo a close that happened while it ran.</summary>
+    [Test]
+    public async Task Register_ClosedWhileTheFirstCheckRuns_IsRevoked()
+    {
+        var (registry, resolver) = Create();
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        resolver.Resolve = async _ =>
+        {
+            checkStarted.SetResult();
+            await releaseCheck.Task;
+            return Grant.Empty;
+        };
+        var connection = new FakeConnection();
+
+        var registering = registry.RegisterAsync(LiveControl(), connection);
+        await checkStarted.Task;
+
+        registry.CloseAll();
+        releaseCheck.SetResult();
+        var (handle, result) = await registering;
+
+        await Assert.That(result).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(handle.Grant).IsNull();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(registry.Count).IsEqualTo(0);
     }
 
     [Test]

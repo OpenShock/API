@@ -23,6 +23,13 @@ public sealed class PublicSharePasswordTests
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
+    /// <summary>
+    /// A host that checks connections often, for the test of the periodic check. It opens its connection against
+    /// this one; everything else can go through either, the hosts share the database and Redis.
+    /// </summary>
+    [ClassDataSource<FrequentConnectionCheckWebApplicationFactory>(Shared = SharedType.PerTestSession)]
+    public required FrequentConnectionCheckWebApplicationFactory FrequentChecks { get; init; }
+
     // --- Loading the share ---
 
     [Test]
@@ -308,7 +315,7 @@ public sealed class PublicSharePasswordTests
             TestHelper.JsonContent(new { name = "Ends soon", expiresOn = DateTime.UtcNow.AddSeconds(3), slug = (string?)null }));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // The check interval is short in tests and would find it too, so the announcement is looked for itself.
+        // The connection closing below already takes the announcement; it is also looked for itself.
         var announced = (await log.ReadAfterAsync(before, 10_000)).Any(entry => entry.Change == AuthorityChange.PublicShare(shareId));
         await Assert.That(announced).IsTrue();
 
@@ -350,7 +357,8 @@ public sealed class PublicSharePasswordTests
 
         await SetPassword(owner, shareId, null);
 
-        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
+        // Long enough for the announced change to have reached the connection.
+        await Task.Delay(TimeSpan.FromMilliseconds(1500));
         await connection.InvokeAsync("Control", Array.Empty<Control>());
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
@@ -374,9 +382,7 @@ public sealed class PublicSharePasswordTests
         var (_, shareId) = await CreateShareWithShocker("pwhubfallback", Password);
         using var visitor = WebApplicationFactory.CreateClient();
         var token = await Unlock(visitor, shareId, Password);
-        await using var connection = await ConnectAsync(shareId, token);
-        // Checked once here, so the call below has to be a re-check.
-        await connection.InvokeAsync("Control", Array.Empty<Control>());
+        await using var connection = await ConnectAsync(shareId, token, factory: FrequentChecks);
 
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
@@ -386,7 +392,7 @@ public sealed class PublicSharePasswordTests
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.PasswordStamp, stamp));
         }
 
-        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(FrequentChecks.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
         Exception? failure = null;
         try
         {
@@ -519,14 +525,20 @@ public sealed class PublicSharePasswordTests
         return json.RootElement.Clone();
     }
 
-    /// <summary>Connects and waits until the hub admitted the connection (it sends Welcome after its checks).</summary>
-    private async Task<HubConnection> ConnectAsync(Guid shareId, string? unlockToken, string? sessionToken = null)
+    /// <summary>
+    /// Connects, waits until the hub admitted the connection (it sends Welcome after its checks) and makes one
+    /// call on it. A public share connection is first checked at its first call or, failing that, at the next
+    /// sweep. With the call made here, a change that closes it afterwards did so by being announced, and not by
+    /// that first check happening to come late.
+    /// </summary>
+    private async Task<HubConnection> ConnectAsync(Guid shareId, string? unlockToken, string? sessionToken = null, WebApplicationFactory? factory = null)
     {
-        var (connection, welcomed) = BuildConnection(shareId, unlockToken, sessionToken);
+        var (connection, welcomed) = BuildConnection(shareId, unlockToken, sessionToken, factory);
         try
         {
             await connection.StartAsync();
             await welcomed.WaitAsync(TimeSpan.FromSeconds(30));
+            await connection.InvokeAsync("Control", Array.Empty<Control>());
             return connection;
         }
         catch
@@ -536,9 +548,9 @@ public sealed class PublicSharePasswordTests
         }
     }
 
-    private (HubConnection Connection, Task Welcomed) BuildConnection(Guid shareId, string? unlockToken, string? sessionToken = null)
+    private (HubConnection Connection, Task Welcomed) BuildConnection(Guid shareId, string? unlockToken, string? sessionToken = null, WebApplicationFactory? factory = null)
     {
-        var server = WebApplicationFactory.Server;
+        var server = (factory ?? WebApplicationFactory).Server;
         var path = $"/1/hubs/share/link/{shareId}?name=Guest";
         if (unlockToken is not null) path += $"&unlockToken={Uri.EscapeDataString(unlockToken)}";
 

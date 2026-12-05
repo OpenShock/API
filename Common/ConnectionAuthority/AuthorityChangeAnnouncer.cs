@@ -27,6 +27,12 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
     private readonly ConcurrentQueue<AuthorityChange> _waiting = new();
     private int _retrying;
 
+    /// <summary>
+    /// Held by whoever takes changes out of <see cref="_waiting"/>. Anyone may add to it at any time, but with
+    /// two taking from it at once, one would remove a change the other had not logged yet.
+    /// </summary>
+    private readonly SemaphoreSlim _logging = new(1, 1);
+
     public AuthorityChangeAnnouncer(IAuthorityChangeLog log, ILogger<AuthorityChangeAnnouncer> logger)
     {
         _log = log;
@@ -72,11 +78,7 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
 
             try
             {
-                while (_waiting.TryPeek(out var change))
-                {
-                    await _log.AppendAsync(change);
-                    _waiting.TryDequeue(out _);
-                }
+                await LogWaitingAsync();
             }
             catch (Exception e)
             {
@@ -91,21 +93,40 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
     }
 
     /// <summary>
-    /// A last attempt at what is still waiting, when the service shuts down. A change may be logged twice if the
-    /// retry is running too, which does no harm.
+    /// Logs what is waiting, oldest first, until nothing is or one cannot be. A change leaves the queue only
+    /// after it was logged, so one that could not be is still there for the next attempt.
+    /// </summary>
+    private async Task LogWaitingAsync()
+    {
+        await _logging.WaitAsync();
+        try
+        {
+            // Only the holder removes, and additions go to the other end, so what is removed is what was logged.
+            while (_waiting.TryPeek(out var change))
+            {
+                await _log.AppendAsync(change);
+                _waiting.TryDequeue(out _);
+            }
+        }
+        finally
+        {
+            _logging.Release();
+        }
+    }
+
+    /// <summary>
+    /// A last attempt at what is still waiting, when the service shuts down. Waits for the retry if that is in
+    /// the middle of an attempt, and then tries whatever it left.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
         try
         {
-            while (_waiting.TryDequeue(out var change))
-            {
-                await _log.AppendAsync(change);
-            }
+            await LogWaitingAsync();
         }
         catch (Exception e)
         {
-            _logger.LogWarning(e, "Shutting down with {Count} change(s) in authority that could not be announced; open connections find out at their next periodic check", _waiting.Count + 1);
+            _logger.LogWarning(e, "Shutting down with {Count} change(s) in authority that could not be announced; open connections find out at their next periodic check", _waiting.Count);
         }
     }
 }
