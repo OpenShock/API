@@ -12,7 +12,7 @@ public sealed class ConnectionAuthorityOptions
     /// written past the application, or one still waiting to be announced when its process ended. Each open
     /// connection costs one lookup per interval.
     /// </summary>
-    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(5);
+    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// The same as <see cref="Interval"/>, for live control connections. Shorter, because going on with authority
