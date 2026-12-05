@@ -1,5 +1,5 @@
-﻿using OpenShock.Common.ConnectionAuthority;
-using System.Net;
+﻿using System.Net;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;

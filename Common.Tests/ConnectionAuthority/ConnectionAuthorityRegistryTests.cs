@@ -256,11 +256,104 @@ public sealed class ConnectionAuthorityRegistryTests
         var handle = registry.Track(new ConnectionSubject { Kind = ConnectionKind.SignalR, PublicShareId = Guid.NewGuid() }, new FakeConnection());
 
         await Assert.That(resolver.Calls).IsEqualTo(0);
-        await Assert.That(handle.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsFalse();
+        await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsFalse();
+    }
+
+    /// <summary>
+    /// A connection gets its second subject while a check of the first is still running. That check must not make
+    /// the new subject count as checked.
+    /// </summary>
+    [Test]
+    public async Task UpdateSubject_DuringARunningCheck_StaysUncheckedUntilTheNewSubjectIs()
+    {
+        var (registry, resolver) = Create();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        resolver.Resolve = async _ =>
+        {
+            checkStarted.TrySetResult();
+            await releaseCheck.Task;
+            return Grant.Empty;
+        };
+
+        var running = handle.RefreshAsync();
+        await checkStarted.Task;
+
+        var publicShareId = Guid.NewGuid();
+        handle.UpdateSubject(handle.Subject with { PublicShareId = publicShareId });
+        releaseCheck.SetResult();
+        await running;
+
+        await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsFalse();
+        await Assert.That(handle.Grant).IsNull();
+
+        ConnectionSubject? checkedSubject = null;
+        resolver.Resolve = subject =>
+        {
+            checkedSubject = subject;
+            return Task.FromResult<Grant?>(Grant.Empty);
+        };
+        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Valid);
+        await Assert.That(checkedSubject!.PublicShareId).IsEqualTo(publicShareId);
+        await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsTrue();
+    }
+
+    /// <summary>
+    /// An announced change whose check fails: the connection is not closed for it, but what it was granted before
+    /// the change is gone, and it is closed once the check can be made.
+    /// </summary>
+    [Test]
+    public async Task Signal_CheckFails_NothingIsGrantedUntilACheckSucceeds()
+    {
+        var (registry, resolver) = Create();
+        var tokenId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(tokenId: tokenId), connection);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+
+        await Assert.That(handle.IsRevoked).IsFalse();
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(handle.Grant).IsNull();
+        await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsFalse();
+        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Failed);
+
+        // The database is back, and the token is indeed gone. Nothing announces it a second time.
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
     }
 
     [Test]
-    public async Task Sweep_LooksAgainAtDuePeriodicConnections_NotAtIdleHubConnections()
+    public async Task Signal_CheckFails_ThenSucceeds_GrantsAgain()
+    {
+        var (registry, resolver) = Create();
+        var tokenId = Guid.NewGuid();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(tokenId: tokenId), new FakeConnection());
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+        await Assert.That(handle.Grant).IsNull();
+
+        var paused = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        resolver.Resolve = _ => Task.FromResult<Grant?>(paused);
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+
+        await Assert.That(handle.Grant).IsSameReferenceAs(paused);
+        await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsTrue();
+    }
+
+    [Test]
+    public async Task Sweep_ChecksEveryDueConnection_IdleHubConnectionsIncluded()
     {
         var (registry, resolver) = Create(interval: TimeSpan.Zero);
         var (liveControl, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
@@ -271,7 +364,20 @@ public sealed class ConnectionAuthorityRegistryTests
         await Settle(liveControl);
         await Settle(signalR);
 
-        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 2);
+    }
+
+    [Test]
+    public async Task Sweep_LeavesARecentlyCheckedConnectionAlone()
+    {
+        var (registry, resolver) = Create();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister);
     }
 
     [Test]
@@ -299,13 +405,13 @@ public sealed class ConnectionAuthorityRegistryTests
 
     /// <summary>After a Redis outage, when any change may have gone unheard.</summary>
     [Test]
-    public async Task SignalAll_LooksAgainAtPeriodicConnectionsNow_AndAtHubConnectionsOnTheirNextCall()
+    public async Task SignalAll_ChecksEveryConnection()
     {
         var (registry, resolver) = Create();
         var liveControlConnection = new FakeConnection();
+        var signalRConnection = new FakeConnection();
         var (liveControl, _) = await registry.RegisterAsync(LiveControl(), liveControlConnection);
-        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, new FakeConnection());
-        var callsAfterRegister = resolver.Calls;
+        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, signalRConnection);
 
         // Revoked while nothing could be heard.
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);
@@ -315,11 +421,43 @@ public sealed class ConnectionAuthorityRegistryTests
 
         await Assert.That(liveControl.IsRevoked).IsTrue();
         await Assert.That(liveControlConnection.Closed).IsEqualTo(1);
-        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+        await Assert.That(signalR.IsRevoked).IsTrue();
+        await Assert.That(signalRConnection.Closed).IsEqualTo(1);
+    }
 
-        // The idle hub connection costs nothing until it is used, and is then checked whatever its last check said.
-        await Assert.That(signalR.IsRevoked).IsFalse();
-        await Assert.That(await signalR.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Revoked);
+    /// <summary>
+    /// A check that started during the outage may have read before a change nobody heard. It must not count as
+    /// the check the reconnect asks for.
+    /// </summary>
+    [Test]
+    public async Task SignalAll_DuringARunningCheck_ChecksAgain()
+    {
+        var (registry, resolver) = Create();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), connection);
+
+        var staleReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStaleRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        resolver.Resolve = async _ =>
+        {
+            if (Interlocked.Increment(ref reads) > 1) return null;
+
+            staleReadStarted.SetResult();
+            await releaseStaleRead.Task;
+            return Grant.Empty;
+        };
+
+        var running = handle.RefreshAsync();
+        await staleReadStarted.Task;
+
+        registry.SignalAll();
+        releaseStaleRead.SetResult();
+        await running;
+
+        await Assert.That(reads).IsEqualTo(2);
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
     }
 
     [Test]

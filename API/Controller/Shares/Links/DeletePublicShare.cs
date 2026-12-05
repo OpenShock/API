@@ -1,10 +1,10 @@
 ﻿using OpenShock.API.Services.DeviceUpdate;
-using OpenShock.Common.ConnectionAuthority;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;

@@ -106,7 +106,7 @@ public sealed partial class DevicesController
     /// Regenerate a device token
     /// </summary>
     /// <param name="deviceId">The id of the device to regenerate the token for</param>
-    /// <param name="redisPubService"></param>
+    /// <param name="redisPubService">Announces the new token, so a hub connected with the old one is closed.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully regenerated device token</response>
     /// <response code="404">Device does not exist</response>

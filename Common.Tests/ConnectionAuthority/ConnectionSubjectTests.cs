@@ -97,4 +97,23 @@ public sealed class ConnectionSubjectTests
 
         await Assert.That(guest.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, Guid.Empty))).IsFalse();
     }
+
+    [Test]
+    public async Task ToString_LeavesOutTheCredentials()
+    {
+        var subject = new ConnectionSubject
+        {
+            Kind = ConnectionKind.HubSocket,
+            DeviceId = Guid.NewGuid(),
+            SessionToken = "secret-session-token",
+            HubToken = "secret-hub-token"
+        };
+
+        var text = subject.ToString();
+
+        await Assert.That(text).DoesNotContain("secret-session-token");
+        await Assert.That(text).DoesNotContain("secret-hub-token");
+        await Assert.That(text).DoesNotContain(subject.SessionId!);
+        await Assert.That(text).Contains(subject.DeviceId.ToString()!);
+    }
 }

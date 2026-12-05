@@ -14,8 +14,8 @@ namespace OpenShock.Common.Hubs;
 /// The deciding and the closing are done by the <see cref="ConnectionAuthorityRegistry"/>, shared with every
 /// other kind of long-lived connection. This filter only puts hub connections under it: it registers them, and
 /// before a hub method call makes sure the connection was checked within
-/// <see cref="ConnectionAuthorityOptions.Interval"/>. That check is what covers a change whose Redis message was
-/// lost; it never runs for an idle connection.
+/// <see cref="ConnectionAuthorityOptions.Interval"/> and since the last change announced for it. A call is
+/// refused when that cannot be established. Idle connections are checked by the registry's sweep.
 /// </para>
 /// </remarks>
 public sealed class ConnectionAuthorityHubFilter : IHubFilter
@@ -88,20 +88,22 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
         if (handle.IsRevoked)
         {
             context.Abort();
-            throw new HubException(handle.Subject.PublicShareId is not null
-                ? "Access to this public share is no longer valid"
-                : "Authentication is no longer valid");
+            throw Revoked(handle);
         }
 
         switch (await handle.EnsureFreshAsync(_authority.Interval))
         {
             case RefreshResult.Revoked:
                 context.Abort();
-                throw new HubException("Authentication is no longer valid");
+                throw Revoked(handle);
             case RefreshResult.Failed:
                 throw new HubException("Authentication could not be verified");
         }
 
         return await next(invocationContext);
     }
+
+    private static HubException Revoked(ConnectionHandle handle) => new(handle.Subject.PublicShareId is not null
+        ? "Access to this public share is no longer valid"
+        : "Authentication is no longer valid");
 }

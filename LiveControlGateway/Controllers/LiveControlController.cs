@@ -67,6 +67,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// </summary>
     private ConnectionHandle? _authority;
 
+    private const string AuthorityRevokedDescription = "Authentication is no longer valid";
+
     private ConnectionHandle Authority =>
         _authority ?? throw new InvalidOperationException("Connection authority is null but was accessed");
 
@@ -170,7 +172,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         switch (authorityResult)
         {
             case RefreshResult.Revoked:
-                return WebsocketError.WebsocketLiveControlHubNotFound;
+                // The hub and the caller's access to it were just read above, so what did not hold up is what
+                // the caller authenticated with.
+                return _tokenId is not null ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
             case RefreshResult.Failed:
                 return ExceptionError.Exception;
         }
@@ -249,8 +253,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// </summary>
     Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
-    private const string AuthorityRevokedDescription = "Authentication is no longer valid";
-
     /// <summary>
     /// Post action context
     /// </summary>
@@ -296,7 +298,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     {
         var message = await JsonWebSocketUtils.ReceiveFullMessageAsyncNonAlloc<BaseRequest<LiveRequestType>>(
             WebSocket!,
-            LinkedToken
+            cancellationToken
             );
 
         switch (message)
@@ -457,7 +459,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         var authority = Authority;
         if (authority.IsRevoked) return;
 
-        // Read once: everything below is decided from this one grant even if it is replaced meanwhile.
+        // Read once: everything below is decided from this one grant even if it is replaced meanwhile. There is
+        // none while a change announced for this connection has not been checked yet, so a pause or a lost share
+        // stops control even when it cannot be looked up right now.
         var grant = authority.Grant;
         if (grant is null) return;
 

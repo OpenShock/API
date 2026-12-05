@@ -63,6 +63,17 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
     private DateTimeOffset _connected = DateTimeOffset.UtcNow;
     private string? _userAgent;
 
+    private const string AuthorityRevokedDescription = "Hub authentication is no longer valid";
+
+    /// <summary>The token this hub authenticated with: it may stay connected only while that is still its token.</summary>
+    private string? _hubToken;
+
+    /// <summary>
+    /// This socket in the <see cref="ConnectionAuthorityRegistry"/>, which closes it once the hub is deleted, its
+    /// token regenerated or its owner deactivated.
+    /// </summary>
+    private ConnectionHandle? _authority;
+
     /// <inheritdoc cref="IHubController.Id" />
     public override Guid Id => CurrentHubId;
 
@@ -82,16 +93,13 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         if (HttpContext.TryGetHubTokenFromHeader(out var hubToken)) _hubToken = hubToken;
     }
 
-    /// <summary>The token this hub authenticated with: it may stay connected only while that is still its token.</summary>
-    private string? _hubToken;
+    Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
     /// <summary>
-    /// This socket in the <see cref="ConnectionAuthorityRegistry"/>, which closes it once the hub is deleted, its
-    /// token regenerated or its owner deactivated.
+    /// Revoked after the precondition but before the socket was accepted, when there was nothing to close.
     /// </summary>
-    private ConnectionHandle? _authority;
-
-    Task IAuthorizedConnection.CloseAsync() => CloseRevoked("Hub authentication is no longer valid");
+    protected override Task SendInitialData() =>
+        _authority is { IsRevoked: true } ? CloseRevoked(AuthorityRevokedDescription) : Task.CompletedTask;
 
     /// <summary>
     /// Authentication context

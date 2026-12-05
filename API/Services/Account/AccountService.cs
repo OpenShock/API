@@ -1,8 +1,8 @@
-﻿using OpenShock.Common.ConnectionAuthority;
-using System.Net.Mail;
+﻿using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OpenShock.API.Services.Signup;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;

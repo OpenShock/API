@@ -176,10 +176,10 @@ public sealed class SignalRUserHubTests
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
 
-    // --- The fallback: a connection whose revocation was never announced stops at its next periodic check ---
+    // --- The fallback: a connection whose revocation was never announced is closed by the periodic check, also while idle ---
 
     [Test]
-    public async Task Invoke_AfterSessionRemovedWithoutAnnouncement_FailsAndClosesConnection()
+    public async Task Idle_AfterSessionRemovedWithoutAnnouncement_ClosesConnection()
     {
         var user = await CreateUser("hubrevalsess");
         await using var connection = await ConnectCheckedSessionAsync(user);
@@ -188,11 +188,11 @@ public sealed class SignalRUserHubTests
         var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
         await Assert.That(await redis.KeyDeleteAsync(SessionKey(user.SessionToken))).IsTrue();
 
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
+        await AssertIdleConnectionClosesAsync(connection);
     }
 
     [Test]
-    public async Task Invoke_AfterAccountDeactivated_WithTheSessionLeftBehind_FailsAndClosesConnection()
+    public async Task Idle_AfterAccountDeactivated_WithTheSessionLeftBehind_ClosesConnection()
     {
         // Deactivation removes sessions after its database commit; if that step fails the session survives.
         var user = await CreateUser("hubrevaldeact");
@@ -210,7 +210,7 @@ public sealed class SignalRUserHubTests
             await db.SaveChangesAsync();
         }
 
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
+        await AssertIdleConnectionClosesAsync(connection);
     }
 
     public enum UnannouncedTokenChange
@@ -226,7 +226,7 @@ public sealed class SignalRUserHubTests
     [Arguments(UnannouncedTokenChange.Paused)]
     [Arguments(UnannouncedTokenChange.Expired)]
     [Arguments(UnannouncedTokenChange.OwnerDeactivated)]
-    public async Task Invoke_AfterApiTokenChangedWithoutAnnouncement_FailsAndClosesConnection(UnannouncedTokenChange change)
+    public async Task Idle_AfterApiTokenChangedWithoutAnnouncement_ClosesConnection(UnannouncedTokenChange change)
     {
         var user = await CreateUser("hubrevaltok");
         var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, user.Id, "hub-revalidate");
@@ -264,7 +264,7 @@ public sealed class SignalRUserHubTests
             }
         }
 
-        await AssertInvokeFailsAndConnectionClosesAsync(connection);
+        await AssertIdleConnectionClosesAsync(connection);
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
@@ -311,29 +311,15 @@ public sealed class SignalRUserHubTests
         return connection;
     }
 
-    private static async Task AssertInvokeFailsAndConnectionClosesAsync(HubConnection connection)
+    /// <summary>
+    /// The connection makes no call, so it is the periodic check that finds the change and closes it. A call
+    /// afterwards has nothing left to run on.
+    /// </summary>
+    private static async Task AssertIdleConnectionClosesAsync(HubConnection connection)
     {
-        // The connection was checked moments ago and that result is kept for the interval, so the
-        // revocation only reaches it on the first call after that.
-        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
-
-        // Still open here, so it is the periodic check below that ends it, not a revocation message.
-        await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
-
-        // The server answers with an error and aborts; which of the two the client sees first is a race.
-        Exception? failure = null;
-        try
-        {
-            await connection.InvokeAsync("Reboot", Guid.CreateVersion7());
-        }
-        catch (Exception ex)
-        {
-            failure = ex;
-        }
-
-        await Assert.That(failure).IsNotNull();
-
         await AssertConnectionClosesAsync(connection);
+
+        await Assert.That(async () => await connection.InvokeAsync("Reboot", Guid.CreateVersion7())).ThrowsException();
     }
 
     /// <summary>Waits for the server to close the connection, without calling anything on it.</summary>

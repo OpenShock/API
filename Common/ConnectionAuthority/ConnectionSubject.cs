@@ -5,7 +5,7 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// </summary>
 public enum ConnectionKind
 {
-    /// <summary>A SignalR hub connection. Checked when it is used, never while idle.</summary>
+    /// <summary>A SignalR hub connection.</summary>
     SignalR,
 
     /// <summary>A live control socket on a gateway. Needs shockers.use and the shockers it may control.</summary>
@@ -71,6 +71,13 @@ public sealed record ConnectionSubject
         AuthorityChangeKind.PublicShare => PublicShareId == change.Id,
         _ => false
     };
+
+    /// <summary>
+    /// Written out by hand so the generated one cannot put <see cref="SessionToken"/> or <see cref="HubToken"/>, which
+    /// are credentials, into a log.
+    /// </summary>
+    public override string ToString() =>
+        $"{Kind} connection (user [{UserId}], API token [{ApiTokenId}], hub [{DeviceId}], public share [{PublicShareId}])";
 }
 
 /// <summary>The values travel over Redis between services, see <see cref="OpenShock.Common.Redis.PubSub.AuthorityChangedMessage"/>.</summary>

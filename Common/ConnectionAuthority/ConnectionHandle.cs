@@ -10,17 +10,23 @@ public enum RefreshResult
     /// <summary>The connection may not go on and was closed.</summary>
     Revoked,
 
-    /// <summary>The check itself failed (database or Redis trouble). Nothing changed; it is tried again later.</summary>
+    /// <summary>The check itself failed (database or Redis trouble). The connection stays open and is checked again later.</summary>
     Failed
 }
 
 /// <summary>
-/// One registered connection: what it depends on, what it may currently do, and the means to look again.
+/// One registered connection: what it depends on, what it may currently do, and the means to check again.
 /// </summary>
 /// <remarks>
-/// Looking again is the only way the grant changes, and only one look runs at a time per connection. A request
-/// that arrives while one is running makes it run once more when it finishes, so the last look always started
-/// after the last request. That is what keeps an older read from replacing a newer one.
+/// Checking is the only way the grant changes, and only one check runs at a time per connection. A request that
+/// arrives while one is running makes it run once more when it finishes, so the last check always started after
+/// the last request.
+/// <para>
+/// A reason to check again (an announced change, a new subject) is counted, and a check only settles the reasons
+/// that existed when it started. So a check that fails, or one that was already running, cannot make the
+/// connection look checked: until a later check succeeds it has no usable <see cref="Grant"/> and is not
+/// <see cref="WasCheckedWithin">fresh</see>.
+/// </para>
 /// </remarks>
 public sealed class ConnectionHandle : IDisposable
 {
@@ -32,11 +38,17 @@ public sealed class ConnectionHandle : IDisposable
     private bool _rerun;
 
     private volatile ConnectionSubject _subject;
-    private volatile Grant? _grant;
     private volatile bool _revoked;
+    private Grant? _grant;
 
-    // 0 means "never validated": Stopwatch timestamps are never 0 in practice.
-    private long _lastValidated;
+    /// <summary>How many reasons to check again there have been.</summary>
+    private long _changes;
+
+    /// <summary><see cref="_changes"/> as it was when the last successful check started.</summary>
+    private long _checkedChanges;
+
+    // 0 means "never checked": Stopwatch timestamps are never 0 in practice.
+    private long _lastChecked;
 
     internal ConnectionHandle(ConnectionAuthorityRegistry registry, ConnectionSubject subject, IAuthorizedConnection connection)
     {
@@ -47,41 +59,57 @@ public sealed class ConnectionHandle : IDisposable
 
     public ConnectionSubject Subject => _subject;
 
-    /// <summary>What the connection may do, as of the last successful look. Null until the first one.</summary>
-    public Grant? Grant => _grant;
+    /// <summary>
+    /// What the connection may do, as of the last successful check. Null until the first one, once the connection
+    /// is revoked, and while a change announced since has not been checked successfully: what was allowed before
+    /// that change can no longer be relied on.
+    /// </summary>
+    public Grant? Grant
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _revoked || _changes != _checkedChanges ? null : _grant;
+            }
+        }
+    }
 
     /// <summary>The connection may no longer go on. Set before it is closed, and never unset.</summary>
     public bool IsRevoked => _revoked;
 
     /// <summary>
-    /// Replace what the connection depends on, for a connection that learns more after it was registered. The next
-    /// <see cref="EnsureFreshAsync"/> looks again whatever was checked before.
+    /// Replace what the connection depends on, for a connection that learns more after it was registered. It
+    /// counts as unchecked until a check of the new subject succeeds.
     /// </summary>
     public void UpdateSubject(ConnectionSubject subject)
     {
-        _subject = subject;
-        Interlocked.Exchange(ref _lastValidated, 0);
+        lock (_lock)
+        {
+            _subject = subject;
+            _changes++;
+        }
     }
 
-    /// <summary>Forget the last look, so the next <see cref="EnsureFreshAsync"/> or sweep looks again.</summary>
-    public void Invalidate() => Interlocked.Exchange(ref _lastValidated, 0);
-
-    public bool WasValidatedWithin(TimeSpan interval)
+    /// <summary>Whether a check that covers every change so far succeeded less than <paramref name="maxAge"/> ago.</summary>
+    public bool WasCheckedWithin(TimeSpan maxAge)
     {
-        var lastValidated = Interlocked.Read(ref _lastValidated);
-        return lastValidated != 0 && Stopwatch.GetElapsedTime(lastValidated) < interval;
+        lock (_lock)
+        {
+            return _lastChecked != 0 && _changes == _checkedChanges && Stopwatch.GetElapsedTime(_lastChecked) < maxAge;
+        }
     }
 
-    /// <summary>Look again unless the last successful look is younger than <paramref name="maxAge"/>.</summary>
+    /// <summary>Check again unless <see cref="WasCheckedWithin"/> says the last check is still good.</summary>
     public Task<RefreshResult> EnsureFreshAsync(TimeSpan maxAge)
     {
         if (_revoked) return Task.FromResult(RefreshResult.Revoked);
-        if (WasValidatedWithin(maxAge)) return Task.FromResult(RefreshResult.Valid);
+        if (WasCheckedWithin(maxAge)) return Task.FromResult(RefreshResult.Valid);
         return RefreshAsync();
     }
 
     /// <summary>
-    /// Look up what the connection may do now, and close it if that is nothing. If a look is already running, this
+    /// Look up what the connection may do now, and close it if that is nothing. If a check is already running, this
     /// waits for one that started after this call.
     /// </summary>
     public Task<RefreshResult> RefreshAsync()
@@ -103,8 +131,20 @@ public sealed class ConnectionHandle : IDisposable
     /// <summary>Like <see cref="RefreshAsync"/>, for a caller that cannot wait. Never throws.</summary>
     public void RequestRefresh() => _ = RefreshAsync();
 
-    /// <summary>Completes once no look is running, for a caller that requested one without waiting for it.</summary>
-    public Task WhenIdleAsync()
+    /// <summary>
+    /// Something the connection depends on changed, or may have: what it was granted before counts for nothing
+    /// until a check that starts from here on succeeds.
+    /// </summary>
+    internal void Invalidate()
+    {
+        lock (_lock)
+        {
+            _changes++;
+        }
+    }
+
+    /// <summary>Completes once no check is running, for a caller that requested one without waiting for it.</summary>
+    internal Task WhenIdleAsync()
     {
         lock (_lock)
         {
@@ -112,7 +152,7 @@ public sealed class ConnectionHandle : IDisposable
         }
     }
 
-    /// <summary>Look again unless a look is already running: for a reason that one already covers.</summary>
+    /// <summary>Check again unless a check is already running: for a reason that one already covers.</summary>
     internal void RequestRefreshIfIdle()
     {
         lock (_lock)
@@ -129,7 +169,7 @@ public sealed class ConnectionHandle : IDisposable
 
         while (true)
         {
-            var result = await _registry.ResolveOnceAsync(this);
+            var result = await _registry.CheckOnceAsync(this);
 
             lock (_lock)
             {
@@ -145,12 +185,28 @@ public sealed class ConnectionHandle : IDisposable
         }
     }
 
-    internal bool Accept(Grant grant)
+    /// <summary>What a check that starts now has to look up, and which changes it will have covered.</summary>
+    internal (ConnectionSubject Subject, long Changes) BeginCheck()
+    {
+        lock (_lock)
+        {
+            return (_subject, _changes);
+        }
+    }
+
+    /// <param name="grant">What the check found.</param>
+    /// <param name="changes">The changes the check covers, from <see cref="BeginCheck"/>.</param>
+    internal bool Accept(Grant grant, long changes)
     {
         if (!_connection.TryApplyGrant(grant)) return false;
 
-        _grant = grant;
-        Interlocked.Exchange(ref _lastValidated, Stopwatch.GetTimestamp());
+        lock (_lock)
+        {
+            _grant = grant;
+            _checkedChanges = changes;
+            _lastChecked = Stopwatch.GetTimestamp();
+        }
+
         return true;
     }
 
