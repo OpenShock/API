@@ -39,25 +39,6 @@ jobs:
         with:
           dotnet-version: '${{ env.DOTNET_VERSION }}'
 
-      # The API and Cron integration test assemblies run as parallel processes against one Docker daemon. If both
-      # pull the same image at once, one of them can be told the pull succeeded and then get "No such image" when it
-      # creates the container. Pulling up front means neither has to. Keep in step with IntegrationTests.Shared/ContainerImages.cs.
-      - name: Pre-pull test container images
-        run: |
-          set -euo pipefail
-          pids=()
-          for image in \
-            ghcr.io/openshock/postgres-timescaledb:2.32.1-18.7-trixie \
-            ghcr.io/dragonflydb/dragonfly:latest \
-            axllent/mailpit:latest; do
-            docker pull --quiet "$image" &
-            pids+=("$!")
-          done
-          # A bare `wait` returns 0 even when a pull failed; waiting on each pid propagates its exit code.
-          for pid in "${pids[@]}"; do
-            wait "$pid"
-          done
-
       - name: Run tests
         run: |
           set -euo pipefail
