@@ -28,6 +28,7 @@ public sealed partial class TokensController
     /// <param name="turnstileService"></param>
     /// <param name="automationTokens"></param>
     /// <param name="webhookService"></param>
+    /// <param name="redisPubService">Announces each deleted token, so connections open with it are closed.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The tokens were deleted if found</response>
     [HttpPost("report")]

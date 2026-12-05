@@ -1,7 +1,10 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
+/// <summary>Bound to <see cref="SectionName"/>, so each value can be set per environment.</summary>
 public sealed class ConnectionAuthorityOptions
 {
+    public const string SectionName = "OpenShock:ConnectionAuthority";
+
     /// <summary>
     /// How long a connection's last successful check stays good when nothing was announced for it. Every change
     /// is announced and reaches a connection within seconds, and a grant that expires is checked when it does, so

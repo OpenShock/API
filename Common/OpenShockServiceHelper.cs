@@ -427,7 +427,11 @@ public static class OpenShockServiceHelper
     /// </summary>
     public static IServiceCollection AddOpenShockConnectionAuthority(this IServiceCollection services)
     {
-        services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>();
+        services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>()
+            .BindConfiguration(OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName)
+            .Validate(options => options.Interval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero,
+                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval and CatchUpInterval must be greater than zero.")
+            .ValidateOnStart();
         services.AddSingleton<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityRegistry>();
         services.AddScoped<OpenShock.Common.ConnectionAuthority.IGrantResolver, OpenShock.Common.ConnectionAuthority.GrantResolver>();
         services.AddSingleton<OpenShock.Common.ConnectionAuthority.AuthorityChangeReader>();

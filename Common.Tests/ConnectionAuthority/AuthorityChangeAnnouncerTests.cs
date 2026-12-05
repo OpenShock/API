@@ -93,4 +93,30 @@ public sealed class AuthorityChangeAnnouncerTests
         await Assert.That(log.Appended).Contains(later);
         await Assert.That(log.Appended.Length).IsEqualTo(2);
     }
+
+    [Test]
+    public async Task Dispose_TriesWhatIsStillWaitingOnceMore()
+    {
+        var log = new FlakyLog { Unreachable = true };
+        var announcer = new AuthorityChangeAnnouncer(log, NullLogger<AuthorityChangeAnnouncer>.Instance) { RetryDelay = TimeSpan.FromHours(1) };
+        var change = AuthorityChange.User(Guid.NewGuid());
+        await announcer.AnnounceAsync(change);
+
+        log.Unreachable = false;
+        await announcer.DisposeAsync();
+
+        await Assert.That(log.Appended).IsEquivalentTo(new[] { change });
+    }
+
+    [Test]
+    public async Task Dispose_LogStillUnreachable_DoesNotThrow()
+    {
+        var log = new FlakyLog { Unreachable = true };
+        var announcer = new AuthorityChangeAnnouncer(log, NullLogger<AuthorityChangeAnnouncer>.Instance) { RetryDelay = TimeSpan.FromHours(1) };
+        await announcer.AnnounceAsync(AuthorityChange.User(Guid.NewGuid()));
+
+        await announcer.DisposeAsync();
+
+        await Assert.That(log.Appended.Length).IsEqualTo(0);
+    }
 }

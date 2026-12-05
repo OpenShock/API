@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
@@ -315,6 +316,9 @@ public sealed class AutomationTokenTests
         var unrelatedId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("autodelunrelated"), UniqueNames.Email("autodelunrelated"), Password);
         using var client = await CreateAdminClient("autodelete");
 
+        var log = WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
+        var before = await log.MarkAsync();
+
         var response = await client.DeleteAsync($"/1/admin/automationTokens/{tokenId}");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -324,6 +328,11 @@ public sealed class AutomationTokenTests
         await Assert.That(await db.AutomationTokens.AnyAsync(t => t.Id == tokenId)).IsFalse();
         await Assert.That(await db.Users.AnyAsync(u => u.Id == createdId)).IsFalse();
         await Assert.That(await db.Users.AnyAsync(u => u.Id == unrelatedId)).IsTrue();
+
+        // Announced, so whatever the deleted account still had open is closed. The other account is left alone.
+        var announced = (await log.ReadAfterAsync(before, 10_000)).Select(entry => entry.Change).ToArray();
+        await Assert.That(announced).Contains(AuthorityChange.User(createdId));
+        await Assert.That(announced).DoesNotContain(AuthorityChange.User(unrelatedId));
     }
 
     // --- Helpers ---

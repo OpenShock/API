@@ -11,11 +11,12 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// this. A change that cannot be logged is kept here and tried again until it can. The order they end up in does
 /// not matter: a change only names what to look at again.
 /// <para>
-/// What is kept is lost if the process ends first. The connections it affects then find out at their next
-/// periodic check, see <see cref="ConnectionAuthorityOptions.Interval"/>.
+/// What is kept is tried once more when the service shuts down, and is lost if that fails too or the process
+/// just ends. The connections it affects then find out at their next periodic check, see
+/// <see cref="ConnectionAuthorityOptions.Interval"/>.
 /// </para>
 /// </remarks>
-public sealed class AuthorityChangeAnnouncer
+public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
 {
     /// <summary>More than this waiting means Redis has been gone for long; newer ones are left to the periodic check.</summary>
     private const int MaxWaiting = 10_000;
@@ -83,6 +84,25 @@ public sealed class AuthorityChangeAnnouncer
             // One may have been added between the last look and here; whoever added it saw this still running.
             Volatile.Write(ref _retrying, 0);
             if (_waiting.IsEmpty || Interlocked.CompareExchange(ref _retrying, 1, 0) != 0) return;
+        }
+    }
+
+    /// <summary>
+    /// A last attempt at what is still waiting, when the service shuts down. A change may be logged twice if the
+    /// retry is running too, which does no harm.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            while (_waiting.TryDequeue(out var change))
+            {
+                await _log.AppendAsync(change);
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "Shutting down with {Count} change(s) in authority that could not be announced; open connections find out at their next periodic check", _waiting.Count + 1);
         }
     }
 }
