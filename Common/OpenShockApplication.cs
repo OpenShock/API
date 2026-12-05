@@ -1,6 +1,4 @@
-﻿using MessagePack;
-using MessagePack.Resolvers;
-using OpenShock.Common.Extensions;
+﻿using OpenShock.Common.Extensions;
 using Serilog;
 
 namespace OpenShock.Common;
@@ -9,12 +7,6 @@ public static class OpenShockApplication
 {
     public static WebApplicationBuilder CreateDefaultBuilder<TProgram>(string[] args) where TProgram : class
     {
-        MessagePackSerializer.DefaultOptions = MessagePackSerializerOptions.Standard.WithResolver(
-            CompositeResolver.Create(
-                NativeGuidResolver.Instance,
-                StandardResolver.Instance
-            ));
-        
         var builder = WebApplication.CreateSlimBuilder(args);
         
         builder.Configuration.Sources.Clear();
