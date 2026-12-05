@@ -94,6 +94,9 @@ public sealed class ApiTokenUpdateSubscriber
 
         if (clients.Length == 0) return;
 
+        // Taken before the read, so a revalidation that read the token earlier cannot overwrite this result.
+        var generation = LiveControlController.BeginTokenRead();
+
         ApiToken? token;
         try
         {
@@ -119,6 +122,6 @@ public sealed class ApiTokenUpdateSubscriber
         }
 
         foreach (var client in clients)
-            client.ApplyToken(token);
+            client.ApplyToken(token, generation);
     }
 }

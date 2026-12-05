@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -65,7 +66,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// What the API token used to authenticate currently grants, replaced as a whole when it changes.
     /// Null when authenticated via a user session (no token limits apply).
     /// </summary>
-    private volatile TokenState? _tokenState;
+    private TokenState? _tokenState;
 
     private sealed record TokenState(bool Paused, ApiTokenControlLimits Limits, DateTime? ValidUntil)
     {
@@ -92,6 +93,19 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     private long _lastValidated;
 
     /// <summary>
+    /// The token state and the shocker permissions each have more than one writer that reads the database and then
+    /// installs what it read (the token subscriber, <see cref="HubLifetime.UpdateDevice"/> and revalidation). Each
+    /// read takes a generation before it starts, and a result is installed only if no read that started later has
+    /// already installed its own. Without that, a slow read of the old state could overwrite a newer pause or share
+    /// removal until the next revalidation.
+    /// </summary>
+    private readonly Lock _stateLock = new();
+    private static ulong _tokenReadGeneration;
+    private ulong _tokenAppliedGeneration;
+    private ulong _permissionsReadGeneration;
+    private ulong _permissionsAppliedGeneration;
+
+    /// <summary>
     /// The id the authenticating session is stored under, null when authenticated via an API token.
     /// </summary>
     public string? SessionId { get; private set; }
@@ -112,7 +126,10 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     public Guid? HubId { get; private set; }
 
     private Device? _device;
-    private Dictionary<Guid, LiveShockerPermission> _sharedShockers = new();
+    /// <summary>
+    /// Replaced as a whole, never changed in place, so frames read it without a lock. See <see cref="UpdatePermissions"/>.
+    /// </summary>
+    private FrozenDictionary<Guid, LiveShockerPermission> _sharedShockers = FrozenDictionary<Guid, LiveShockerPermission>.Empty;
     private byte _tps = 10;
     private long _pingTimestamp = Stopwatch.GetTimestamp();
     private ushort _latencyMs;
@@ -180,10 +197,24 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         Logger.LogDebug("Updating shared permissions for hub [{HubId}] for user [{User}]", Id,
             _currentUser.Id);
 
+        var generation = Interlocked.Increment(ref _permissionsReadGeneration);
+        var permissions = (await QueryPermissions(db)).ToFrozenDictionary();
+
+        lock (_stateLock)
+        {
+            // A refresh that started after this one has already installed what it read.
+            if (generation <= _permissionsAppliedGeneration) return;
+            _permissionsAppliedGeneration = generation;
+            _sharedShockers = permissions;
+        }
+    }
+
+    private async Task<Dictionary<Guid, LiveShockerPermission>> QueryPermissions(OpenShockContext db)
+    {
         if (_device!.OwnerId == _currentUser.Id)
         {
             Logger.LogTrace("User is owner of hub");
-            _sharedShockers = await db.Shockers.Where(x => x.DeviceId == Id && x.Device.Owner.UserDeactivation == null).ToDictionaryAsync(x => x.Id, x =>
+            return await db.Shockers.Where(x => x.DeviceId == Id && x.Device.Owner.UserDeactivation == null).ToDictionaryAsync(x => x.Id, x =>
                 new LiveShockerPermission
                 {
                     Paused = x.IsPaused,
@@ -197,10 +228,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
                         Live = x.AllowLiveControl
                     }
                 });
-            return;
         }
 
-        _sharedShockers = await db.UserShares
+        return await db.UserShares
             .Where(x => x.Shocker.DeviceId == Id && x.SharedWithUserId == _currentUser.Id && x.Shocker.Device.Owner.UserDeactivation == null)
             .Select(x => new
             {
@@ -321,14 +351,28 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     }
 
     /// <summary>
+    /// Take a generation for a read of an API token. Call before the database read whose result is passed to
+    /// <see cref="ApplyToken"/>. Shared by all connections: a connection only compares generations with the last
+    /// one it applied, so one increasing sequence serves them all, and one read can be applied to many connections.
+    /// </summary>
+    public static ulong BeginTokenRead() => Interlocked.Increment(ref _tokenReadGeneration);
+
+    /// <summary>
     /// Apply the current state of the authenticating API token to this connection, pushed by the
     /// <see cref="ApiTokenUpdateSubscriber"/> when the token changed. The caller has checked it may still control.
+    /// Ignored if a read that started later, per <paramref name="generation"/>, has already been applied.
     /// </summary>
     /// <param name="token"></param>
+    /// <param name="generation">From <see cref="BeginTokenRead"/>, taken before <paramref name="token"/> was read.</param>
     [NonAction]
-    public void ApplyToken(ApiToken token)
+    public void ApplyToken(ApiToken token, ulong generation)
     {
-        _tokenState = TokenState.From(token);
+        lock (_stateLock)
+        {
+            if (generation <= _tokenAppliedGeneration) return;
+            _tokenAppliedGeneration = generation;
+            _tokenState = TokenState.From(token);
+        }
     }
 
     /// <summary>
@@ -394,14 +438,26 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private async Task<bool> IsStillAuthenticated(IServiceProvider services, OpenShockContext db)
     {
+        if (!await IsCallerStillAuthenticated(services, db)) return false;
+
+        // Someone controlling a shared hub loses it when the owner is deactivated. The owner's revocation message
+        // closes those connections; this covers that message being lost.
+        var ownerId = _device!.OwnerId;
+        return ownerId == _currentUser.Id ||
+               await db.Users.AnyAsync(u => u.Id == ownerId && u.UserDeactivation == null, LinkedToken);
+    }
+
+    private async Task<bool> IsCallerStillAuthenticated(IServiceProvider services, OpenShockContext db)
+    {
         if (_tokenId is { } tokenId)
         {
+            var generation = BeginTokenRead();
             var token = await db.ApiTokens
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.Id == tokenId && x.User.UserDeactivation == null, LinkedToken);
             if (token is null || !token.CanControlShockers(DateTime.UtcNow)) return false;
 
-            ApplyToken(token);
+            ApplyToken(token, generation);
             return true;
         }
 
