@@ -174,14 +174,10 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         // From here on a change to the hub or its owner reaches this socket. Registering also checks it once,
         // which covers a change made since it authenticated. Done before the lifetime exists, so a refused hub
         // leaves nothing behind.
+        if (_hubToken is null) return AuthResultError.HeaderMissingOrInvalid;
+
         var (authority, authorityResult) = await ServiceProvider.GetRequiredService<ConnectionAuthorityRegistry>().RegisterAsync(
-            new ConnectionSubject
-            {
-                Kind = ConnectionKind.HubSocket,
-                DeviceId = CurrentHubId,
-                DeviceOwnerId = CurrentHubOwnerId,
-                HubToken = _hubToken
-            }, this);
+            new HubSocketSubject(CurrentHubId, CurrentHubOwnerId, _hubToken), this);
         _authority = authority;
 
         switch (authorityResult)

@@ -45,38 +45,35 @@ public sealed class HubConnectionAuthority
         var user = context.User;
         if (user is null) return null;
 
-        Guid? userId = user.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var parsedUserId) ? parsedUserId : null;
+        // Without a user there is nothing to describe. An authenticated connection that ends up untracked is
+        // refused by the hub filter on its first call.
+        if (!user.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var userId)) return null;
         var httpContext = context.GetHttpContext();
 
-        ConnectionSubject subject;
+        ConnectionCredential credential;
         TokenGrant? connectedWith = null;
-        var usesToken = false;
 
         if (user.HasOpenShockApiTokenIdentity())
         {
             if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return null;
 
-            usesToken = true;
             if (httpContext?.GetItemByType<ApiToken>() is { } token) connectedWith = TokenGrant.From(token);
-            subject = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = userId, ApiTokenId = tokenId };
+            credential = new ApiTokenCredential(userId, tokenId);
         }
         else if (user.TryGetOpenShockUserIdentity() is not null
                  && httpContext is not null
                  && httpContext.TryGetUserSessionToken(out var sessionToken))
         {
-            subject = new ConnectionSubject
-            {
-                Kind = ConnectionKind.SignalR,
-                UserId = userId,
-                SessionToken = sessionToken
-            };
+            credential = new SessionCredential(userId, sessionToken);
         }
         else
         {
             return null;
         }
 
-        var handle = _registry.Track(subject, new SignalRConnection(context, usesToken, connectedWith));
+        var handle = _registry.Track(
+            new SignalRSubject(credential),
+            new SignalRConnection(context, usesToken: credential is ApiTokenCredential, connectedWith));
         context.Items[HandleKey] = handle;
         return handle;
     }
@@ -92,27 +89,19 @@ public sealed class HubConnectionAuthority
     /// <param name="passwordStamp">The share's password stamp the visitor got in with, null when it had no password.</param>
     public void AttachPublicShare(HubCallerContext context, Guid publicShareId, Guid publicShareOwnerId, Guid? passwordStamp)
     {
+        var access = new PublicShareAccess(publicShareId, publicShareOwnerId, passwordStamp);
+
         var handle = Get(context);
         if (handle is null)
         {
-            var subject = new ConnectionSubject
-            {
-                Kind = ConnectionKind.SignalR,
-                PublicShareId = publicShareId,
-                PublicShareOwnerId = publicShareOwnerId,
-                PublicSharePasswordStamp = passwordStamp
-            };
-
-            context.Items[HandleKey] = _registry.Track(subject, new SignalRConnection(context, usesToken: false, connectedWith: null));
+            context.Items[HandleKey] = _registry.Track(
+                new SignalRSubject(Credential: null, access),
+                new SignalRConnection(context, usesToken: false, connectedWith: null));
             return;
         }
 
-        handle.UpdateSubject(handle.Subject with
-        {
-            PublicShareId = publicShareId,
-            PublicShareOwnerId = publicShareOwnerId,
-            PublicSharePasswordStamp = passwordStamp
-        });
+        // Only this class tracks hub connections, and always as a SignalRSubject.
+        handle.UpdateSubject((SignalRSubject)handle.Subject with { PublicShare = access });
     }
 
     /// <summary>Stops tracking the connection. Its handle stays readable through <see cref="Get"/>.</summary>

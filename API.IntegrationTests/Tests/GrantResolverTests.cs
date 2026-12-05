@@ -145,7 +145,7 @@ public sealed class GrantResolverTests
         var other = await CreateUser("grantsessmixother");
         var (deviceId, _) = await CreateShockerOnDevice(owner.Id);
 
-        var subject = LiveControlBySession(owner, deviceId, owner.Id) with { SessionToken = other.SessionToken };
+        var subject = new LiveControlSubject(new SessionCredential(owner.Id, other.SessionToken), deviceId, owner.Id);
 
         await Assert.That(await Resolve(subject)).IsNull();
     }
@@ -226,21 +226,10 @@ public sealed class GrantResolverTests
         var owner = await CreateUser("grantsignalr");
         var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "grant-hub", [PermissionType.Shockers_Edit]);
 
-        var grant = await Resolve(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = owner.Id, ApiTokenId = tokenId });
+        var grant = await Resolve(new SignalRSubject(new ApiTokenCredential(owner.Id, tokenId)));
 
         await Assert.That(grant).IsNotNull();
         await Assert.That(grant!.Shockers).IsNull();
-    }
-
-    [Test]
-    public async Task LiveControl_WithoutSessionOrToken_MayNotGoOn()
-    {
-        var owner = await CreateUser("grantanon");
-        var (deviceId, _) = await CreateShockerOnDevice(owner.Id);
-
-        var subject = new ConnectionSubject { Kind = ConnectionKind.LiveControl, UserId = owner.Id, DeviceId = deviceId, DeviceOwnerId = owner.Id };
-
-        await Assert.That(await Resolve(subject)).IsNull();
     }
 
     // --- The hub's own socket ---
@@ -260,7 +249,7 @@ public sealed class GrantResolverTests
     {
         var owner = await CreateUser("granthub");
         var (deviceId, hubToken) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, owner.Id);
-        var subject = new ConnectionSubject { Kind = ConnectionKind.HubSocket, DeviceId = deviceId, DeviceOwnerId = owner.Id, HubToken = hubToken };
+        var subject = new HubSocketSubject(deviceId, owner.Id, hubToken);
         await Assert.That(await Resolve(subject)).IsNotNull();
 
         switch (change)
@@ -286,23 +275,11 @@ public sealed class GrantResolverTests
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
         TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), "SecurePassword123#");
 
-    private static ConnectionSubject LiveControlBySession(AuthenticatedUser user, Guid deviceId, Guid ownerId) => new()
-    {
-        Kind = ConnectionKind.LiveControl,
-        UserId = user.Id,
-        SessionToken = user.SessionToken,
-        DeviceId = deviceId,
-        DeviceOwnerId = ownerId
-    };
+    private static LiveControlSubject LiveControlBySession(AuthenticatedUser user, Guid deviceId, Guid ownerId) =>
+        new(new SessionCredential(user.Id, user.SessionToken), deviceId, ownerId);
 
-    private static ConnectionSubject LiveControlByToken(Guid userId, Guid tokenId, Guid deviceId, Guid ownerId) => new()
-    {
-        Kind = ConnectionKind.LiveControl,
-        UserId = userId,
-        ApiTokenId = tokenId,
-        DeviceId = deviceId,
-        DeviceOwnerId = ownerId
-    };
+    private static LiveControlSubject LiveControlByToken(Guid userId, Guid tokenId, Guid deviceId, Guid ownerId) =>
+        new(new ApiTokenCredential(userId, tokenId), deviceId, ownerId);
 
     private async Task<Grant?> Resolve(ConnectionSubject subject)
     {

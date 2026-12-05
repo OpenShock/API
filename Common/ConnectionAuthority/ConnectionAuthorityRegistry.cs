@@ -142,7 +142,7 @@ public sealed class ConnectionAuthorityRegistry
         catch (Exception e)
         {
             // A transient failure must not drop a legitimate connection. It is checked again at the next sweep.
-            _logger.LogWarning(e, "Error while checking what a {Kind} connection may do", subject.Kind);
+            _logger.LogWarning(e, "Error while checking what a {Subject} may do", subject);
             return RefreshResult.Failed;
         }
         finally
@@ -161,10 +161,7 @@ public sealed class ConnectionAuthorityRegistry
         if (!handle.MarkRevoked()) return;
         Remove(handle);
 
-        var subject = handle.Subject;
-        _logger.LogInformation(
-            "Closing {Kind} connection of user [{UserId}] (hub [{DeviceId}], public share [{PublicShareId}]): it may no longer go on",
-            subject.Kind, subject.UserId, subject.DeviceId, subject.PublicShareId);
+        _logger.LogInformation("Closing {Subject}: it may no longer go on", handle.Subject);
 
         try
         {

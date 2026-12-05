@@ -51,14 +51,17 @@ public sealed class ConnectionAuthorityRegistryTests
         return (registry, resolver);
     }
 
-    private static ConnectionSubject LiveControl(Guid? userId = null, Guid? tokenId = null, Guid? deviceId = null, Guid? ownerId = null) => new()
-    {
-        Kind = ConnectionKind.LiveControl,
-        UserId = userId ?? Guid.NewGuid(),
-        ApiTokenId = tokenId,
-        DeviceId = deviceId ?? Guid.NewGuid(),
-        DeviceOwnerId = ownerId ?? Guid.NewGuid()
-    };
+    private static LiveControlSubject LiveControl(Guid? userId = null, Guid? tokenId = null, Guid? deviceId = null, Guid? ownerId = null) => new(
+        new ApiTokenCredential(userId ?? Guid.NewGuid(), tokenId ?? Guid.NewGuid()),
+        deviceId ?? Guid.NewGuid(),
+        ownerId ?? Guid.NewGuid());
+
+    private static SignalRSubject SignalR() => new(new ApiTokenCredential(Guid.NewGuid(), Guid.NewGuid()));
+
+    private static SignalRSubject OnPublicShare(ConnectionHandle handle, Guid publicShareId) =>
+        (SignalRSubject)handle.Subject with { PublicShare = new PublicShareAccess(publicShareId, Guid.NewGuid(), PasswordStamp: null) };
+
+    private static Guid? PublicShareOf(ConnectionSubject? subject) => (subject as SignalRSubject)?.PublicShare?.PublicShareId;
 
     /// <summary>Signals only start a look; this waits for it (and any rerun) to finish.</summary>
     private static Task Settle(ConnectionHandle handle) => handle.WhenIdleAsync();
@@ -168,7 +171,7 @@ public sealed class ConnectionAuthorityRegistryTests
     {
         var (registry, resolver) = Create();
         var connection = new FakeConnection();
-        var subject = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), SessionToken = "session-a" };
+        var subject = new SignalRSubject(new SessionCredential(Guid.NewGuid(), "session-a"));
         var (handle, _) = await registry.RegisterAsync(subject, connection);
 
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);
@@ -237,15 +240,15 @@ public sealed class ConnectionAuthorityRegistryTests
     public async Task UpdateSubject_MakesTheNextUseLookAgain()
     {
         var (registry, resolver) = Create();
-        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var (handle, _) = await registry.RegisterAsync(SignalR(), new FakeConnection());
         var callsAfterRegister = resolver.Calls;
 
         var publicShareId = Guid.NewGuid();
-        handle.UpdateSubject(handle.Subject with { PublicShareId = publicShareId });
+        handle.UpdateSubject(OnPublicShare(handle, publicShareId));
         await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1));
 
         await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
-        await Assert.That(handle.Subject.PublicShareId).IsEqualTo(publicShareId);
+        await Assert.That(PublicShareOf(handle.Subject)).IsEqualTo(publicShareId);
     }
 
     [Test]
@@ -253,7 +256,7 @@ public sealed class ConnectionAuthorityRegistryTests
     {
         var (registry, resolver) = Create();
 
-        var handle = registry.Track(new ConnectionSubject { Kind = ConnectionKind.SignalR, PublicShareId = Guid.NewGuid() }, new FakeConnection());
+        var handle = registry.Track(new SignalRSubject(Credential: null, new PublicShareAccess(Guid.NewGuid(), Guid.NewGuid(), PasswordStamp: null)), new FakeConnection());
 
         await Assert.That(resolver.Calls).IsEqualTo(0);
         await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsFalse();
@@ -267,7 +270,7 @@ public sealed class ConnectionAuthorityRegistryTests
     public async Task UpdateSubject_DuringARunningCheck_StaysUncheckedUntilTheNewSubjectIs()
     {
         var (registry, resolver) = Create();
-        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var (handle, _) = await registry.RegisterAsync(SignalR(), new FakeConnection());
 
         var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -282,7 +285,7 @@ public sealed class ConnectionAuthorityRegistryTests
         await checkStarted.Task;
 
         var publicShareId = Guid.NewGuid();
-        handle.UpdateSubject(handle.Subject with { PublicShareId = publicShareId });
+        handle.UpdateSubject(OnPublicShare(handle, publicShareId));
         releaseCheck.SetResult();
         await running;
 
@@ -296,7 +299,7 @@ public sealed class ConnectionAuthorityRegistryTests
             return Task.FromResult<Grant?>(Grant.Empty);
         };
         await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Valid);
-        await Assert.That(checkedSubject!.PublicShareId).IsEqualTo(publicShareId);
+        await Assert.That(PublicShareOf(checkedSubject)).IsEqualTo(publicShareId);
         await Assert.That(handle.WasCheckedWithin(TimeSpan.FromMinutes(1))).IsTrue();
     }
 
@@ -357,7 +360,7 @@ public sealed class ConnectionAuthorityRegistryTests
     {
         var (registry, resolver) = Create(interval: TimeSpan.Zero);
         var (liveControl, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
-        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, new FakeConnection());
+        var (signalR, _) = await registry.RegisterAsync(SignalR(), new FakeConnection());
         var callsAfterRegister = resolver.Calls;
 
         registry.Sweep(DateTime.UtcNow);
@@ -387,7 +390,7 @@ public sealed class ConnectionAuthorityRegistryTests
         var expiresAt = DateTime.UtcNow.AddMinutes(5);
         resolver.Resolve = _ => Task.FromResult<Grant?>(new Grant { ExpiresAt = expiresAt });
         var connection = new FakeConnection();
-        var (handle, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, connection);
+        var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
 
         // Not yet: nothing to do for a connection that was just checked.
         registry.Sweep(expiresAt.AddMinutes(-1));
@@ -411,7 +414,7 @@ public sealed class ConnectionAuthorityRegistryTests
         var liveControlConnection = new FakeConnection();
         var signalRConnection = new FakeConnection();
         var (liveControl, _) = await registry.RegisterAsync(LiveControl(), liveControlConnection);
-        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, signalRConnection);
+        var (signalR, _) = await registry.RegisterAsync(SignalR(), signalRConnection);
 
         // Revoked while nothing could be heard.
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);

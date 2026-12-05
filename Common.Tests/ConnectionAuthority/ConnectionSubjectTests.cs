@@ -14,54 +14,65 @@ public sealed class ConnectionSubjectTests
     private static readonly Guid Share = Guid.NewGuid();
     private static readonly Guid ShareOwner = Guid.NewGuid();
 
-    private static readonly ConnectionSubject Subject = new()
-    {
-        Kind = ConnectionKind.LiveControl,
-        UserId = User,
-        ApiTokenId = Token,
-        DeviceId = Device,
-        DeviceOwnerId = Owner,
-        PublicShareId = Share,
-        PublicShareOwnerId = ShareOwner
-    };
+    private static readonly ApiTokenCredential ByToken = new(User, Token);
+
+    private static readonly LiveControlSubject LiveControl = new(ByToken, Device, Owner);
+
+    private static readonly SignalRSubject OnPublicShare = new(ByToken, new PublicShareAccess(Share, ShareOwner, PasswordStamp: null));
+
+    private static readonly HubSocketSubject HubSocket = new(Device, Owner, "hub-token");
 
     [Test]
     public async Task UserChange_AffectsTheUserTheHubOwnerAndTheShareOwner()
     {
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, User))).IsTrue();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, Owner))).IsTrue();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, ShareOwner))).IsTrue();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, Guid.NewGuid()))).IsFalse();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.User(User))).IsTrue();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.User(Owner))).IsTrue();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.User(Guid.NewGuid()))).IsFalse();
+
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.User(User))).IsTrue();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.User(ShareOwner))).IsTrue();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.User(Owner))).IsFalse();
+
+        await Assert.That(HubSocket.IsAffectedBy(AuthorityChange.User(Owner))).IsTrue();
+        await Assert.That(HubSocket.IsAffectedBy(AuthorityChange.User(User))).IsFalse();
     }
 
     [Test]
     public async Task OtherChanges_AffectOnlyTheirOwnKindOfId()
     {
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.ApiToken, Token))).IsTrue();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Device, Device))).IsTrue();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.PublicShare, Share))).IsTrue();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.ApiToken(Token))).IsTrue();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.Device(Device))).IsTrue();
+        await Assert.That(HubSocket.IsAffectedBy(AuthorityChange.Device(Device))).IsTrue();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.ApiToken(Token))).IsTrue();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.PublicShare(Share))).IsTrue();
 
         // The same id under another kind is a different thing.
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Device, Token))).IsFalse();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.ApiToken, Device))).IsFalse();
-        await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.PublicShare, User))).IsFalse();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.Device(Token))).IsFalse();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.ApiToken(Device))).IsFalse();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.PublicShare(User))).IsFalse();
+
+        // And a kind of connection is not affected by what it does not depend on.
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.PublicShare(Share))).IsFalse();
+        await Assert.That(HubSocket.IsAffectedBy(AuthorityChange.ApiToken(Token))).IsFalse();
+        await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.Device(Device))).IsFalse();
     }
 
     [Test]
     public async Task SessionChange_AffectsOnlyConnectionsOfThatSession()
     {
-        var session = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = User, SessionToken = new string('t', AuthConstants.GeneratedTokenLength) };
-        var storedId = SessionIds.FromToken(session.SessionToken!);
+        var credential = new SessionCredential(User, new string('t', AuthConstants.GeneratedTokenLength));
+        var session = new SignalRSubject(credential);
+        var storedId = SessionIds.FromToken(credential.SessionToken);
 
         // A session is stored under the hash of its token, and that is what a change names.
-        await Assert.That(storedId).IsNotEqualTo(session.SessionToken);
-        await Assert.That(session.SessionId).IsEqualTo(storedId);
+        await Assert.That(storedId).IsNotEqualTo(credential.SessionToken);
+        await Assert.That(credential.SessionId).IsEqualTo(storedId);
         await Assert.That(session.IsAffectedBy(AuthorityChange.Session(storedId))).IsTrue();
         await Assert.That(session.IsAffectedBy(AuthorityChange.Session("another-id"))).IsFalse();
 
         // A token connection has no session, and a session change carries no id that could match anything else.
-        await Assert.That(Subject.IsAffectedBy(AuthorityChange.Session(storedId))).IsFalse();
-        await Assert.That(new ConnectionSubject { Kind = ConnectionKind.SignalR }.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Session, Guid.Empty))).IsFalse();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.Session(storedId))).IsFalse();
+        await Assert.That(new SignalRSubject(Credential: null).IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Session, Guid.Empty))).IsFalse();
     }
 
     [Test]
@@ -91,29 +102,35 @@ public sealed class ConnectionSubjectTests
     }
 
     [Test]
-    public async Task AnonymousSubject_IsNotAffectedByAnEmptyId()
+    public async Task Guest_IsNotAffectedByAnEmptyId()
     {
-        var guest = new ConnectionSubject { Kind = ConnectionKind.SignalR };
+        var guest = new SignalRSubject(Credential: null, new PublicShareAccess(Share, ShareOwner, PasswordStamp: null));
 
         await Assert.That(guest.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.User, Guid.Empty))).IsFalse();
+        await Assert.That(guest.IsAffectedBy(AuthorityChange.User(ShareOwner))).IsTrue();
     }
 
     [Test]
     public async Task ToString_LeavesOutTheCredentials()
     {
-        var subject = new ConnectionSubject
+        var session = new SessionCredential(User, "secret-session-token");
+        ConnectionSubject[] subjects =
+        [
+            new SignalRSubject(session),
+            new LiveControlSubject(session, Device, Owner),
+            new HubSocketSubject(Device, Owner, "secret-hub-token")
+        ];
+
+        foreach (var subject in subjects)
         {
-            Kind = ConnectionKind.HubSocket,
-            DeviceId = Guid.NewGuid(),
-            SessionToken = "secret-session-token",
-            HubToken = "secret-hub-token"
-        };
+            var text = subject.ToString();
 
-        var text = subject.ToString();
+            await Assert.That(text).DoesNotContain("secret-session-token");
+            await Assert.That(text).DoesNotContain("secret-hub-token");
+            await Assert.That(text).DoesNotContain(session.SessionId);
+        }
 
-        await Assert.That(text).DoesNotContain("secret-session-token");
-        await Assert.That(text).DoesNotContain("secret-hub-token");
-        await Assert.That(text).DoesNotContain(subject.SessionId!);
-        await Assert.That(text).Contains(subject.DeviceId.ToString()!);
+        await Assert.That(session.ToString()).DoesNotContain("secret-session-token");
+        await Assert.That(subjects[2].ToString()).Contains(Device.ToString());
     }
 }

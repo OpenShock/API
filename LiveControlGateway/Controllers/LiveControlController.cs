@@ -51,14 +51,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     private ControlLogSender _logSender = null!;
 
     /// <summary>
-    /// Id of the API token used to authenticate, if any. Null when authenticated via a user session.
+    /// What the connection authenticated with: the API token or the session.
     /// </summary>
-    private Guid? _tokenId;
-
-    /// <summary>
-    /// The session token used to authenticate, if any. Null when authenticated via an API token.
-    /// </summary>
-    private string? _sessionToken;
+    private ConnectionCredential? _credential;
 
     /// <summary>
     /// This connection in the <see cref="ConnectionAuthorityRegistry"/>, which keeps what it may do current: the
@@ -158,15 +153,10 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         // From here on a change to the session, token, account or shares reaches this connection. Registering also
         // reads what it may do for the first time, which covers a change made since it authenticated.
-        var (authority, authorityResult) = await _authorityRegistry.RegisterAsync(new ConnectionSubject
-        {
-            Kind = ConnectionKind.LiveControl,
-            UserId = _currentUser.Id,
-            ApiTokenId = _tokenId,
-            SessionToken = _sessionToken,
-            DeviceId = id,
-            DeviceOwnerId = ownerId
-        }, this);
+        if (_credential is null) return AuthResultError.UnknownError;
+
+        var (authority, authorityResult) = await _authorityRegistry.RegisterAsync(
+            new LiveControlSubject(_credential, id, ownerId.Value), this);
         _authority = authority;
 
         switch (authorityResult)
@@ -174,7 +164,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             case RefreshResult.Revoked:
                 // The hub and the caller's access to it were just read above, so what did not hold up is what
                 // the caller authenticated with.
-                return _tokenId is not null ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
+                return _credential is ApiTokenCredential ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
             case RefreshResult.Failed:
                 return ExceptionError.Exception;
         }
@@ -239,11 +229,11 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         // Session auth carries no such limits.
         if (GetOptionalItem<ApiToken>() is { } apiToken)
         {
-            _tokenId = apiToken.Id;
+            _credential = new ApiTokenCredential(_currentUser.Id, apiToken.Id);
         }
         else if (HttpContext.TryGetUserSessionToken(out var sessionToken))
         {
-            _sessionToken = sessionToken;
+            _credential = new SessionCredential(_currentUser.Id, sessionToken);
         }
     }
 

@@ -103,7 +103,7 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
         return await next(invocationContext);
     }
 
-    private static HubException Revoked(ConnectionHandle handle) => new(handle.Subject.PublicShareId is not null
+    private static HubException Revoked(ConnectionHandle handle) => new(handle.Subject is SignalRSubject { PublicShare: not null }
         ? "Access to this public share is no longer valid"
         : "Authentication is no longer valid");
 }
