@@ -61,6 +61,8 @@ builder.Services.Configure<ResourceMonitoringOptions>(options =>
 #pragma warning restore EXTEXP0008
 builder.Services.AddSingleton<GatewayLoadSampler>();
 builder.Services.AddSingleton<ApiTokenUpdateSubscriber>();
+builder.Services.AddSingleton<LiveControlRevocationSubscriber>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveControlRevocationSubscriber>());
 
 var app = builder.Build();
 

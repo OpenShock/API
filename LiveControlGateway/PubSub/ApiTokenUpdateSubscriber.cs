@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using OpenShock.Common.Models;
+using OpenShock.Common.Extensions;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Internal.Common.Extensions;
@@ -12,8 +12,10 @@ namespace OpenShock.LiveControlGateway.PubSub;
 /// <summary>
 /// Per-gateway coordinator for API token update notifications.
 /// Holds a single ref-counted redis subscription per token, shared by every live control connection on this
-/// gateway that authenticated with it. When a token changes, the limits are fetched from the database once and
-/// pushed to all those connections, instead of each connection querying the database on its own.
+/// gateway that authenticated with it. When a token changes, it is fetched from the database once and its pause
+/// state and limits are pushed to all those connections, instead of each connection querying the database on its
+/// own. A token that may no longer control (deleted, expired, its user deactivated, or without shockers.use)
+/// closes those connections instead.
 /// </summary>
 public sealed class ApiTokenUpdateSubscriber
 {
@@ -92,37 +94,31 @@ public sealed class ApiTokenUpdateSubscriber
 
         if (clients.Length == 0) return;
 
-        bool paused;
-        ApiTokenControlLimits? limits;
+        ApiToken? token;
         try
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync();
 
-            var token = await db.ApiTokens
+            token = await db.ApiTokens
                 .AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Id == tokenId && (x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow));
-
-            if (token is null)
-            {
-                // Token revoked/expired: deny all further control on these connections.
-                _logger.LogDebug("API token [{TokenId}] is gone, denying control on {Count} live connection(s)",
-                    tokenId, clients.Length);
-                paused = true;
-                limits = null;
-            }
-            else
-            {
-                paused = token.ShockerControlPaused;
-                limits = ApiTokenControlLimits.FromToken(token);
-            }
+                .FirstOrDefaultAsync(x => x.Id == tokenId && x.User.UserDeactivation == null);
         }
         catch (Exception e)
         {
-            _logger.LogError(e, "Error fetching api token [{TokenId}] limits for live control connections", tokenId);
+            _logger.LogError(e, "Error fetching api token [{TokenId}] for live control connections", tokenId);
+            return;
+        }
+
+        if (token is null || !token.CanControlShockers(DateTime.UtcNow))
+        {
+            // Deleted, expired, its owner deactivated, or it lost shockers.use: the connections may not go on.
+            _logger.LogDebug("API token [{TokenId}] may no longer control, closing {Count} live connection(s)",
+                tokenId, clients.Length);
+            await Task.WhenAll(clients.Select(client => client.Revoke()));
             return;
         }
 
         foreach (var client in clients)
-            client.ApplyTokenLimits(paused, limits);
+            client.ApplyToken(token);
     }
 }

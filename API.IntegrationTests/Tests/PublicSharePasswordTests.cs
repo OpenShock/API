@@ -409,6 +409,20 @@ public sealed class PublicSharePasswordTests
         await AssertConnectionClosesAsync(visitorConnection);
     }
 
+    [Test]
+    public async Task Hub_OwnerDeactivated_NewGuestCannotConnect()
+    {
+        var (owner, shareId) = await CreateShareWithShocker("pwhubownerdeactnew", password: null);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IAccountService>()
+                .DeactivateAccountAsync(owner.Id, owner.Id, deleteLater: false);
+        }
+
+        await AssertCannotConnectAsync(shareId, unlockToken: null);
+    }
+
     // --- Helpers ---
 
     private async Task<(AuthenticatedUser Owner, Guid ShareId)> CreateShareWithShocker(string prefix,
