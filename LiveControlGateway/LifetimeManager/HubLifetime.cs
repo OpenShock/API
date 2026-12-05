@@ -462,7 +462,7 @@ public sealed class HubLifetime : IAsyncDisposable
 
         // The live control connections on this hub, and the hub's own socket, look at what they may do again.
         // Not awaited: the commands queued behind this message on the hub's channel must not wait for it.
-        _authorityRegistry.Signal(new AuthorityChange(AuthorityChangeKind.Device, HubController.Id));
+        _authorityRegistry.Signal(AuthorityChange.Device(HubController.Id));
     }
 
     /// <summary>

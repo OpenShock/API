@@ -1,4 +1,5 @@
-﻿using System.Net.Mail;
+﻿using OpenShock.Common.ConnectionAuthority;
+using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OpenShock.API.Services.Signup;
@@ -63,7 +64,7 @@ public sealed class AccountService : IAccountService
     {
         try
         {
-            await _redisPubService.SendUserAuthRevoked(userId);
+            await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
         }
         catch (Exception ex)
         {

@@ -63,6 +63,9 @@ public sealed class ConnectionHandle : IDisposable
         Interlocked.Exchange(ref _lastValidated, 0);
     }
 
+    /// <summary>Forget the last look, so the next <see cref="EnsureFreshAsync"/> or sweep looks again.</summary>
+    public void Invalidate() => Interlocked.Exchange(ref _lastValidated, 0);
+
     public bool WasValidatedWithin(TimeSpan interval)
     {
         var lastValidated = Interlocked.Read(ref _lastValidated);

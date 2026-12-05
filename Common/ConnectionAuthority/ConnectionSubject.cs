@@ -56,6 +56,7 @@ public sealed record ConnectionSubject
     /// <summary>Whether a change to the thing named by <paramref name="change"/> can affect this connection.</summary>
     public bool IsAffectedBy(AuthorityChange change) => change.Kind switch
     {
+        AuthorityChangeKind.Session => SessionId is not null && SessionId == change.SessionId,
         AuthorityChangeKind.User => UserId == change.Id || DeviceOwnerId == change.Id || PublicShareOwnerId == change.Id,
         AuthorityChangeKind.ApiToken => ApiTokenId == change.Id,
         AuthorityChangeKind.Device => DeviceId == change.Id,
@@ -64,23 +65,36 @@ public sealed record ConnectionSubject
     };
 }
 
-public enum AuthorityChangeKind
+/// <summary>The values travel over Redis between services, see <see cref="OpenShock.Common.Redis.PubSub.AuthorityChangedMessage"/>.</summary>
+public enum AuthorityChangeKind : byte
 {
     /// <summary>An account was deactivated, deleted or otherwise may no longer be used.</summary>
-    User,
+    User = 0,
+
+    /// <summary>A login session was deleted or expired. Identified by <see cref="AuthorityChange.SessionId"/>.</summary>
+    Session = 1,
 
     /// <summary>An API token was edited, paused or deleted.</summary>
-    ApiToken,
+    ApiToken = 2,
 
     /// <summary>A hub, its shockers or the shares on them changed.</summary>
-    Device,
+    Device = 3,
 
     /// <summary>Who may use a public share changed.</summary>
-    PublicShare
+    PublicShare = 4
 }
 
 /// <summary>
 /// Something a connection's authority can depend on has changed. Carries no detail on purpose: the affected
 /// connections look up what they may do now, so a change cannot be applied out of order or half-described.
 /// </summary>
-public readonly record struct AuthorityChange(AuthorityChangeKind Kind, Guid Id);
+public readonly record struct AuthorityChange(AuthorityChangeKind Kind, Guid Id, string? SessionId = null)
+{
+    public static AuthorityChange User(Guid userId) => new(AuthorityChangeKind.User, userId);
+    public static AuthorityChange ApiToken(Guid tokenId) => new(AuthorityChangeKind.ApiToken, tokenId);
+    public static AuthorityChange Device(Guid deviceId) => new(AuthorityChangeKind.Device, deviceId);
+    public static AuthorityChange PublicShare(Guid publicShareId) => new(AuthorityChangeKind.PublicShare, publicShareId);
+
+    /// <param name="sessionId">The id the session is stored under, see <see cref="SessionIds.FromToken"/>.</param>
+    public static AuthorityChange Session(string sessionId) => new(AuthorityChangeKind.Session, Guid.Empty, sessionId);
+}

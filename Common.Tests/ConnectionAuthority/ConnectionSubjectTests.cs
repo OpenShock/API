@@ -1,4 +1,6 @@
+using MessagePack;
 using OpenShock.Common.ConnectionAuthority;
+using OpenShock.Common.Redis.PubSub;
 
 namespace OpenShock.Common.Tests.ConnectionAuthority;
 
@@ -42,6 +44,45 @@ public sealed class ConnectionSubjectTests
         await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Device, Token))).IsFalse();
         await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.ApiToken, Device))).IsFalse();
         await Assert.That(Subject.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.PublicShare, User))).IsFalse();
+    }
+
+    [Test]
+    public async Task SessionChange_AffectsOnlyConnectionsOfThatSession()
+    {
+        var session = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = User, SessionToken = "token", SessionId = "stored-id" };
+
+        await Assert.That(session.IsAffectedBy(AuthorityChange.Session("stored-id"))).IsTrue();
+        await Assert.That(session.IsAffectedBy(AuthorityChange.Session("another-id"))).IsFalse();
+
+        // A token connection has no session, and a session change carries no id that could match anything else.
+        await Assert.That(Subject.IsAffectedBy(AuthorityChange.Session("stored-id"))).IsFalse();
+        await Assert.That(new ConnectionSubject { Kind = ConnectionKind.SignalR }.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Session, Guid.Empty))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(AuthorityChangeKind.User)]
+    [Arguments(AuthorityChangeKind.ApiToken)]
+    [Arguments(AuthorityChangeKind.Device)]
+    [Arguments(AuthorityChangeKind.PublicShare)]
+    public async Task Change_SurvivesTheTripOverRedis(AuthorityChangeKind kind)
+    {
+        var change = new AuthorityChange(kind, Guid.NewGuid());
+
+        var bytes = MessagePackSerializer.Serialize(AuthorityChangedMessage.From(change));
+        var received = MessagePackSerializer.Deserialize<AuthorityChangedMessage>(bytes).ToChange();
+
+        await Assert.That(received).IsEqualTo(change);
+    }
+
+    [Test]
+    public async Task SessionChange_SurvivesTheTripOverRedis()
+    {
+        var change = AuthorityChange.Session("stored-id");
+
+        var bytes = MessagePackSerializer.Serialize(AuthorityChangedMessage.From(change));
+        var received = MessagePackSerializer.Deserialize<AuthorityChangedMessage>(bytes).ToChange();
+
+        await Assert.That(received).IsEqualTo(change);
     }
 
     [Test]

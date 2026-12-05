@@ -12,7 +12,8 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// connection look again, and they all end in the same <see cref="ConnectionHandle.RefreshAsync"/>:
 /// <list type="bullet">
 /// <item>registering, which closes the gap between authenticating and being reachable by a change;</item>
-/// <item>a change announced over Redis, see <see cref="Signal"/>;</item>
+/// <item>a change announced over Redis, see <see cref="Signal"/>, or the chance that one was missed, see
+/// <see cref="SignalAll"/>;</item>
 /// <item>time, for a change whose announcement was lost or a grant that simply expired, see
 /// <see cref="ConnectionAuthoritySweeper"/> and <see cref="ConnectionHandle.EnsureFreshAsync"/>.</item>
 /// </list>
@@ -75,16 +76,25 @@ public sealed class ConnectionAuthorityRegistry
     /// Something changed: every connection it can affect looks again. Returns at once, so it is safe to call from
     /// a Redis callback.
     /// </summary>
-    public void Signal(AuthorityChange change) => RequestRefreshWhere(subject => subject.IsAffectedBy(change));
-
-    /// <summary>A session was deleted or expired. <paramref name="sessionId"/> is the id it was stored under.</summary>
-    public void SignalSession(string sessionId) => RequestRefreshWhere(subject => subject.SessionId == sessionId);
-
-    private void RequestRefreshWhere(Func<ConnectionSubject, bool> predicate)
+    public void Signal(AuthorityChange change)
     {
         foreach (var handle in _handles.Keys)
         {
-            if (predicate(handle.Subject)) handle.RequestRefresh();
+            if (handle.Subject.IsAffectedBy(change)) handle.RequestRefresh();
+        }
+    }
+
+    /// <summary>
+    /// Changes may have been announced while this instance could not hear them (its Redis connection was down), so
+    /// no connection's last look can be trusted. Connections that are checked periodically look again now; hub
+    /// connections look again on their next call, as they would once their interval had passed.
+    /// </summary>
+    public void SignalAll()
+    {
+        foreach (var handle in _handles.Keys)
+        {
+            handle.Invalidate();
+            if (handle.Subject.Kind != ConnectionKind.SignalR) handle.RequestRefreshIfIdle();
         }
     }
 

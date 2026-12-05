@@ -1,3 +1,4 @@
+using OpenShock.Common.ConnectionAuthority;
 using System.Linq.Expressions;
 using System.Net;
 using Microsoft.EntityFrameworkCore;
@@ -206,7 +207,7 @@ public sealed class ApiTokenService : IApiTokenService
         token.Permissions = body.Permissions.Distinct().ToList();
         await _db.SaveChangesAsync();
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
     }
@@ -222,7 +223,7 @@ public sealed class ApiTokenService : IApiTokenService
         body.ShockerControl.ApplyTo(token);
         await _db.SaveChangesAsync();
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
     }
@@ -235,7 +236,7 @@ public sealed class ApiTokenService : IApiTokenService
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ShockerControlPaused, paused));
         if (nUpdated <= 0) return null;
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return paused;
     }
@@ -267,7 +268,7 @@ public sealed class ApiTokenService : IApiTokenService
         }
 
         // Revoked tokens must stop controlling any open live control connection.
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
     }

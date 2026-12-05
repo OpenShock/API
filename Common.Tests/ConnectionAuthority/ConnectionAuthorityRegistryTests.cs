@@ -164,7 +164,7 @@ public sealed class ConnectionAuthorityRegistryTests
     }
 
     [Test]
-    public async Task SignalSession_ReachesTheConnectionsOfThatSession()
+    public async Task Signal_Session_ReachesTheConnectionsOfThatSession()
     {
         var (registry, resolver) = Create();
         var connection = new FakeConnection();
@@ -172,11 +172,11 @@ public sealed class ConnectionAuthorityRegistryTests
         var (handle, _) = await registry.RegisterAsync(subject, connection);
 
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);
-        registry.SignalSession("session-b");
+        registry.Signal(AuthorityChange.Session("session-b"));
         await Settle(handle);
         await Assert.That(handle.IsRevoked).IsFalse();
 
-        registry.SignalSession("session-a");
+        registry.Signal(AuthorityChange.Session("session-a"));
         await Settle(handle);
         await Assert.That(handle.IsRevoked).IsTrue();
     }
@@ -295,6 +295,31 @@ public sealed class ConnectionAuthorityRegistryTests
 
         await Assert.That(handle.IsRevoked).IsTrue();
         await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
+    /// <summary>After a Redis outage, when any change may have gone unheard.</summary>
+    [Test]
+    public async Task SignalAll_LooksAgainAtPeriodicConnectionsNow_AndAtHubConnectionsOnTheirNextCall()
+    {
+        var (registry, resolver) = Create();
+        var liveControlConnection = new FakeConnection();
+        var (liveControl, _) = await registry.RegisterAsync(LiveControl(), liveControlConnection);
+        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        // Revoked while nothing could be heard.
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.SignalAll();
+        await Settle(liveControl);
+        await Settle(signalR);
+
+        await Assert.That(liveControl.IsRevoked).IsTrue();
+        await Assert.That(liveControlConnection.Closed).IsEqualTo(1);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+
+        // The idle hub connection costs nothing until it is used, and is then checked whatever its last check said.
+        await Assert.That(signalR.IsRevoked).IsFalse();
+        await Assert.That(await signalR.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Revoked);
     }
 
     [Test]

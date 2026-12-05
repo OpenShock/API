@@ -1,4 +1,5 @@
-﻿using System.Net;
+﻿using OpenShock.Common.ConnectionAuthority;
+using System.Net;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
@@ -98,7 +99,7 @@ public sealed class SessionService : ISessionService
         if (session is null) return false;
 
         await _loginSessions.DeleteAsync(session);
-        await _redisPubService.SendSessionRevoked(session.Id);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.Session(session.Id));
         return true;
     }
 
@@ -110,7 +111,7 @@ public sealed class SessionService : ISessionService
 
         foreach (var session in sessions)
         {
-            await _redisPubService.SendSessionRevoked(session.Id);
+            await _redisPubService.SendAuthorityChanged(AuthorityChange.Session(session.Id));
         }
 
         return sessions.Count;
@@ -119,7 +120,7 @@ public sealed class SessionService : ISessionService
     public async Task DeleteSessionAsync(LoginSession loginSession)
     {
         await _loginSessions.DeleteAsync(loginSession);
-        await _redisPubService.SendSessionRevoked(loginSession.Id);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.Session(loginSession.Id));
     }
 
     public async Task LogoutSessionAsync(LoginSession loginSession)
@@ -134,6 +135,6 @@ public sealed class SessionService : ISessionService
         );
 
         await _loginSessions.DeleteAsync(loginSession);
-        await _redisPubService.SendSessionRevoked(loginSession.Id);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.Session(loginSession.Id));
     }
 }
