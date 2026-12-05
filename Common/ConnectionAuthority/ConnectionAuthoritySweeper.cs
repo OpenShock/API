@@ -21,7 +21,7 @@ public sealed class ConnectionAuthoritySweeper : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Often enough that a due connection is not left waiting for long, without spinning on a short interval.
-        var period = TimeSpan.FromTicks(Math.Clamp(_registry.Interval.Ticks / 2, MinPeriod.Ticks, MaxPeriod.Ticks));
+        var period = TimeSpan.FromTicks(Math.Clamp(Math.Min(_registry.Interval.Ticks, _registry.LiveControlInterval.Ticks) / 2, MinPeriod.Ticks, MaxPeriod.Ticks));
         using var timer = new PeriodicTimer(period);
 
         try

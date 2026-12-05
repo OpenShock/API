@@ -113,7 +113,11 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
 
             // Hub connections re-check their session or API token at most once per interval. Kept short so
             // the tests that revoke one do not have to wait out the production interval.
-            services.Configure<ConnectionAuthorityOptions>(options => options.Interval = ConnectionCheckInterval);
+            services.Configure<ConnectionAuthorityOptions>(options =>
+            {
+                options.Interval = ConnectionCheckInterval;
+                options.LiveControlInterval = ConnectionCheckInterval;
+            });
         });
     }
 }

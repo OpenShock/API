@@ -39,14 +39,18 @@ public sealed class ConnectionAuthorityRegistryTests
         }
     }
 
-    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null)
+    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null, TimeSpan? liveControlInterval = null)
     {
         var resolver = new FakeResolver();
         var services = new ServiceCollection();
         services.AddScoped<IGrantResolver>(_ => resolver);
         var provider = services.BuildServiceProvider();
 
-        var options = Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions { Interval = interval ?? TimeSpan.FromMinutes(1) });
+        var options = Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions
+        {
+            Interval = interval ?? TimeSpan.FromMinutes(1),
+            LiveControlInterval = liveControlInterval ?? interval ?? TimeSpan.FromMinutes(1)
+        });
         var registry = new ConnectionAuthorityRegistry(provider.GetRequiredService<IServiceScopeFactory>(), options, NullLogger<ConnectionAuthorityRegistry>.Instance);
         return (registry, resolver);
     }
@@ -368,6 +372,23 @@ public sealed class ConnectionAuthorityRegistryTests
         await Settle(signalR);
 
         await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 2);
+    }
+
+    [Test]
+    public async Task Sweep_ChecksLiveControlOnItsOwnShorterInterval()
+    {
+        var (registry, resolver) = Create(interval: TimeSpan.FromHours(1), liveControlInterval: TimeSpan.FromMilliseconds(1));
+        var (liveControl, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var (signalR, _) = await registry.RegisterAsync(SignalR(), new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+        await Task.Delay(20);
+
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(liveControl);
+        await Settle(signalR);
+
+        // Only the live control connection was due.
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
     }
 
     [Test]

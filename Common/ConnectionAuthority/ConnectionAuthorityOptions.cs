@@ -12,7 +12,13 @@ public sealed class ConnectionAuthorityOptions
     /// written past the application, or one still waiting to be announced when its process ended. Each open
     /// connection costs one lookup per interval.
     /// </summary>
-    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(15);
+    public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The same as <see cref="Interval"/>, for live control connections. Shorter, because going on with authority
+    /// that is gone means still controlling someone's shockers, and there are few of these connections.
+    /// </summary>
+    public TimeSpan LiveControlInterval { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// How often the log of announced changes is read when nothing said there was something new. Bounds how long

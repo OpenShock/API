@@ -52,6 +52,9 @@ public sealed class ConnectionAuthorityRegistry
     /// <summary>How long a successful check stays good before time alone is a reason to check again.</summary>
     public TimeSpan Interval => _options.Value.Interval;
 
+    /// <summary><see cref="Interval"/> for live control connections, which are checked more often.</summary>
+    public TimeSpan LiveControlInterval => _options.Value.LiveControlInterval;
+
     /// <summary>How often the log of announced changes is read without being told to, see <see cref="AuthorityChangeSubscriber"/>.</summary>
     public TimeSpan CatchUpInterval => _options.Value.CatchUpInterval;
 
@@ -111,17 +114,19 @@ public sealed class ConnectionAuthorityRegistry
     }
 
     /// <summary>
-    /// Time as a reason to check again: connections whose last good check is older than <see cref="Interval"/> or
-    /// did not cover a change announced since, and connections whose grant has reached its expiry.
+    /// Time as a reason to check again: connections whose last good check is older than their interval or did
+    /// not cover a change announced since, and connections whose grant has reached its expiry.
     /// </summary>
     public void Sweep(DateTime now)
     {
         var interval = Interval;
+        var liveControlInterval = LiveControlInterval;
         foreach (var handle in _handles.Keys)
         {
             var expired = handle.Grant is { } grant && grant.IsExpired(now);
+            var maxAge = handle.Subject is LiveControlSubject ? liveControlInterval : interval;
 
-            if (expired || !handle.WasCheckedWithin(interval)) handle.RequestRefreshIfIdle();
+            if (expired || !handle.WasCheckedWithin(maxAge)) handle.RequestRefreshIfIdle();
         }
     }
 
