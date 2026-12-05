@@ -530,7 +530,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private Results.Union4<SharePermsAndLimits, Results.NotFound, NoPermission, ShockerPaused> CheckFramePermissions(Grant grant, Guid shocker, ControlType controlType)
     {
-        if (grant.Shockers is null || !grant.Shockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
+        if (!grant.Shockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
 
         if (shockerShare.Paused) return new ShockerPaused();
         if (!PermissionUtils.IsAllowed(controlType, true, shockerShare.PermsAndLimits)) return new NoPermission();

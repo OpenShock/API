@@ -29,13 +29,13 @@ public sealed class RedisPubService : IRedisPubService
     {
         try
         {
-            await Publish(RedisChannels.AuthorityChanged, AuthorityChangedMessage.From(change));
+            await Publish(RedisChannels.AuthorityChanged, change);
         }
         catch (Exception e)
         {
             // The change itself is already saved and the caller can do nothing about this. The connections it
             // affects find out at their next periodic check.
-            _logger.LogWarning(e, "Failed to announce a change in authority ({Kind} [{Id}]); open connections find out at their next check", change.Kind, change.Kind == AuthorityChangeKind.Session ? "session" : change.Id);
+            _logger.LogWarning(e, "Failed to announce a change in authority ({Change}); open connections find out at their next check", change);
         }
     }
 

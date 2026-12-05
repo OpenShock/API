@@ -33,7 +33,7 @@ public sealed class GrantResolverTests
 
         await Assert.That(grant).IsNotNull();
         await Assert.That(grant!.Token).IsNull();
-        var shocker = grant.Shockers![shockerId];
+        var shocker = grant.Shockers[shockerId];
         await Assert.That(shocker.Paused).IsFalse();
         await Assert.That(shocker.PermsAndLimits.Intensity).IsEqualTo((byte?)40);
         await Assert.That(shocker.PermsAndLimits.Sound).IsFalse();
@@ -58,7 +58,7 @@ public sealed class GrantResolverTests
 
         var grant = await Resolve(LiveControlBySession(recipient, deviceId, owner.Id));
 
-        await Assert.That(grant!.Shockers!.ContainsKey(notSharedShockerId)).IsFalse();
+        await Assert.That(grant!.Shockers.ContainsKey(notSharedShockerId)).IsFalse();
         var shocker = grant.Shockers[shockerId];
         await Assert.That(shocker.PermsAndLimits.Shock).IsFalse();
         await Assert.That(shocker.PermsAndLimits.Vibrate).IsTrue();
@@ -79,7 +79,7 @@ public sealed class GrantResolverTests
 
         var grant = await Resolve(LiveControlBySession(recipient, deviceId, owner.Id));
 
-        await Assert.That(grant!.Shockers![sharePaused].Paused).IsTrue();
+        await Assert.That(grant!.Shockers[sharePaused].Paused).IsTrue();
         await Assert.That(grant.Shockers[shockerPaused].Paused).IsTrue();
     }
 
@@ -95,7 +95,7 @@ public sealed class GrantResolverTests
         var grant = await Resolve(LiveControlBySession(recipient, deviceId, owner.Id));
 
         await Assert.That(grant).IsNotNull();
-        await Assert.That(grant!.Shockers!.Count).IsEqualTo(0);
+        await Assert.That(grant!.Shockers.Count).IsEqualTo(0);
     }
 
     // --- Live control: whether the connection may go on at all ---
@@ -229,7 +229,7 @@ public sealed class GrantResolverTests
         var grant = await Resolve(new SignalRSubject(new ApiTokenCredential(owner.Id, tokenId)));
 
         await Assert.That(grant).IsNotNull();
-        await Assert.That(grant!.Shockers).IsNull();
+        await Assert.That(grant!.Shockers.Count).IsEqualTo(0);
     }
 
     // --- The hub's own socket ---

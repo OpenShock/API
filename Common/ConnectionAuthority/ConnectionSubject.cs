@@ -43,10 +43,10 @@ public sealed record SignalRSubject(ConnectionCredential? Credential, PublicShar
 /// <param name="DeviceOwnerId">The owner of <paramref name="DeviceId"/>.</param>
 public sealed record LiveControlSubject(ConnectionCredential Credential, Guid DeviceId, Guid DeviceOwnerId) : ConnectionSubject
 {
-    public override bool IsAffectedBy(AuthorityChange change) => change.Kind switch
+    public override bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        AuthorityChangeKind.Device => change.Id == DeviceId,
-        AuthorityChangeKind.User => change.Id == DeviceOwnerId || Credential.IsAffectedBy(change),
+        DeviceChanged device => device.DeviceId == DeviceId,
+        UserChanged user => user.UserId == DeviceOwnerId || Credential.IsAffectedBy(change),
         _ => Credential.IsAffectedBy(change)
     };
 
@@ -59,10 +59,10 @@ public sealed record LiveControlSubject(ConnectionCredential Credential, Guid De
 /// <param name="HubToken">The token the hub authenticated with.</param>
 public sealed record HubSocketSubject(Guid DeviceId, Guid DeviceOwnerId, string HubToken) : ConnectionSubject
 {
-    public override bool IsAffectedBy(AuthorityChange change) => change.Kind switch
+    public override bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        AuthorityChangeKind.Device => change.Id == DeviceId,
-        AuthorityChangeKind.User => change.Id == DeviceOwnerId,
+        DeviceChanged device => device.DeviceId == DeviceId,
+        UserChanged user => user.UserId == DeviceOwnerId,
         _ => false
     };
 
@@ -73,11 +73,11 @@ public sealed record HubSocketSubject(Guid DeviceId, Guid DeviceOwnerId, string 
 /// <param name="UserId">The user the connection acts as.</param>
 public closed record ConnectionCredential(Guid UserId)
 {
-    public bool IsAffectedBy(AuthorityChange change) => change.Kind switch
+    public bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        AuthorityChangeKind.User => change.Id == UserId,
-        AuthorityChangeKind.Session => this is SessionCredential session && session.SessionId == change.SessionId,
-        AuthorityChangeKind.ApiToken => this is ApiTokenCredential token && token.TokenId == change.Id,
+        UserChanged user => user.UserId == UserId,
+        SessionChanged changed => this is SessionCredential session && session.SessionId == changed.SessionId,
+        ApiTokenChanged changed => this is ApiTokenCredential token && token.TokenId == changed.TokenId,
         _ => false
     };
 }
@@ -106,46 +106,12 @@ public sealed record ApiTokenCredential(Guid UserId, Guid TokenId) : ConnectionC
 /// <param name="PasswordStamp">The share's password stamp when the connection was let in, null when it had no password.</param>
 public sealed record PublicShareAccess(Guid PublicShareId, Guid OwnerId, Guid? PasswordStamp)
 {
-    public bool IsAffectedBy(AuthorityChange change) => change.Kind switch
+    public bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        AuthorityChangeKind.PublicShare => change.Id == PublicShareId,
-        AuthorityChangeKind.User => change.Id == OwnerId,
+        PublicShareChanged share => share.PublicShareId == PublicShareId,
+        UserChanged user => user.UserId == OwnerId,
         _ => false
     };
 
     public override string ToString() => $"public share [{PublicShareId}]";
-}
-
-/// <summary>The values travel over Redis between services, see <see cref="OpenShock.Common.Redis.PubSub.AuthorityChangedMessage"/>.</summary>
-public enum AuthorityChangeKind : byte
-{
-    /// <summary>An account was deactivated, deleted or otherwise may no longer be used.</summary>
-    User = 0,
-
-    /// <summary>A login session was deleted or expired. Identified by <see cref="AuthorityChange.SessionId"/>.</summary>
-    Session = 1,
-
-    /// <summary>An API token was edited, paused or deleted.</summary>
-    ApiToken = 2,
-
-    /// <summary>A hub was deleted or got a new token, or its shockers or the shares on them changed.</summary>
-    Device = 3,
-
-    /// <summary>Who may use a public share changed.</summary>
-    PublicShare = 4
-}
-
-/// <summary>
-/// Something a connection's authority can depend on has changed. Carries no detail on purpose: the affected
-/// connections look up what they may do now, so a change cannot be applied out of order or half-described.
-/// </summary>
-public readonly record struct AuthorityChange(AuthorityChangeKind Kind, Guid Id, string? SessionId = null)
-{
-    public static AuthorityChange User(Guid userId) => new(AuthorityChangeKind.User, userId);
-    public static AuthorityChange ApiToken(Guid tokenId) => new(AuthorityChangeKind.ApiToken, tokenId);
-    public static AuthorityChange Device(Guid deviceId) => new(AuthorityChangeKind.Device, deviceId);
-    public static AuthorityChange PublicShare(Guid publicShareId) => new(AuthorityChangeKind.PublicShare, publicShareId);
-
-    /// <param name="sessionId">The id the session is stored under, see <see cref="SessionIds.FromToken"/>.</param>
-    public static AuthorityChange Session(string sessionId) => new(AuthorityChangeKind.Session, Guid.Empty, sessionId);
 }

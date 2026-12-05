@@ -17,9 +17,9 @@ public sealed record Grant
     public TokenGrant? Token { get; init; }
 
     /// <summary>
-    /// The shockers a live control connection may control and how, by shocker id. Null for other connections.
+    /// The shockers a live control connection may control and how, by shocker id. Empty for other connections.
     /// </summary>
-    public FrozenDictionary<Guid, ShockerGrant>? Shockers { get; init; }
+    public FrozenDictionary<Guid, ShockerGrant> Shockers { get; init; } = FrozenDictionary<Guid, ShockerGrant>.Empty;
 
     /// <summary>When the grant ends on its own (a token or public share reaching its expiry), if it does.</summary>
     public DateTime? ExpiresAt { get; init; }

@@ -12,7 +12,7 @@ public static class RedisChannels
 
     /// <summary>
     /// Fired when something an open connection's authority can depend on changed: an account, a login session, an
-    /// API token, a hub or a public share. The payload is an <see cref="OpenShock.Common.Redis.PubSub.AuthorityChangedMessage"/>
+    /// API token, a hub or a public share. The payload is an <see cref="OpenShock.Common.ConnectionAuthority.AuthorityChange"/>
     /// naming what changed. Every instance holding long-lived connections listens and has the affected ones look
     /// up what they may do now.
     /// </summary>

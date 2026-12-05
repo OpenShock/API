@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Redis.PubSub;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.IntegrationTests.Shared;
 using StackExchange.Redis;
@@ -152,7 +151,7 @@ public sealed class DevicesTests
 
         await subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, (_, value) =>
         {
-            var change = MessagePackSerializer.Deserialize<AuthorityChangedMessage>((ReadOnlyMemory<byte>)value).ToChange();
+            var change = MessagePackSerializer.Deserialize<AuthorityChange>((ReadOnlyMemory<byte>)value);
             if (change == AuthorityChange.Device(deviceId)) announced.TrySetResult();
         });
         await subscriber.SubscribeAsync(RedisChannels.DeviceMessage(deviceId), (_, _) => Interlocked.Increment(ref reloads));

@@ -140,7 +140,7 @@ public sealed class ConnectionAuthorityRegistryTests
 
         var changed = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
         resolver.Resolve = _ => Task.FromResult<Grant?>(changed);
-        registry.Signal(new AuthorityChange(AuthorityChangeKind.ApiToken, tokenId));
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
         await Settle(affected);
 
         await Assert.That(affected.Grant).IsSameReferenceAs(changed);
@@ -156,8 +156,8 @@ public sealed class ConnectionAuthorityRegistryTests
         var (handle, _) = await registry.RegisterAsync(LiveControl(userId: userId), connection);
 
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);
-        registry.Signal(new AuthorityChange(AuthorityChangeKind.User, userId));
-        registry.Signal(new AuthorityChange(AuthorityChangeKind.User, userId));
+        registry.Signal(AuthorityChange.User(userId));
+        registry.Signal(AuthorityChange.User(userId));
         await Settle(handle);
 
         await Assert.That(handle.IsRevoked).IsTrue();
@@ -214,7 +214,7 @@ public sealed class ConnectionAuthorityRegistryTests
         await staleReadStarted.Task;
 
         // The change is committed and announced while the first look still holds what it read before.
-        registry.Signal(new AuthorityChange(AuthorityChangeKind.Device, deviceId));
+        registry.Signal(AuthorityChange.Device(deviceId));
         releaseStaleRead.SetResult();
         await first;
 

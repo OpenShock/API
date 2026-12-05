@@ -1,6 +1,5 @@
 using MessagePack;
 using OpenShock.Common.Redis;
-using OpenShock.Common.Redis.PubSub;
 using OpenShock.Common.Services.RedisPubSub;
 using StackExchange.Redis;
 
@@ -51,10 +50,10 @@ public sealed class AuthorityChangeSubscriber : IHostedService
     {
         if (!message.HasValue) return;
 
-        AuthorityChangedMessage change;
+        AuthorityChange change;
         try
         {
-            change = MessagePackSerializer.Deserialize<AuthorityChangedMessage>((ReadOnlyMemory<byte>)message);
+            change = MessagePackSerializer.Deserialize<AuthorityChange>((ReadOnlyMemory<byte>)message);
         }
         catch (Exception e)
         {
@@ -64,7 +63,7 @@ public sealed class AuthorityChangeSubscriber : IHostedService
             return;
         }
 
-        _registry.Signal(change.ToChange());
+        _registry.Signal(change);
     }
 
     private void HandleKeyExpired(RedisChannel _, RedisValue message)
