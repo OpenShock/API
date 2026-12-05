@@ -85,7 +85,7 @@ public enum AuthorityChangeKind : byte
     /// <summary>An API token was edited, paused or deleted.</summary>
     ApiToken = 2,
 
-    /// <summary>A hub, its shockers or the shares on them changed.</summary>
+    /// <summary>A hub was deleted or got a new token, or its shockers or the shares on them changed.</summary>
     Device = 3,
 
     /// <summary>Who may use a public share changed.</summary>

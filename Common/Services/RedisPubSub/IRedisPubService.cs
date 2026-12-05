@@ -7,7 +7,8 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public interface IRedisPubService
 {
     /// <summary>
-    /// Something about the device or its shockers updated
+    /// The hub's shockers changed. Tells the gateway holding the hub to load them again. Says nothing about who may
+    /// use the hub: that is <see cref="SendAuthorityChanged"/>.
     /// </summary>
     /// <param name="deviceId"></param>
     /// <returns></returns>
@@ -15,10 +16,14 @@ public interface IRedisPubService
 
     /// <summary>
     /// Something an open connection's authority can depend on changed: an account was deactivated or deleted, a
-    /// session deleted, an API token edited, paused or deleted, or access to a public share changed. Notifies every
-    /// instance so the affected connections look up what they may do now, and are closed if that is nothing.
-    /// Best-effort: a connection that misses it finds out at its next periodic check.
+    /// session deleted, an API token edited, paused or deleted, a hub, its shockers or the shares on them changed,
+    /// or access to a public share changed. Notifies every instance so the affected connections look up what they
+    /// may do now, and are closed if that is nothing.
     /// </summary>
+    /// <remarks>
+    /// Call it after the change is saved. Best-effort, and never throws: a failure to announce is logged, and a
+    /// connection that misses the message finds out at its next periodic check. Callers need no handling of their own.
+    /// </remarks>
     Task SendAuthorityChanged(AuthorityChange change);
 
     /// <summary>

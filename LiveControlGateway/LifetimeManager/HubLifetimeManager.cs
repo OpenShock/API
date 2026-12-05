@@ -2,7 +2,6 @@
 using System.Diagnostics.Metrics;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
-using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
@@ -32,7 +31,6 @@ public sealed class HubLifetimeManager
     private readonly GatewayMetrics _metrics;
     private readonly IBatchUpdateService _batchUpdateService;
     private readonly IHubContext<UserHub, IUserHub> _userHub;
-    private readonly ConnectionAuthorityRegistry _authorityRegistry;
     private readonly ILogger<HubLifetimeManager> _logger;
     
     /// <summary>
@@ -56,7 +54,6 @@ public sealed class HubLifetimeManager
     /// <param name="metrics"></param>
     /// <param name="batchUpdateService"></param>
     /// <param name="userHub"></param>
-    /// <param name="authorityRegistry"></param>
     /// <param name="meter"></param>
     public HubLifetimeManager(
         IDbContextFactory<OpenShockContext> dbContextFactory,
@@ -68,7 +65,6 @@ public sealed class HubLifetimeManager
         GatewayMetrics metrics,
         IBatchUpdateService batchUpdateService,
         IHubContext<UserHub, IUserHub> userHub,
-        ConnectionAuthorityRegistry authorityRegistry,
         [FromKeyedServices("OpenShock.Gateway.Meter")] Meter meter
     )
     {
@@ -80,7 +76,6 @@ public sealed class HubLifetimeManager
         _metrics = metrics;
         _batchUpdateService = batchUpdateService;
         _userHub = userHub;
-        _authorityRegistry = authorityRegistry;
 
         _logger = _loggerFactory.CreateLogger<HubLifetimeManager>();
         
@@ -218,7 +213,6 @@ public sealed class HubLifetimeManager
             _batchUpdateService,
             _userHub,
             _metrics,
-            _authorityRegistry,
             _loggerFactory.CreateLogger<HubLifetime>());
 
         return deviceLifetime;

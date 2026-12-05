@@ -18,7 +18,7 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// <see cref="ConnectionAuthoritySweeper"/> and <see cref="ConnectionHandle.EnsureFreshAsync"/>.</item>
 /// </list>
 /// Local to the process: every instance tracks its own connections and reacts to the same Redis messages.
-/// Lookups scan all connections, which is fine for how rarely authority changes.
+/// A change is matched against every connection, which is fine for how rarely authority changes.
 /// </remarks>
 public sealed class ConnectionAuthorityRegistry
 {

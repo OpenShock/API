@@ -15,10 +15,6 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// connection is down it hears nothing, so when the connection comes back every connection is treated as if a
 /// change had been announced for it. That leaves the periodic check to cover only a message lost on a healthy
 /// connection.
-/// <para>
-/// Hub changes are not handled here: a gateway already listens on each connected hub's own channel and signals
-/// from there, and no other service holds connections that depend on a hub.
-/// </para>
 /// </remarks>
 public sealed class AuthorityChangeSubscriber : IHostedService
 {

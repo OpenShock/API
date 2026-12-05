@@ -55,23 +55,6 @@ public sealed class AccountService : IAccountService
     private static string SeedTokenHash()
         => HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength));
 
-    /// <summary>
-    /// Tells every instance the account may no longer be used, so its open connections are closed. Swallows
-    /// failures: the change is already committed, the steps after it must still run, and a connection that
-    /// misses the message is caught by its next periodic check.
-    /// </summary>
-    private async Task NotifyAccountRevokedAsync(Guid userId)
-    {
-        try
-        {
-            await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to announce revoked access for user ID: [{Id}]; open connections close on their next check", userId);
-        }
-    }
-
     private async Task<bool> IsPrivilegedAsync(Guid userId, CancellationToken cancellationToken)
     {
         // Queries over the role_type[] column cannot be translated, so the roles are checked here.
@@ -130,12 +113,10 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
 
-        await NotifyAccountRevokedAsync(userId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
 
         // Remove all login sessions
         await _sessionService.DeleteSessionsByUserIdAsync(userId);
-
-        await RefreshOwnedDevicesAsync(userId, cancellationToken);
 
         return new Success();
     }
@@ -175,20 +156,12 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        await RefreshOwnedDevicesAsync(userId, cancellationToken);
-
         return new Success();
     }
 
     /// <inheritdoc />
     public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default)
         => _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == securityStamp, cancellationToken);
-
-    private async Task RefreshOwnedDevicesAsync(Guid userId, CancellationToken cancellationToken)
-    {
-        var deviceIds = await _db.Devices.Where(x => x.OwnerId == userId).Select(x => x.Id).ToArrayAsync(cancellationToken);
-        await Task.WhenAll(deviceIds.Select(_redisPubService.SendDeviceUpdate));
-    }
 
     /// <inheritdoc />
     public async Task<Union4<Success, CannotDeletePrivilegedAccount, Unauthorized, NotFound>> DeleteAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default)
@@ -220,7 +193,7 @@ public sealed class AccountService : IAccountService
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
-        await NotifyAccountRevokedAsync(userId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
 
         return new Success();
     }

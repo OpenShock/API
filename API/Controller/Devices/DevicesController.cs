@@ -7,6 +7,7 @@ using OpenShock.API.Models.Response;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
@@ -126,7 +127,7 @@ public sealed partial class DevicesController
         if (affected <= 0) throw new Exception("Failed to save regenerated token");
 
         // A hub still connected with the old token is closed by its gateway.
-        await redisPubService.SendDeviceUpdate(device.Id);
+        await redisPubService.SendAuthorityChanged(AuthorityChange.Device(device.Id));
 
         return Ok(device.Token);
     }
