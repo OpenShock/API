@@ -220,8 +220,7 @@ public sealed class HubLifetime : IAsyncDisposable
         try
         {
             ReadOnlyMemory<byte> memView = value;
-            message = MessagePackSerializer.Deserialize<DeviceMessage>(memView,
-                cancellationToken: cancellationToken);
+            message = MessagePackSerializer.Deserialize<DeviceMessage>(memView.Span);
         }
         catch (Exception e)
         {

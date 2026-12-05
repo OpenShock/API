@@ -1,5 +1,4 @@
 using MessagePack;
-using MessagePack.Resolvers;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis.PubSub;
@@ -12,13 +11,9 @@ namespace OpenShock.Common.Tests.Redis;
 /// </summary>
 public sealed class PubSubSerializationTests
 {
-    // Same resolver chain as OpenShockApplication sets as the default
-    private static readonly MessagePackSerializerOptions Options = MessagePackSerializerOptions.Standard.WithResolver(
-        CompositeResolver.Create(NativeGuidResolver.Instance, StandardResolver.Instance));
+    private static T FromHex<T>(string hex) => MessagePackSerializer.Deserialize<T>(Convert.FromHexString(hex));
 
-    private static T FromHex<T>(string hex) => MessagePackSerializer.Deserialize<T>(Convert.FromHexString(hex), Options);
-
-    private static string ToHex<T>(T value) => Convert.ToHexString(MessagePackSerializer.Serialize(value, Options));
+    private static string ToHex<T>(T value) => Convert.ToHexString(MessagePackSerializer.Serialize(value));
 
     private static readonly Guid FixedId = Guid.Parse("01234567-89ab-cdef-0123-456789abcdef");
     private static readonly string FixedIdHex = Convert.ToHexString(FixedId.ToByteArray());

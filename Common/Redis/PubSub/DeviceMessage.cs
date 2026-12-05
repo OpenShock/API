@@ -30,10 +30,11 @@ public sealed class DeviceMessage
     };
 }
 
-[Union(0, typeof(DeviceTriggerPayload))]
-[Union(1, typeof(DeviceTogglePayload))]
-[Union(2, typeof(DeviceControlPayload))]
-[Union(3, typeof(DeviceOtaInstallPayload))]
+[MessagePackObject]
+[UnionTag<DeviceTriggerPayload>(0)]
+[UnionTag<DeviceTogglePayload>(1)]
+[UnionTag<DeviceControlPayload>(2)]
+[UnionTag<DeviceOtaInstallPayload>(3)]
 public closed class DeviceMessagePayload;
 
 public enum DeviceTriggerType : byte
@@ -70,7 +71,7 @@ public sealed class DeviceControlPayload : DeviceMessagePayload
 [MessagePackObject]
 public sealed class ShockerControlCommand
 {
-    [Key(0)] public required Guid ShockerId { get; init; }
+    [Key(0), MessagePackFormatter(typeof(DotNetOptimizedFormatterFactory))] public required Guid ShockerId { get; init; }
     [Key(1)] public required ushort RfId { get; init; }
     [Key(2)] public required byte Intensity { get; init; }
     [Key(3)] public required ushort Duration { get; init; }
