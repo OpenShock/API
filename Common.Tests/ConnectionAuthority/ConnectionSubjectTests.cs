@@ -1,5 +1,6 @@
 using MessagePack;
 using OpenShock.Common.ConnectionAuthority;
+using OpenShock.Common.Constants;
 using OpenShock.Common.Redis.PubSub;
 
 namespace OpenShock.Common.Tests.ConnectionAuthority;
@@ -49,13 +50,17 @@ public sealed class ConnectionSubjectTests
     [Test]
     public async Task SessionChange_AffectsOnlyConnectionsOfThatSession()
     {
-        var session = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = User, SessionToken = "token", SessionId = "stored-id" };
+        var session = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = User, SessionToken = new string('t', AuthConstants.GeneratedTokenLength) };
+        var storedId = SessionIds.FromToken(session.SessionToken!);
 
-        await Assert.That(session.IsAffectedBy(AuthorityChange.Session("stored-id"))).IsTrue();
+        // A session is stored under the hash of its token, and that is what a change names.
+        await Assert.That(storedId).IsNotEqualTo(session.SessionToken);
+        await Assert.That(session.SessionId).IsEqualTo(storedId);
+        await Assert.That(session.IsAffectedBy(AuthorityChange.Session(storedId))).IsTrue();
         await Assert.That(session.IsAffectedBy(AuthorityChange.Session("another-id"))).IsFalse();
 
         // A token connection has no session, and a session change carries no id that could match anything else.
-        await Assert.That(Subject.IsAffectedBy(AuthorityChange.Session("stored-id"))).IsFalse();
+        await Assert.That(Subject.IsAffectedBy(AuthorityChange.Session(storedId))).IsFalse();
         await Assert.That(new ConnectionSubject { Kind = ConnectionKind.SignalR }.IsAffectedBy(new AuthorityChange(AuthorityChangeKind.Session, Guid.Empty))).IsFalse();
     }
 

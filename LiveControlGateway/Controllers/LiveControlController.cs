@@ -162,7 +162,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             UserId = _currentUser.Id,
             ApiTokenId = _tokenId,
             SessionToken = _sessionToken,
-            SessionId = _sessionToken is null ? null : SessionIds.FromToken(_sessionToken),
             DeviceId = id,
             DeviceOwnerId = ownerId
         }, this);
@@ -245,22 +244,12 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     }
 
     /// <summary>
-    /// The registry replaces <see cref="ConnectionHandle.Grant"/> as a whole and frames read it from there, so
-    /// there is nothing to apply here and no grant this connection cannot go on under.
-    /// </summary>
-    bool IAuthorizedConnection.TryApplyGrant(Grant grant) => true;
-
-    /// <summary>
     /// The session, token or account this connection depends on may no longer control. The registry has already
     /// marked it revoked, which drops every frame; this closes the socket.
     /// </summary>
-    async Task IAuthorizedConnection.CloseAsync()
-    {
-        // Not accepted yet when this happens while connecting; SendInitialData closes it then.
-        if (WebSocket is null) return;
+    Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
-        await ForceClose(WebSocketCloseStatus.PolicyViolation, "Authentication is no longer valid");
-    }
+    private const string AuthorityRevokedDescription = "Authentication is no longer valid";
 
     /// <summary>
     /// Post action context
@@ -283,7 +272,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         // Revoked after the precondition but before the socket was accepted, when there was nothing to close.
         if (Authority.IsRevoked)
         {
-            await ForceClose(WebSocketCloseStatus.PolicyViolation, "Authentication is no longer valid");
+            await CloseRevoked(AuthorityRevokedDescription);
             return;
         }
 
@@ -496,7 +485,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         {
             SharePermsAndLimits perms => ForwardFrame(frame, perms, grant.Token?.Limits),
             Results.NotFound => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerNotFound, LiveResponseType.ShockerNotFound),
-            LiveNotEnabled => RejectFrame(frame, GatewayMetrics.FrameOutcome.LiveNotEnabled, LiveResponseType.ShockerMissingLivePermission),
             NoPermission => RejectFrame(frame, GatewayMetrics.FrameOutcome.NoPermission, LiveResponseType.ShockerMissingPermission),
             ShockerPaused => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerPaused, LiveResponseType.ShockerPaused)
         });
@@ -546,7 +534,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         }
     }
 
-    private Results.Union5<SharePermsAndLimits, Results.NotFound, LiveNotEnabled, NoPermission, ShockerPaused> CheckFramePermissions(Grant grant, Guid shocker, ControlType controlType)
+    private Results.Union4<SharePermsAndLimits, Results.NotFound, NoPermission, ShockerPaused> CheckFramePermissions(Grant grant, Guid shocker, ControlType controlType)
     {
         if (grant.Shockers is null || !grant.Shockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
 
@@ -622,11 +610,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         await base.DisposeControllerAsync();
     }
 }
-
-/// <summary>
-/// Union case
-/// </summary>
-public sealed class LiveNotEnabled;
 
 /// <summary>
 /// Union case

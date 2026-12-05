@@ -91,15 +91,7 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
     /// </summary>
     private ConnectionHandle? _authority;
 
-    bool IAuthorizedConnection.TryApplyGrant(Grant grant) => true;
-
-    async Task IAuthorizedConnection.CloseAsync()
-    {
-        // Not accepted yet when this happens while connecting; the precondition refuses the connection then.
-        if (WebSocket is null) return;
-
-        await ForceClose(WebSocketCloseStatus.PolicyViolation, "Hub authentication is no longer valid");
-    }
+    Task IAuthorizedConnection.CloseAsync() => CloseRevoked("Hub authentication is no longer valid");
 
     /// <summary>
     /// Authentication context

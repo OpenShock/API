@@ -18,11 +18,11 @@ namespace OpenShock.Common.Hubs;
 /// lost; it never runs for an idle connection.
 /// </para>
 /// </remarks>
-public sealed class RevalidateAuthenticationHubFilter : IHubFilter
+public sealed class ConnectionAuthorityHubFilter : IHubFilter
 {
     private readonly HubConnectionAuthority _authority;
 
-    public RevalidateAuthenticationHubFilter(HubConnectionAuthority authority)
+    public ConnectionAuthorityHubFilter(HubConnectionAuthority authority)
     {
         _authority = authority;
     }

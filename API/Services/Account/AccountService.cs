@@ -60,7 +60,7 @@ public sealed class AccountService : IAccountService
     /// failures: the change is already committed, the steps after it must still run, and a connection that
     /// misses the message is caught by its next periodic check.
     /// </summary>
-    private async Task NotifyUserAuthRevokedAsync(Guid userId)
+    private async Task NotifyAccountRevokedAsync(Guid userId)
     {
         try
         {
@@ -130,7 +130,7 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await NotifyAccountRevokedAsync(userId);
 
         // Remove all login sessions
         await _sessionService.DeleteSessionsByUserIdAsync(userId);
@@ -220,7 +220,7 @@ public sealed class AccountService : IAccountService
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await NotifyAccountRevokedAsync(userId);
 
         return new Success();
     }

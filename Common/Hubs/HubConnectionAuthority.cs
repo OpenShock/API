@@ -68,8 +68,7 @@ public sealed class HubConnectionAuthority
             {
                 Kind = ConnectionKind.SignalR,
                 UserId = userId,
-                SessionToken = sessionToken,
-                SessionId = SessionIds.FromToken(sessionToken)
+                SessionToken = sessionToken
             };
         }
         else

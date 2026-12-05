@@ -168,7 +168,7 @@ public sealed class ConnectionAuthorityRegistryTests
     {
         var (registry, resolver) = Create();
         var connection = new FakeConnection();
-        var subject = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), SessionToken = "token", SessionId = "session-a" };
+        var subject = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), SessionToken = "session-a" };
         var (handle, _) = await registry.RegisterAsync(subject, connection);
 
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);

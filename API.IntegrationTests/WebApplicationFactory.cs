@@ -27,8 +27,8 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
     public required RedisFixture Redis { get; init; }
 
-    /// <summary>How long an open hub connection can go on after its session or API token was revoked, in tests.</summary>
-    public static readonly TimeSpan HubRevalidationInterval = TimeSpan.FromSeconds(1);
+    /// <summary>How long an open connection can go on after a change to its authority that was never announced, in tests.</summary>
+    public static readonly TimeSpan ConnectionCheckInterval = TimeSpan.FromSeconds(1);
 
     protected override void ConfigureClient(HttpClient client)
     {
@@ -113,7 +113,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
 
             // Hub connections re-check their session or API token at most once per interval. Kept short so
             // the tests that revoke one do not have to wait out the production interval.
-            services.Configure<ConnectionAuthorityOptions>(options => options.Interval = HubRevalidationInterval);
+            services.Configure<ConnectionAuthorityOptions>(options => options.Interval = ConnectionCheckInterval);
         });
     }
 }

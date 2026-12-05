@@ -27,10 +27,18 @@ public sealed record ConnectionSubject
     public Guid? UserId { get; init; }
 
     /// <summary>The session token the connection authenticated with, if it used a session.</summary>
-    public string? SessionToken { get; init; }
+    public string? SessionToken
+    {
+        get;
+        init
+        {
+            field = value;
+            SessionId = value is null ? null : SessionIds.FromToken(value);
+        }
+    }
 
-    /// <summary>The id the session is stored under, see <see cref="SessionIds.FromToken"/>.</summary>
-    public string? SessionId { get; init; }
+    /// <summary>The id the session of <see cref="SessionToken"/> is stored under, which is what a session change names.</summary>
+    public string? SessionId { get; private init; }
 
     /// <summary>The API token the connection authenticated with, if it used one.</summary>
     public Guid? ApiTokenId { get; init; }

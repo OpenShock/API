@@ -170,7 +170,7 @@ public sealed class SignalRUserHubTests
         await using var connection = await ConnectAsync(null, null, $"/1/hubs/share/link/{shareId}?name=Guest");
 
         await connection.InvokeAsync("Control", Array.Empty<Control>());
-        await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
         await connection.InvokeAsync("Control", Array.Empty<Control>());
 
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
@@ -315,7 +315,7 @@ public sealed class SignalRUserHubTests
     {
         // The connection was checked moments ago and that result is kept for the interval, so the
         // revocation only reaches it on the first call after that.
-        await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
 
         // Still open here, so it is the periodic check below that ends it, not a revocation message.
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);

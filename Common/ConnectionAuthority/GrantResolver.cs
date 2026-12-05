@@ -69,11 +69,8 @@ public sealed class GrantResolver : IGrantResolver
             // its password was not set or changed since the visitor got in.
             var passwordStamp = subject.PublicSharePasswordStamp;
             var share = await _db.PublicShares
-                .Where(x =>
-                    x.Id == publicShareId &&
-                    (x.ExpiresAt == null || x.ExpiresAt > now) &&
-                    x.Owner.UserDeactivation == null &&
-                    x.PasswordStamp == passwordStamp)
+                .Where(x => x.Id == publicShareId && x.PasswordStamp == passwordStamp)
+                .OpenToVisitors(now)
                 .Select(x => new { x.ExpiresAt })
                 .FirstOrDefaultAsync(cancellationToken);
             if (share is null) return null;

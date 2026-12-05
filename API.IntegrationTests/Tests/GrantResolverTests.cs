@@ -291,7 +291,6 @@ public sealed class GrantResolverTests
         Kind = ConnectionKind.LiveControl,
         UserId = user.Id,
         SessionToken = user.SessionToken,
-        SessionId = SessionIds.FromToken(user.SessionToken),
         DeviceId = deviceId,
         DeviceOwnerId = ownerId
     };

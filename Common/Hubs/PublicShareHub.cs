@@ -68,7 +68,8 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         }
 
         var share = await _db.PublicShares
-            .Where(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow) && x.Owner.UserDeactivation == null)
+            .Where(x => x.Id == id)
+            .OpenToVisitors(DateTime.UtcNow)
             .Select(x => new { x.OwnerId, HasPassword = x.PasswordHash != null, x.PasswordStamp })
             .FirstOrDefaultAsync();
         if (share is null)

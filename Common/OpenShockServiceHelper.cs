@@ -439,9 +439,9 @@ public static class OpenShockServiceHelper
     {
         services.AddOpenShockConnectionAuthority();
         services.AddSingleton<OpenShock.Common.Hubs.HubConnectionAuthority>();
-        services.AddSingleton<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>();
+        services.AddSingleton<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>();
 
-        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>(options))
+        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>(options))
             .AddOpenShockStackExchangeRedis(options => { options.Configuration = redisConfig; })
             .AddJsonProtocol(options =>
             {
