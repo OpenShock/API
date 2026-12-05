@@ -77,6 +77,8 @@ public static class OpenShockServiceHelper
         services.AddSingleton<IConnectionMultiplexer>(ConnectionMultiplexer.Connect(options));
         services.AddSingleton<IRedisConnectionProvider, RedisConnectionProvider>(serviceProvider =>
             new RedisConnectionProvider(serviceProvider.GetRequiredService<IConnectionMultiplexer>()));
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.IAuthorityChangeLog, OpenShock.Common.ConnectionAuthority.RedisAuthorityChangeLog>();
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.AuthorityChangeAnnouncer>();
         services.AddSingleton<IRedisPubService, RedisPubService>();
 
         // Readiness for the store we just registered. IsConnected alone flips late while the
@@ -419,14 +421,34 @@ public static class OpenShockServiceHelper
         return services;
     }
 
+    /// <summary>
+    /// What keeps long-lived connections (hub connections, live control and hub sockets) from outliving the
+    /// session, token, share or account they depend on.
+    /// </summary>
+    public static IServiceCollection AddOpenShockConnectionAuthority(this IServiceCollection services)
+    {
+        services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>()
+            .BindConfiguration(OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName)
+            .Validate(options => options.Interval > TimeSpan.Zero && options.LiveControlInterval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero && options.CloseAfterLogUnreachable >= TimeSpan.Zero && options.CloseAfterChangeUnchecked >= TimeSpan.Zero,
+                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval, LiveControlInterval and CatchUpInterval must be greater than zero, and CloseAfterLogUnreachable and CloseAfterChangeUnchecked not negative.")
+            .ValidateOnStart();
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityRegistry>();
+        services.AddScoped<OpenShock.Common.ConnectionAuthority.IGrantResolver, OpenShock.Common.ConnectionAuthority.GrantResolver>();
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.AuthorityChangeReader>();
+        services.AddHostedService<OpenShock.Common.ConnectionAuthority.AuthorityChangeSubscriber>();
+        services.AddHostedService<OpenShock.Common.ConnectionAuthority.ConnectionAuthoritySweeper>();
+
+        return services;
+    }
+
     public static IServiceCollection AddOpenShockSignalR(this IServiceCollection services,
         ConfigurationOptions redisConfig)
     {
-        services.AddOptions<OpenShock.Common.Hubs.HubRevalidationOptions>();
-        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionTracker>();
-        services.AddSingleton<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>();
+        services.AddOpenShockConnectionAuthority();
+        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionAuthority>();
+        services.AddSingleton<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>();
 
-        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>(options))
+        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>(options))
             .AddOpenShockStackExchangeRedis(options => { options.Configuration = redisConfig; })
             .AddJsonProtocol(options =>
             {

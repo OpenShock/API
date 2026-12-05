@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
@@ -17,11 +18,10 @@ using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Utils;
 using OpenShock.Common.Websocket;
 using OpenShock.Internal.Common.Constants;
+using OpenShock.Internal.Common.Errors;
 using OpenShock.Internal.Common.Utils;
 using OpenShock.LiveControlGateway.LifetimeManager;
 using OpenShock.LiveControlGateway.Metrics;
-using OpenShock.LiveControlGateway.Models;
-using OpenShock.LiveControlGateway.PubSub;
 using JsonOptions = OpenShock.Common.JsonSerialization.JsonOptions;
 using Results = OpenShock.Common.Results;
 using Timer = System.Timers.Timer;
@@ -37,11 +37,11 @@ namespace OpenShock.LiveControlGateway.Controllers;
 [Authorize(AuthenticationSchemes = OpenShockAuthSchemes.UserSessionApiTokenCombo)]
 [TokenPermission(PermissionType.Shockers_Use)]
 public sealed class LiveControlController : WebsocketBaseController<LiveControlResponse<LiveResponseType>>,
-    IActionFilter
+    IActionFilter, IAuthorizedConnection
 {
     private readonly HubLifetimeManager _hubLifetimeManager;
     private readonly IDbContextFactory<OpenShockContext> _dbContextFactory;
-    private readonly ApiTokenUpdateSubscriber _tokenUpdateSubscriber;
+    private readonly ConnectionAuthorityRegistry _authorityRegistry;
     private readonly ILogger<LiveControlController> _logger;
     private readonly GatewayMetrics _metrics;
 
@@ -51,28 +51,27 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     private ControlLogSender _logSender = null!;
 
     /// <summary>
-    /// Id of the API token used to authenticate, if any. Null when authenticated via a user session.
+    /// What the connection authenticated with: the API token or the session.
     /// </summary>
-    private Guid? _tokenId;
+    private ConnectionCredential? _credential;
 
     /// <summary>
-    /// Shocker control scoping carried by the API token used to authenticate, if any.
-    /// Null when authenticated via a user session (no token limits apply).
+    /// This connection in the <see cref="ConnectionAuthorityRegistry"/>, which keeps what it may do current: the
+    /// token's pause state and limits and the shockers it may control. It also closes the connection once the
+    /// session, token or account it depends on may no longer control. Set before the socket is accepted.
     /// </summary>
-    private ApiTokenControlLimits? _tokenLimits;
+    private ConnectionHandle? _authority;
 
-    /// <summary>
-    /// When true, the authenticating API token is paused (or was revoked) and may not send any control frames.
-    /// </summary>
-    private bool _tokenPaused;
+    private const string AuthorityRevokedDescription = "Authentication is no longer valid";
+
+    private ConnectionHandle Authority =>
+        _authority ?? throw new InvalidOperationException("Connection authority is null but was accessed");
 
     /// <summary>
     /// ID of the connected hub
     /// </summary>
     public Guid? HubId { get; private set; }
 
-    private Device? _device;
-    private Dictionary<Guid, LiveShockerPermission> _sharedShockers = new();
     private byte _tps = 10;
     private long _pingTimestamp = Stopwatch.GetTimestamp();
     private ushort _latencyMs;
@@ -84,7 +83,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// <summary>
     /// Connection Id for this connection, unique and random per connection
     /// </summary>
-    public Guid ConnectionId => Guid.CreateVersion7();
+    public Guid ConnectionId { get; } = Guid.CreateVersion7();
 
     private readonly Timer _pingTimer = new(PingInterval);
 
@@ -93,14 +92,14 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// </summary>
     /// <param name="logger"></param>
     /// <param name="dbContextFactory"></param>
-    /// <param name="tokenUpdateSubscriber"></param>
+    /// <param name="authorityRegistry"></param>
     /// <param name="hubLifetimeManager"></param>
     /// <param name="metrics"></param>
-    public LiveControlController(HubLifetimeManager hubLifetimeManager, IDbContextFactory<OpenShockContext> dbContextFactory, ApiTokenUpdateSubscriber tokenUpdateSubscriber, GatewayMetrics metrics, ILogger<LiveControlController> logger) : base(logger)
+    public LiveControlController(HubLifetimeManager hubLifetimeManager, IDbContextFactory<OpenShockContext> dbContextFactory, ConnectionAuthorityRegistry authorityRegistry, GatewayMetrics metrics, ILogger<LiveControlController> logger) : base(logger)
     {
         _hubLifetimeManager = hubLifetimeManager;
         _dbContextFactory = dbContextFactory;
-        _tokenUpdateSubscriber = tokenUpdateSubscriber;
+        _authorityRegistry = authorityRegistry;
         _metrics = metrics;
         _logger = logger;
         
@@ -125,57 +124,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     }
 
     /// <summary>
-    /// Update all shockers permissions for this user on this hub
-    /// </summary>
-    /// <param name="db"></param>
-    [NonAction]
-    public async Task UpdatePermissions(OpenShockContext db)
-    {
-        Logger.LogDebug("Updating shared permissions for hub [{HubId}] for user [{User}]", Id,
-            _currentUser.Id);
-
-        if (_device!.OwnerId == _currentUser.Id)
-        {
-            Logger.LogTrace("User is owner of hub");
-            _sharedShockers = await db.Shockers.Where(x => x.DeviceId == Id && x.Device.Owner.UserDeactivation == null).ToDictionaryAsync(x => x.Id, x =>
-                new LiveShockerPermission
-                {
-                    Paused = x.IsPaused,
-                    PermsAndLimits = new SharePermsAndLimits
-                    {
-                        Shock = x.AllowShock,
-                        Vibrate = x.AllowVibrate,
-                        Sound = x.AllowSound,
-                        Duration = x.MaxDuration,
-                        Intensity = x.MaxIntensity,
-                        Live = x.AllowLiveControl
-                    }
-                });
-            return;
-        }
-
-        _sharedShockers = await db.UserShares
-            .Where(x => x.Shocker.DeviceId == Id && x.SharedWithUserId == _currentUser.Id && x.Shocker.Device.Owner.UserDeactivation == null)
-            .Select(x => new
-            {
-                x.ShockerId,
-                Lsp = new LiveShockerPermission
-                {
-                    Paused = x.Shocker.IsPaused || x.IsPaused,
-                    PermsAndLimits = new SharePermsAndLimits
-                    {
-                        Sound = x.AllowSound && x.Shocker.AllowSound,
-                        Vibrate = x.AllowVibrate && x.Shocker.AllowVibrate,
-                        Shock = x.AllowShock && x.Shocker.AllowShock,
-                        Duration = ControlLimitUtils.MinCap(x.MaxDuration, x.Shocker.MaxDuration),
-                        Intensity = ControlLimitUtils.MinCap(x.MaxIntensity, x.Shocker.MaxIntensity),
-                        Live = x.AllowLiveControl && x.Shocker.AllowLiveControl
-                    }
-                }
-            }).ToDictionaryAsync(x => x.ShockerId, x => x.Lsp);
-    }
-
-    /// <summary>
     /// We get the id from the route, check if its valid, check if the user has access to the shocker / hub
     /// </summary>
     /// <returns></returns>
@@ -188,20 +136,37 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         HubId = id;
 
+        Guid? ownerId;
         await using (var db = await _dbContextFactory.CreateDbContextAsync())
         {
-            var hubExistsAndYouHaveAccess = await db.Devices.AnyAsync(x =>
-                x.Id == HubId && x.Owner.UserDeactivation == null && (x.OwnerId == _currentUser.Id || x.Shockers.Any(y =>
-                    y.UserShares.Any(z => z.SharedWithUserId == _currentUser.Id && z.AllowLiveControl))));
+            ownerId = await db.Devices
+                .Where(x => x.Id == HubId && x.Owner.UserDeactivation == null && (x.OwnerId == _currentUser.Id || x.Shockers.Any(y =>
+                    y.UserShares.Any(z => z.SharedWithUserId == _currentUser.Id && z.AllowLiveControl))))
+                .Select(x => (Guid?)x.OwnerId)
+                .FirstOrDefaultAsync();
+        }
 
-            if (!hubExistsAndYouHaveAccess)
-            {
-                return WebsocketError.WebsocketLiveControlHubNotFound;
-            }
+        if (ownerId is null)
+        {
+            return WebsocketError.WebsocketLiveControlHubNotFound;
+        }
 
-            _device = await db.Devices.FirstOrDefaultAsync(x => x.Id == HubId);
+        // From here on a change to the session, token, account or shares reaches this connection. Registering also
+        // reads what it may do for the first time, which covers a change made since it authenticated.
+        if (_credential is null) return AuthResultError.UnknownError;
 
-            await UpdatePermissions(db);
+        var (authority, authorityResult) = await _authorityRegistry.RegisterAsync(
+            new LiveControlSubject(_credential, id, ownerId.Value), this);
+        _authority = authority;
+
+        switch (authorityResult)
+        {
+            case RefreshResult.Revoked:
+                // The hub and the caller's access to it were just read above, so what did not hold up is what
+                // the caller authenticated with.
+                return _credential is ApiTokenCredential ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
+            case RefreshResult.Failed:
+                return ExceptionError.Exception;
         }
 
         if (HttpContext.Request.Query.TryGetValue("tps", out var requestedTps))
@@ -264,25 +229,19 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         // Session auth carries no such limits.
         if (GetOptionalItem<ApiToken>() is { } apiToken)
         {
-            _tokenId = apiToken.Id;
-            _tokenPaused = apiToken.ShockerControlPaused;
-            _tokenLimits = ApiTokenControlLimits.FromToken(apiToken);
+            _credential = new ApiTokenCredential(_currentUser.Id, apiToken.Id);
+        }
+        else if (HttpContext.TryGetUserSessionToken(out var sessionToken))
+        {
+            _credential = new SessionCredential(_currentUser.Id, sessionToken);
         }
     }
 
-
     /// <summary>
-    /// Apply refreshed API token limits to this connection, pushed by the <see cref="ApiTokenUpdateSubscriber"/>
-    /// when the token changed or was revoked. A revoked/expired token arrives as paused with no limits.
+    /// The session, token or account this connection depends on may no longer control. The registry has already
+    /// marked it revoked, which drops every frame; this closes the socket.
     /// </summary>
-    /// <param name="paused"></param>
-    /// <param name="limits"></param>
-    [NonAction]
-    public void ApplyTokenLimits(bool paused, ApiTokenControlLimits? limits)
-    {
-        _tokenPaused = paused;
-        _tokenLimits = limits;
-    }
+    Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
     /// <summary>
     /// Post action context
@@ -302,10 +261,12 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         Logger.LogDebug("Starting ping timer...");
         _pingTimer.Start();
 
-        // When authenticated via an API token, register for live updates to its limits/pause state (or revocation)
-        // so changes take effect on this connection without reconnecting.
-        if (_tokenId is { } tokenId)
-            await _tokenUpdateSubscriber.Register(this, tokenId);
+        // Revoked after the precondition but before the socket was accepted, when there was nothing to close.
+        if (Authority.IsRevoked)
+        {
+            await CloseRevoked(AuthorityRevokedDescription);
+            return;
+        }
 
         await QueueMessage(new LiveControlResponse<LiveResponseType>
         {
@@ -327,7 +288,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     {
         var message = await JsonWebSocketUtils.ReceiveFullMessageAsyncNonAlloc<BaseRequest<LiveRequestType>>(
             WebSocket!,
-            LinkedToken
+            cancellationToken
             );
 
         switch (message)
@@ -484,8 +445,25 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private async Task ProcessFrameInternal(ClientLiveFrame frame)
     {
+        // The socket is being closed because what it depends on was revoked.
+        var authority = Authority;
+        if (authority.IsRevoked) return;
+
+        // Read once: everything below is decided from this one grant even if it is replaced meanwhile. There is
+        // none while a change announced for this connection has not been checked yet, so a pause or a lost share
+        // stops control even when it cannot be looked up right now.
+        var grant = authority.Grant;
+        if (grant is null) return;
+
+        // An expired token may not control, even though nothing announces the expiry. Looking again closes the socket.
+        if (grant.IsExpired(DateTime.UtcNow))
+        {
+            authority.RequestRefresh();
+            return;
+        }
+
         // A paused API token may not send any control, mirroring the /shockers/control endpoint.
-        if (_tokenPaused)
+        if (grant.Token is { Paused: true })
         {
             _metrics.Frame(GatewayMetrics.FrameOutcome.TokenPaused, frame.Type);
             await QueueMessage(new LiveControlResponse<LiveResponseType>
@@ -496,12 +474,11 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             return;
         }
 
-        var permCheck = CheckFramePermissions(frame.Shocker, frame.Type);
+        var permCheck = CheckFramePermissions(grant, frame.Shocker, frame.Type);
         await (permCheck switch
         {
-            SharePermsAndLimits perms => ForwardFrame(frame, perms),
+            SharePermsAndLimits perms => ForwardFrame(frame, perms, grant.Token?.Limits),
             Results.NotFound => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerNotFound, LiveResponseType.ShockerNotFound),
-            LiveNotEnabled => RejectFrame(frame, GatewayMetrics.FrameOutcome.LiveNotEnabled, LiveResponseType.ShockerMissingLivePermission),
             NoPermission => RejectFrame(frame, GatewayMetrics.FrameOutcome.NoPermission, LiveResponseType.ShockerMissingPermission),
             ShockerPaused => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerPaused, LiveResponseType.ShockerPaused)
         });
@@ -516,10 +493,10 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         });
     }
 
-    private async Task ForwardFrame(ClientLiveFrame frame, SharePermsAndLimits perms)
+    private async Task ForwardFrame(ClientLiveFrame frame, SharePermsAndLimits perms, ApiTokenControlLimits? tokenLimits)
     {
         // Apply the token's intensity scoping first (if any), then clamp to the shocker and share limits.
-        var scopedIntensity = _tokenLimits?.ApplyIntensity(frame.Intensity) ?? frame.Intensity;
+        var scopedIntensity = tokenLimits?.ApplyIntensity(frame.Intensity) ?? frame.Intensity;
         var intensity = ControlLimitUtils.ClampIntensity(scopedIntensity, perms.Intensity);
 
         var result = HubLifetime.ReceiveFrame(frame.Shocker, _logSender, frame.Type, intensity, _tps);
@@ -551,9 +528,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         }
     }
 
-    private Results.Union5<SharePermsAndLimits, Results.NotFound, LiveNotEnabled, NoPermission, ShockerPaused> CheckFramePermissions(Guid shocker, ControlType controlType)
+    private Results.Union4<SharePermsAndLimits, Results.NotFound, NoPermission, ShockerPaused> CheckFramePermissions(Grant grant, Guid shocker, ControlType controlType)
     {
-        if (!_sharedShockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
+        if (!grant.Shockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
 
         if (shockerShare.Paused) return new ShockerPaused();
         if (!PermissionUtils.IsAllowed(controlType, true, shockerShare.PermsAndLimits)) return new NoPermission();
@@ -568,6 +545,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     private async Task SendPing()
     {
         if (WebSocket is not { State: WebSocketState.Open }) return;
+
+        if (_authority is not { IsRevoked: false }) return;
 
         if (Logger.IsEnabled(LogLevel.Debug))
             Logger.LogDebug("Sending ping to live control user [{UserId}] for hub [{HubId}]", _currentUser.Id,
@@ -620,26 +599,11 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         Logger.LogTrace("Disposing controller timer");
         _pingTimer.Dispose();
 
-        if (_tokenId is { } tokenId)
-        {
-            try
-            {
-                await _tokenUpdateSubscriber.Unregister(this, tokenId);
-            }
-            catch (Exception e)
-            {
-                Logger.LogDebug(e, "Error unregistering from api token updates");
-            }
-        }
+        _authority?.Dispose();
 
         await base.DisposeControllerAsync();
     }
 }
-
-/// <summary>
-/// Union case
-/// </summary>
-public sealed class LiveNotEnabled;
 
 /// <summary>
 /// Union case

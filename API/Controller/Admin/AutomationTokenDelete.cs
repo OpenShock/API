@@ -2,9 +2,12 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.Audit;
+using OpenShock.Common.Services.RedisPubSub;
+using OpenShock.Common.Services.Session;
 
 namespace OpenShock.API.Controller.Admin;
 
@@ -22,6 +25,8 @@ public sealed partial class AdminController
     public async Task<IActionResult> DeleteAutomationToken(
         [FromRoute] Guid id,
         [FromServices] IAuditService auditService,
+        [FromServices] IRedisPubService redisPubService,
+        [FromServices] ISessionService sessionService,
         CancellationToken ct)
     {
         PedanticallyEnsureAdmin();
@@ -69,6 +74,19 @@ public sealed partial class AdminController
             _logger.LogInformation(
                 "Deleted account {UserId} together with automation token {AutomationTokenId}",
                 userId, token.Id);
+
+            // Closes what the account still had open.
+            await redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
+
+            try
+            {
+                await sessionService.DeleteSessionsByUserIdAsync(userId);
+            }
+            catch (Exception e)
+            {
+                // The account is gone, so its sessions can no longer be used; they only take up room until they expire.
+                _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
         }
 
         return Ok();

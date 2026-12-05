@@ -6,8 +6,10 @@ using OpenShock.API.Models.Response;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
@@ -29,7 +31,7 @@ public sealed partial class ShareLinksController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // PublicShareExpiryDateInPast, SlugInvalid
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // SlugTaken
-    public async Task<IActionResult> EditPublicShare([FromRoute] Guid publicShareId, [FromBody] PublicShareEdit body, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
+    public async Task<IActionResult> EditPublicShare([FromRoute] Guid publicShareId, [FromBody] PublicShareEdit body, [FromServices] IDeviceUpdateService deviceUpdateService, [FromServices] IRedisPubService redisPubService, CancellationToken cancellationToken)
     {
         if (body.ExpiresOn <= DateTime.UtcNow) return Problem(PublicShareError.PublicShareExpiryDateInPast);
 
@@ -51,6 +53,10 @@ public sealed partial class ShareLinksController
         {
             return Problem(PublicShareError.SlugTaken);
         }
+
+        // When the share ends may have moved, and open connections to it hold the old time. Before the push to
+        // them, which can fail: announcing cannot.
+        await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
         return Ok(OwnPublicShareResponse.GetFromEf(share));

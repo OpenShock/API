@@ -1,4 +1,5 @@
 ﻿using MessagePack;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Models;
 using OpenShock.Common.Redis.PubSub;
 using StackExchange.Redis;
@@ -8,10 +9,12 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public sealed class RedisPubService : IRedisPubService
 {
     private readonly ISubscriber _subscriber;
+    private readonly AuthorityChangeAnnouncer _authorityChanges;
 
-    public RedisPubService(IConnectionMultiplexer connectionMultiplexer)
+    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, AuthorityChangeAnnouncer authorityChanges)
     {
         _subscriber = connectionMultiplexer.GetSubscriber();
+        _authorityChanges = authorityChanges;
     }
 
     private Task<long> Publish<T>(RedisChannel channel, T msg) => _subscriber.PublishAsync(channel, (RedisValue)new ReadOnlyMemory<byte>(MessagePackSerializer.Serialize(msg)));
@@ -22,26 +25,7 @@ public sealed class RedisPubService : IRedisPubService
         return PublishMessage(deviceId, DeviceMessage.Create(DeviceTriggerType.DeviceInfoUpdated));
     }
 
-    public Task SendApiTokenUpdate(Guid tokenId)
-    {
-        // The channel is already scoped to the token, so the message itself carries no payload.
-        return _subscriber.PublishAsync(RedisChannels.ApiTokenUpdate(tokenId), RedisValue.EmptyString);
-    }
-
-    public Task SendSessionRevoked(string sessionId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.SessionRevoked, sessionId);
-    }
-
-    public Task SendUserAuthRevoked(Guid userId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.UserAuthRevoked, userId.ToString());
-    }
-
-    public Task SendPublicShareAccessRevoked(Guid publicShareId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.PublicShareAccessRevoked, publicShareId.ToString());
-    }
+    public Task SendAuthorityChanged(AuthorityChange change) => _authorityChanges.AnnounceAsync(change);
 
     public Task SendEmailOutboxPending()
     {

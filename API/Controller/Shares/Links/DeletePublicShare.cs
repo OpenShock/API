@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
@@ -38,8 +39,9 @@ public sealed partial class ShareLinksController
 
         if (result <= 0) return Problem(PublicShareError.PublicShareNotFound);
 
+        // Before the push to the connections on it, which can fail: announcing cannot.
+        await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
         await deviceUpdateService.UpdatePublicShare(publicShareId);
-        await redisPubService.SendPublicShareAccessRevoked(publicShareId);
         return LegacyEmptyOk("Deleted public share");
     }
 }
