@@ -6,6 +6,7 @@ using FlatSharp;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using OpenShock.Common.Authentication;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
@@ -28,7 +29,7 @@ namespace OpenShock.LiveControlGateway.Controllers;
 /// </summary>
 /// <typeparam name="TIn">The type we are receiving / deserializing</typeparam>
 /// <typeparam name="TOut">The type we are sending out / serializing</typeparam>
-public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseController<TIn, TOut>, IHubController, IActionFilter where TIn : class, IFlatBufferSerializable where TOut : class, IFlatBufferSerializable
+public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseController<TIn, TOut>, IHubController, IActionFilter, IAuthorizedConnection where TIn : class, IFlatBufferSerializable where TOut : class, IFlatBufferSerializable
 {
     /// <summary>
     /// The current hub
@@ -78,7 +79,19 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         var identity = User.GetOpenShockHubIdentity();
         CurrentHubId = identity.GetClaimValueAsGuid(OpenShockAuthClaims.HubId);
         CurrentHubOwnerId = identity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier);
+        if (HttpContext.TryGetHubTokenFromHeader(out var hubToken)) _hubToken = hubToken;
     }
+
+    /// <summary>The token this hub authenticated with: it may stay connected only while that is still its token.</summary>
+    private string? _hubToken;
+
+    /// <summary>
+    /// This socket in the <see cref="ConnectionAuthorityRegistry"/>, which closes it once the hub is deleted, its
+    /// token regenerated or its owner deactivated.
+    /// </summary>
+    private ConnectionHandle? _authority;
+
+    Task IAuthorizedConnection.CloseAsync() => CloseRevoked("Hub authentication is no longer valid");
 
     /// <summary>
     /// Authentication context
@@ -150,7 +163,31 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         // Resolved before the lifetime is added, so the connect attempt metric already carries it.
         IpInfo = ServiceProvider.GetRequiredService<IIpEnrichmentService>().Enrich(HttpContext.GetRemoteIP());
 
+        // From here on a change to the hub or its owner reaches this socket. Registering also checks it once,
+        // which covers a change made since it authenticated. Done before the lifetime exists, so a refused hub
+        // leaves nothing behind.
+        var (authority, authorityResult) = await ServiceProvider.GetRequiredService<ConnectionAuthorityRegistry>().RegisterAsync(
+            new ConnectionSubject
+            {
+                Kind = ConnectionKind.HubSocket,
+                DeviceId = CurrentHubId,
+                DeviceOwnerId = CurrentHubOwnerId,
+                HubToken = _hubToken
+            }, this);
+        _authority = authority;
+
+        switch (authorityResult)
+        {
+            case RefreshResult.Revoked:
+                return AuthResultError.TokenInvalid;
+            case RefreshResult.Failed:
+                return ExceptionError.Exception;
+        }
+
         var hubLifetimeResult = await _hubLifetimeManager.TryAddDeviceConnection(5, this, LinkedToken);
+
+        // Revoked while the lifetime was being set up, when there was no open socket to close.
+        if (authority.IsRevoked) return AuthResultError.TokenInvalid;
 
         switch (hubLifetimeResult)
         {
@@ -276,6 +313,7 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
     {
         Logger.LogTrace("Disposing controller timer");
         _keepAliveTimeoutTimer.Dispose();
+        _authority?.Dispose();
         return base.DisposeControllerAsync();
     }
 

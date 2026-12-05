@@ -349,6 +349,15 @@ public abstract class WebsocketBaseController<T> : OpenShockControllerBase, IAsy
     }
 
     /// <summary>
+    /// Close the socket because what the connection depends on (its session, token, account or hub) may no longer
+    /// be used. Does nothing while the socket is not accepted yet: the connection is then refused or closed by
+    /// whoever is still setting it up.
+    /// </summary>
+    [NonAction]
+    protected Task CloseRevoked(string statusDescription) =>
+        WebSocket is null ? Task.CompletedTask : ForceClose(WebSocketCloseStatus.PolicyViolation, statusDescription);
+
+    /// <summary>
     /// Send initial data to the client
     /// </summary>
     /// <returns></returns>

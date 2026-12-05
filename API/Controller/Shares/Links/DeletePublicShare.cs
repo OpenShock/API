@@ -1,4 +1,5 @@
 ﻿using OpenShock.API.Services.DeviceUpdate;
+using OpenShock.Common.ConnectionAuthority;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -39,7 +40,7 @@ public sealed partial class ShareLinksController
         if (result <= 0) return Problem(PublicShareError.PublicShareNotFound);
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
-        await redisPubService.SendPublicShareAccessRevoked(publicShareId);
+        await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
         return LegacyEmptyOk("Deleted public share");
     }
 }

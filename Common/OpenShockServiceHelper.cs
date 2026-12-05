@@ -419,14 +419,29 @@ public static class OpenShockServiceHelper
         return services;
     }
 
+    /// <summary>
+    /// What keeps long-lived connections (hub connections, live control and hub sockets) from outliving the
+    /// session, token, share or account they depend on.
+    /// </summary>
+    public static IServiceCollection AddOpenShockConnectionAuthority(this IServiceCollection services)
+    {
+        services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>();
+        services.AddSingleton<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityRegistry>();
+        services.AddScoped<OpenShock.Common.ConnectionAuthority.IGrantResolver, OpenShock.Common.ConnectionAuthority.GrantResolver>();
+        services.AddHostedService<OpenShock.Common.ConnectionAuthority.AuthorityChangeSubscriber>();
+        services.AddHostedService<OpenShock.Common.ConnectionAuthority.ConnectionAuthoritySweeper>();
+
+        return services;
+    }
+
     public static IServiceCollection AddOpenShockSignalR(this IServiceCollection services,
         ConfigurationOptions redisConfig)
     {
-        services.AddOptions<OpenShock.Common.Hubs.HubRevalidationOptions>();
-        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionTracker>();
-        services.AddSingleton<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>();
+        services.AddOpenShockConnectionAuthority();
+        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionAuthority>();
+        services.AddSingleton<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>();
 
-        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>(options))
+        services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.ConnectionAuthorityHubFilter>(options))
             .AddOpenShockStackExchangeRedis(options => { options.Configuration = redisConfig; })
             .AddJsonProtocol(options =>
             {

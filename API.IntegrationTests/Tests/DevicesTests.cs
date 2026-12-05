@@ -1,10 +1,15 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using MessagePack;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Redis.PubSub;
+using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.IntegrationTests.Shared;
+using StackExchange.Redis;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
@@ -103,6 +108,56 @@ public sealed class DevicesTests
 
         using var newHub = TestHelper.CreateHubTokenClient(WebApplicationFactory, newToken);
         await Assert.That((await newHub.GetAsync("/1/device/self")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    // --- A change to a hub is announced as an authority change, so the gateways close or update what depends on it ---
+
+    [Test]
+    public async Task RegenerateDeviceToken_AnnouncesAnAuthorityChangeForTheHub()
+    {
+        var user = await CreateUser("devregenann");
+        var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id, "RegenAnnounceHub");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var (announced, reloads) = await ListenForHubMessages(deviceId);
+
+        await Assert.That((await client.PutAsync($"/1/devices/{deviceId}", null)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        await announced.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Nothing the hub holds changed, so it is not told to load anything again.
+        await Assert.That(reloads()).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task RemoveDevice_AnnouncesAnAuthorityChangeForTheHub()
+    {
+        var user = await CreateUser("devdelann");
+        var (deviceId, _) = await TestHelper.CreateDeviceInDb(WebApplicationFactory, user.Id, "DeleteAnnounceHub");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var (announced, _) = await ListenForHubMessages(deviceId);
+
+        await Assert.That((await client.DeleteAsync($"/1/devices/{deviceId}")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        await announced.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>
+    /// Listens the way a gateway does: for an authority change naming the hub, and on the hub's own channel.
+    /// </summary>
+    private async Task<(Task Announced, Func<int> Reloads)> ListenForHubMessages(Guid deviceId)
+    {
+        var subscriber = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetSubscriber();
+        var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reloads = 0;
+
+        await subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, (_, value) =>
+        {
+            var change = MessagePackSerializer.Deserialize<AuthorityChangedMessage>((ReadOnlyMemory<byte>)value).ToChange();
+            if (change == AuthorityChange.Device(deviceId)) announced.TrySetResult();
+        });
+        await subscriber.SubscribeAsync(RedisChannels.DeviceMessage(deviceId), (_, _) => Interlocked.Increment(ref reloads));
+
+        return (announced.Task, () => Volatile.Read(ref reloads));
     }
 
     [Test]

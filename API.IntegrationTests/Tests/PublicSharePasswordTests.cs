@@ -324,7 +324,7 @@ public sealed class PublicSharePasswordTests
 
         await SetPassword(owner, shareId, null);
 
-        await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
         await connection.InvokeAsync("Control", Array.Empty<Control>());
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
@@ -360,7 +360,7 @@ public sealed class PublicSharePasswordTests
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.PasswordStamp, stamp));
         }
 
-        await Task.Delay(WebApplicationFactory.HubRevalidationInterval + TimeSpan.FromMilliseconds(500));
+        await Task.Delay(WebApplicationFactory.ConnectionCheckInterval + TimeSpan.FromMilliseconds(500));
         Exception? failure = null;
         try
         {
@@ -407,6 +407,20 @@ public sealed class PublicSharePasswordTests
 
         await AssertConnectionClosesAsync(guestConnection);
         await AssertConnectionClosesAsync(visitorConnection);
+    }
+
+    [Test]
+    public async Task Hub_OwnerDeactivated_NewGuestCannotConnect()
+    {
+        var (owner, shareId) = await CreateShareWithShocker("pwhubownerdeactnew", password: null);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IAccountService>()
+                .DeactivateAccountAsync(owner.Id, owner.Id, deleteLater: false);
+        }
+
+        await AssertCannotConnectAsync(shareId, unlockToken: null);
     }
 
     // --- Helpers ---

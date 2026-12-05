@@ -1,0 +1,337 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using OpenShock.Common.ConnectionAuthority;
+
+namespace OpenShock.Common.Tests.ConnectionAuthority;
+
+public sealed class ConnectionAuthorityRegistryTests
+{
+    private sealed class FakeResolver : IGrantResolver
+    {
+        /// <summary>What the next look returns. Replace to simulate a change in the database.</summary>
+        public Func<ConnectionSubject, Task<Grant?>> Resolve { get; set; } = _ => Task.FromResult<Grant?>(Grant.Empty);
+
+        public int Calls;
+
+        public Task<Grant?> ResolveAsync(ConnectionSubject subject, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            return Resolve(subject);
+        }
+    }
+
+    private sealed class FakeConnection : IAuthorizedConnection
+    {
+        public bool AcceptGrants { get; set; } = true;
+        public int Closed;
+        public Grant? LastApplied;
+
+        public bool TryApplyGrant(Grant grant)
+        {
+            LastApplied = grant;
+            return AcceptGrants;
+        }
+
+        public Task CloseAsync()
+        {
+            Interlocked.Increment(ref Closed);
+            return Task.CompletedTask;
+        }
+    }
+
+    private static (ConnectionAuthorityRegistry Registry, FakeResolver Resolver) Create(TimeSpan? interval = null)
+    {
+        var resolver = new FakeResolver();
+        var services = new ServiceCollection();
+        services.AddScoped<IGrantResolver>(_ => resolver);
+        var provider = services.BuildServiceProvider();
+
+        var options = Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions { Interval = interval ?? TimeSpan.FromMinutes(1) });
+        var registry = new ConnectionAuthorityRegistry(provider.GetRequiredService<IServiceScopeFactory>(), options, NullLogger<ConnectionAuthorityRegistry>.Instance);
+        return (registry, resolver);
+    }
+
+    private static ConnectionSubject LiveControl(Guid? userId = null, Guid? tokenId = null, Guid? deviceId = null, Guid? ownerId = null) => new()
+    {
+        Kind = ConnectionKind.LiveControl,
+        UserId = userId ?? Guid.NewGuid(),
+        ApiTokenId = tokenId,
+        DeviceId = deviceId ?? Guid.NewGuid(),
+        DeviceOwnerId = ownerId ?? Guid.NewGuid()
+    };
+
+    /// <summary>Signals only start a look; this waits for it (and any rerun) to finish.</summary>
+    private static Task Settle(ConnectionHandle handle) => handle.WhenIdleAsync();
+
+    [Test]
+    public async Task Register_LooksOnceAndKeepsTheGrant()
+    {
+        var (registry, resolver) = Create();
+        var grant = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        resolver.Resolve = _ => Task.FromResult<Grant?>(grant);
+        var connection = new FakeConnection();
+
+        var (handle, result) = await registry.RegisterAsync(LiveControl(), connection);
+
+        await Assert.That(result).IsEqualTo(RefreshResult.Valid);
+        await Assert.That(handle.Grant).IsSameReferenceAs(grant);
+        await Assert.That(handle.IsRevoked).IsFalse();
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(registry.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Register_NothingGranted_ClosesAndStopsTracking()
+    {
+        var (registry, resolver) = Create();
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        var connection = new FakeConnection();
+
+        var (handle, result) = await registry.RegisterAsync(LiveControl(), connection);
+
+        await Assert.That(result).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(registry.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Refresh_ConnectionCannotGoOnUnderTheGrant_Closes()
+    {
+        var (registry, _) = Create();
+        var connection = new FakeConnection { AcceptGrants = false };
+
+        var (handle, result) = await registry.RegisterAsync(LiveControl(), connection);
+
+        await Assert.That(result).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(handle.Grant).IsNull();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Refresh_LookFails_KeepsTheGrantAndTheConnection()
+    {
+        var (registry, resolver) = Create();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), connection);
+        var before = handle.Grant;
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        var result = await handle.RefreshAsync();
+
+        await Assert.That(result).IsEqualTo(RefreshResult.Failed);
+        await Assert.That(handle.Grant).IsSameReferenceAs(before);
+        await Assert.That(handle.IsRevoked).IsFalse();
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(registry.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Signal_ReplacesTheGrantOfAffectedConnectionsOnly()
+    {
+        var (registry, resolver) = Create();
+        var tokenId = Guid.NewGuid();
+        var (affected, _) = await registry.RegisterAsync(LiveControl(tokenId: tokenId), new FakeConnection());
+        var (other, _) = await registry.RegisterAsync(LiveControl(tokenId: Guid.NewGuid()), new FakeConnection());
+        var otherBefore = other.Grant;
+
+        var changed = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        resolver.Resolve = _ => Task.FromResult<Grant?>(changed);
+        registry.Signal(new AuthorityChange(AuthorityChangeKind.ApiToken, tokenId));
+        await Settle(affected);
+
+        await Assert.That(affected.Grant).IsSameReferenceAs(changed);
+        await Assert.That(other.Grant).IsSameReferenceAs(otherBefore);
+    }
+
+    [Test]
+    public async Task Signal_NothingGrantedAnymore_ClosesOnce()
+    {
+        var (registry, resolver) = Create();
+        var userId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(userId: userId), connection);
+
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.Signal(new AuthorityChange(AuthorityChangeKind.User, userId));
+        registry.Signal(new AuthorityChange(AuthorityChangeKind.User, userId));
+        await Settle(handle);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(await handle.RefreshAsync()).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Signal_Session_ReachesTheConnectionsOfThatSession()
+    {
+        var (registry, resolver) = Create();
+        var connection = new FakeConnection();
+        var subject = new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), SessionToken = "session-a" };
+        var (handle, _) = await registry.RegisterAsync(subject, connection);
+
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.Signal(AuthorityChange.Session("session-b"));
+        await Settle(handle);
+        await Assert.That(handle.IsRevoked).IsFalse();
+
+        registry.Signal(AuthorityChange.Session("session-a"));
+        await Settle(handle);
+        await Assert.That(handle.IsRevoked).IsTrue();
+    }
+
+    /// <summary>
+    /// The case the per-connection ordering exists for: a look that read the old state is still running when the
+    /// change is announced. It must not have the last word.
+    /// </summary>
+    [Test]
+    public async Task Signal_DuringARunningLook_LooksAgainAndTheLaterReadWins()
+    {
+        var (registry, resolver) = Create();
+        var deviceId = Guid.NewGuid();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(deviceId: deviceId), new FakeConnection());
+
+        var stale = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(1) };
+        var current = new Grant { ExpiresAt = DateTime.UtcNow.AddHours(2) };
+        var staleReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseStaleRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var reads = 0;
+        resolver.Resolve = async _ =>
+        {
+            if (Interlocked.Increment(ref reads) > 1) return current;
+
+            staleReadStarted.SetResult();
+            await releaseStaleRead.Task;
+            return stale;
+        };
+
+        var first = handle.RefreshAsync();
+        await staleReadStarted.Task;
+
+        // The change is committed and announced while the first look still holds what it read before.
+        registry.Signal(new AuthorityChange(AuthorityChangeKind.Device, deviceId));
+        releaseStaleRead.SetResult();
+        await first;
+
+        await Assert.That(reads).IsEqualTo(2);
+        await Assert.That(handle.Grant).IsSameReferenceAs(current);
+    }
+
+    [Test]
+    public async Task EnsureFresh_LooksAgainOnlyOnceTheLastLookIsTooOld()
+    {
+        var (registry, resolver) = Create();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1));
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister);
+
+        await handle.EnsureFreshAsync(TimeSpan.Zero);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+    }
+
+    [Test]
+    public async Task UpdateSubject_MakesTheNextUseLookAgain()
+    {
+        var (registry, resolver) = Create();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        var publicShareId = Guid.NewGuid();
+        handle.UpdateSubject(handle.Subject with { PublicShareId = publicShareId });
+        await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1));
+
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+        await Assert.That(handle.Subject.PublicShareId).IsEqualTo(publicShareId);
+    }
+
+    [Test]
+    public async Task Track_DoesNotLookUntilUsed()
+    {
+        var (registry, resolver) = Create();
+
+        var handle = registry.Track(new ConnectionSubject { Kind = ConnectionKind.SignalR, PublicShareId = Guid.NewGuid() }, new FakeConnection());
+
+        await Assert.That(resolver.Calls).IsEqualTo(0);
+        await Assert.That(handle.WasValidatedWithin(TimeSpan.FromMinutes(1))).IsFalse();
+    }
+
+    [Test]
+    public async Task Sweep_LooksAgainAtDuePeriodicConnections_NotAtIdleHubConnections()
+    {
+        var (registry, resolver) = Create(interval: TimeSpan.Zero);
+        var (liveControl, _) = await registry.RegisterAsync(LiveControl(), new FakeConnection());
+        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(liveControl);
+        await Settle(signalR);
+
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+    }
+
+    [Test]
+    public async Task Sweep_ClosesAConnectionWhoseGrantExpired_WhateverItsKind()
+    {
+        var (registry, resolver) = Create();
+        var expiresAt = DateTime.UtcNow.AddMinutes(5);
+        resolver.Resolve = _ => Task.FromResult<Grant?>(new Grant { ExpiresAt = expiresAt });
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, connection);
+
+        // Not yet: nothing to do for a connection that was just checked.
+        registry.Sweep(expiresAt.AddMinutes(-1));
+        await Settle(handle);
+        await Assert.That(handle.IsRevoked).IsFalse();
+
+        // The token reached its expiry, which nothing announces.
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.Sweep(expiresAt.AddSeconds(1));
+        await Settle(handle);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+    }
+
+    /// <summary>After a Redis outage, when any change may have gone unheard.</summary>
+    [Test]
+    public async Task SignalAll_LooksAgainAtPeriodicConnectionsNow_AndAtHubConnectionsOnTheirNextCall()
+    {
+        var (registry, resolver) = Create();
+        var liveControlConnection = new FakeConnection();
+        var (liveControl, _) = await registry.RegisterAsync(LiveControl(), liveControlConnection);
+        var (signalR, _) = await registry.RegisterAsync(new ConnectionSubject { Kind = ConnectionKind.SignalR, UserId = Guid.NewGuid(), ApiTokenId = Guid.NewGuid() }, new FakeConnection());
+        var callsAfterRegister = resolver.Calls;
+
+        // Revoked while nothing could be heard.
+        resolver.Resolve = _ => Task.FromResult<Grant?>(null);
+        registry.SignalAll();
+        await Settle(liveControl);
+        await Settle(signalR);
+
+        await Assert.That(liveControl.IsRevoked).IsTrue();
+        await Assert.That(liveControlConnection.Closed).IsEqualTo(1);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
+
+        // The idle hub connection costs nothing until it is used, and is then checked whatever its last check said.
+        await Assert.That(signalR.IsRevoked).IsFalse();
+        await Assert.That(await signalR.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Revoked);
+    }
+
+    [Test]
+    public async Task Dispose_StopsTrackingWithoutClosing()
+    {
+        var (registry, _) = Create();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(LiveControl(), connection);
+
+        handle.Dispose();
+
+        await Assert.That(registry.Count).IsEqualTo(0);
+        await Assert.That(connection.Closed).IsEqualTo(0);
+    }
+}

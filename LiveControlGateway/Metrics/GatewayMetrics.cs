@@ -67,9 +67,6 @@ public sealed class GatewayMetrics
         /// <summary>The frame named a shocker this session does not have.</summary>
         public const string ShockerNotFound = "shocker_not_found";
 
-        /// <summary>The share does not permit live control.</summary>
-        public const string LiveNotEnabled = "live_not_enabled";
-
         /// <summary>The share does not permit this control type.</summary>
         public const string NoPermission = "no_permission";
 

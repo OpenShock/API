@@ -1,4 +1,5 @@
 ﻿using MessagePack;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Models;
 using OpenShock.Common.Redis.PubSub;
 using StackExchange.Redis;
@@ -8,10 +9,12 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public sealed class RedisPubService : IRedisPubService
 {
     private readonly ISubscriber _subscriber;
+    private readonly ILogger<RedisPubService> _logger;
 
-    public RedisPubService(IConnectionMultiplexer connectionMultiplexer)
+    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, ILogger<RedisPubService> logger)
     {
         _subscriber = connectionMultiplexer.GetSubscriber();
+        _logger = logger;
     }
 
     private Task<long> Publish<T>(RedisChannel channel, T msg) => _subscriber.PublishAsync(channel, (RedisValue)new ReadOnlyMemory<byte>(MessagePackSerializer.Serialize(msg)));
@@ -22,25 +25,18 @@ public sealed class RedisPubService : IRedisPubService
         return PublishMessage(deviceId, DeviceMessage.Create(DeviceTriggerType.DeviceInfoUpdated));
     }
 
-    public Task SendApiTokenUpdate(Guid tokenId)
+    public async Task SendAuthorityChanged(AuthorityChange change)
     {
-        // The channel is already scoped to the token, so the message itself carries no payload.
-        return _subscriber.PublishAsync(RedisChannels.ApiTokenUpdate(tokenId), RedisValue.EmptyString);
-    }
-
-    public Task SendSessionRevoked(string sessionId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.SessionRevoked, sessionId);
-    }
-
-    public Task SendUserAuthRevoked(Guid userId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.UserAuthRevoked, userId.ToString());
-    }
-
-    public Task SendPublicShareAccessRevoked(Guid publicShareId)
-    {
-        return _subscriber.PublishAsync(RedisChannels.PublicShareAccessRevoked, publicShareId.ToString());
+        try
+        {
+            await Publish(RedisChannels.AuthorityChanged, AuthorityChangedMessage.From(change));
+        }
+        catch (Exception e)
+        {
+            // The change itself is already saved and the caller can do nothing about this. The connections it
+            // affects find out at their next periodic check.
+            _logger.LogWarning(e, "Failed to announce a change in authority ({Kind} [{Id}]); open connections find out at their next check", change.Kind, change.Kind == AuthorityChangeKind.Session ? "session" : change.Id);
+        }
     }
 
     public Task SendEmailOutboxPending()

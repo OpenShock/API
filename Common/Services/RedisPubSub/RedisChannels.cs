@@ -10,30 +10,18 @@ public static class RedisChannels
 
     public static readonly RedisChannel DeviceStatus = new("device-status", RedisChannel.PatternMode.Literal);
 
-    public static RedisChannel ApiTokenUpdate(Guid tokenId) => new($"api-token-update:{tokenId}", RedisChannel.PatternMode.Literal);
-
-    /// <summary>Every <see cref="ApiTokenUpdate"/> channel, for a subscriber that cares about all tokens.</summary>
-    public static readonly RedisChannel ApiTokenUpdateAll = new("api-token-update:*", RedisChannel.PatternMode.Pattern);
-
-    public const string ApiTokenUpdatePrefix = "api-token-update:";
-
     /// <summary>
-    /// Fired when a login session is deleted (logout, password reset, deactivation). The payload is the id
-    /// the session was stored under. Open connections that authenticated with it are closed.
+    /// Fired when something an open connection's authority can depend on changed: an account, a login session, an
+    /// API token, a hub or a public share. The payload is an <see cref="OpenShock.Common.Redis.PubSub.AuthorityChangedMessage"/>
+    /// naming what changed. Every instance holding long-lived connections listens and has the affected ones look
+    /// up what they may do now.
     /// </summary>
-    public static readonly RedisChannel SessionRevoked = new("session-revoked", RedisChannel.PatternMode.Literal);
-
-    /// <summary>
-    /// Fired when who may use a public share changed (its password was set or changed, or it was deleted). The
-    /// payload is the share id. Open connections to it are closed; visitors have to get in again.
-    /// </summary>
-    public static readonly RedisChannel PublicShareAccessRevoked = new("public-share-access-revoked", RedisChannel.PatternMode.Literal);
-
-    /// <summary>
-    /// Fired when an account may no longer be used at all (deactivated or deleted). The payload is the user
-    /// id. Every open connection of that user is closed, whatever it authenticated with.
-    /// </summary>
-    public static readonly RedisChannel UserAuthRevoked = new("user-auth-revoked", RedisChannel.PatternMode.Literal);
+    /// <remarks>
+    /// This is the only way a change in authority is announced. A hub's own <see cref="DeviceMessage"/> channel
+    /// carries what the hub itself is told to do, including to reload its shockers, and says nothing about who may
+    /// use it.
+    /// </remarks>
+    public static readonly RedisChannel AuthorityChanged = new("authority-changed", RedisChannel.PatternMode.Literal);
 
     /// <summary>
     /// Fired when a row is added to the email outbox, so the email consumer drains it immediately

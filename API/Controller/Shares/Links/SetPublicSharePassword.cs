@@ -1,3 +1,4 @@
+using OpenShock.Common.ConnectionAuthority;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -48,7 +49,7 @@ public sealed partial class ShareLinksController
         share.PasswordStamp = Guid.CreateVersion7();
         await _db.SaveChangesAsync(cancellationToken);
 
-        await redisPubService.SendPublicShareAccessRevoked(publicShareId);
+        await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
         return Ok(OwnPublicShareResponse.GetFromEf(share));
     }
 }

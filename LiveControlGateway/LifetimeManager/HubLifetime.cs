@@ -454,9 +454,6 @@ public sealed class HubLifetime : IAsyncDisposable
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(_cancellationSource.Token);
         await UpdateShockers(db, _cancellationSource.Token);
-
-        foreach (var websocketController in _liveControlClients)
-            await websocketController.UpdatePermissions(db);
     }
 
     /// <summary>

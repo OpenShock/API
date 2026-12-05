@@ -1,4 +1,5 @@
-﻿using OpenShock.Common.Models;
+﻿using OpenShock.Common.ConnectionAuthority;
+using OpenShock.Common.Models;
 using OpenShock.Common.Redis.PubSub;
 
 namespace OpenShock.Common.Services.RedisPubSub;
@@ -6,39 +7,24 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public interface IRedisPubService
 {
     /// <summary>
-    /// Something about the device or its shockers updated
+    /// The hub's shockers changed. Tells the gateway holding the hub to load them again. Says nothing about who may
+    /// use the hub: that is <see cref="SendAuthorityChanged"/>.
     /// </summary>
     /// <param name="deviceId"></param>
     /// <returns></returns>
     Task SendDeviceUpdate(Guid deviceId);
 
     /// <summary>
-    /// The shocker-control scoping (limits, pause state) of an API token changed, or the token was revoked.
-    /// Notifies live control gateways so open connections using the token refetch their limits.
+    /// Something an open connection's authority can depend on changed: an account was deactivated or deleted, a
+    /// session deleted, an API token edited, paused or deleted, a hub, its shockers or the shares on them changed,
+    /// or access to a public share changed. Notifies every instance so the affected connections look up what they
+    /// may do now, and are closed if that is nothing.
     /// </summary>
-    /// <param name="tokenId"></param>
-    /// <returns></returns>
-    Task SendApiTokenUpdate(Guid tokenId);
-
-    /// <summary>
-    /// A login session was deleted. Notifies every instance so open connections that authenticated with it
-    /// are closed.
-    /// </summary>
-    /// <param name="sessionId">The id the session was stored under.</param>
-    Task SendSessionRevoked(string sessionId);
-
-    /// <summary>
-    /// The account was deactivated or deleted. Notifies every instance so all open connections of the user
-    /// are closed, including ones that authenticated with an API token.
-    /// </summary>
-    Task SendUserAuthRevoked(Guid userId);
-
-    /// <summary>
-    /// Who may use a public share changed. Notifies every instance so open connections to it are closed.
-    /// Best-effort: a connection that misses it is checked on its first hub call once the revalidation interval
-    /// has passed since its last check. An idle connection is not checked, but cannot control anything either.
-    /// </summary>
-    Task SendPublicShareAccessRevoked(Guid publicShareId);
+    /// <remarks>
+    /// Call it after the change is saved. Best-effort, and never throws: a failure to announce is logged, and a
+    /// connection that misses the message finds out at its next periodic check. Callers need no handling of their own.
+    /// </remarks>
+    Task SendAuthorityChanged(AuthorityChange change);
 
     /// <summary>
     /// Notifies the email outbox consumer that one or more messages were just enqueued, so it drains
