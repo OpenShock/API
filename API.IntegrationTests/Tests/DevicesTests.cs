@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using MessagePack;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.ConnectionAuthority;
@@ -149,11 +148,14 @@ public sealed class DevicesTests
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reloads = 0;
 
-        await subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, (_, value) =>
+        // The change is in the log; the message only says there is something new in it.
+        var log = WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
+        var from = await log.MarkAsync();
+        await subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, (_, _) => _ = Task.Run(async () =>
         {
-            var change = MessagePackSerializer.Deserialize<AuthorityChange>((ReadOnlyMemory<byte>)value);
-            if (change == AuthorityChange.Device(deviceId)) announced.TrySetResult();
-        });
+            var entries = await log.ReadAfterAsync(from, 1000);
+            if (entries.Any(entry => entry.Change == AuthorityChange.Device(deviceId))) announced.TrySetResult();
+        }));
         await subscriber.SubscribeAsync(RedisChannels.DeviceMessage(deviceId), (_, _) => Interlocked.Increment(ref reloads));
 
         return (announced.Task, () => Volatile.Read(ref reloads));

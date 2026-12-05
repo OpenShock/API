@@ -1,0 +1,231 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using OpenShock.Common.ConnectionAuthority;
+
+namespace OpenShock.Common.Tests.ConnectionAuthority;
+
+public sealed class AuthorityChangeReaderTests
+{
+    /// <summary>The log as a list, with the two things that can happen to the real one: trimming and loss.</summary>
+    private sealed class FakeLog : IAuthorityChangeLog
+    {
+        private readonly List<LogEntry> _entries = [];
+        private long _next = 1;
+
+        public bool Unreachable { get; set; }
+
+        public Task AppendAsync(AuthorityChange change)
+        {
+            _entries.Add(new LogEntry(new LogPosition(_next++, 0), change));
+            return Task.CompletedTask;
+        }
+
+        public void AppendUnreadable() => _entries.Add(new LogEntry(new LogPosition(_next++, 0), Change: null, Unreadable: true));
+
+        public Task<LogPosition> MarkAsync()
+        {
+            ThrowIfUnreachable();
+            var position = new LogPosition(_next++, 0);
+            _entries.Add(new LogEntry(position, Change: null));
+            return Task.FromResult(position);
+        }
+
+        public Task<LogPosition?> OldestAsync()
+        {
+            ThrowIfUnreachable();
+            return Task.FromResult<LogPosition?>(_entries.Count == 0 ? null : _entries[0].Position);
+        }
+
+        public Task<IReadOnlyList<LogEntry>> ReadAfterAsync(LogPosition position, int count)
+        {
+            ThrowIfUnreachable();
+            return Task.FromResult<IReadOnlyList<LogEntry>>(_entries.Where(e => e.Position.CompareTo(position) > 0).Take(count).ToArray());
+        }
+
+        public void TrimTo(int keep) => _entries.RemoveRange(0, Math.Max(0, _entries.Count - keep));
+
+        public void Lose() => _entries.Clear();
+
+        private void ThrowIfUnreachable()
+        {
+            if (Unreachable) throw new InvalidOperationException("redis is down");
+        }
+    }
+
+    private sealed class CountingResolver : IGrantResolver
+    {
+        public int Calls;
+
+        public Task<Grant?> ResolveAsync(ConnectionSubject subject, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            return Task.FromResult<Grant?>(Grant.Empty);
+        }
+    }
+
+    private sealed class FakeConnection : IAuthorizedConnection
+    {
+        public Task CloseAsync() => Task.CompletedTask;
+    }
+
+    private sealed record Setup(FakeLog Log, AuthorityChangeReader Reader, ConnectionAuthorityRegistry Registry, CountingResolver Resolver)
+    {
+        /// <summary>A connection that depends on <paramref name="tokenId"/>, already checked once.</summary>
+        public async Task<ConnectionHandle> Connect(Guid tokenId)
+        {
+            var (handle, _) = await Registry.RegisterAsync(new SignalRSubject(new ApiTokenCredential(Guid.NewGuid(), tokenId)), new FakeConnection());
+            return handle;
+        }
+
+        /// <summary>Reads the log and waits for the checks that started.</summary>
+        public async Task<int> CatchUp(params ConnectionHandle[] handles)
+        {
+            var before = Resolver.Calls;
+            await Reader.CatchUpAsync();
+            foreach (var handle in handles) await handle.WhenIdleAsync();
+            return Resolver.Calls - before;
+        }
+    }
+
+    private static async Task<Setup> Create()
+    {
+        var resolver = new CountingResolver();
+        var services = new ServiceCollection();
+        services.AddScoped<IGrantResolver>(_ => resolver);
+        var provider = services.BuildServiceProvider();
+
+        var registry = new ConnectionAuthorityRegistry(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions()),
+            NullLogger<ConnectionAuthorityRegistry>.Instance);
+
+        var log = new FakeLog();
+        var reader = new AuthorityChangeReader(log, registry, NullLogger<AuthorityChangeReader>.Instance);
+        await reader.StartAsync();
+
+        return new Setup(log, reader, registry, resolver);
+    }
+
+    [Test]
+    public async Task CatchUp_SignalsWhatWasAnnouncedSinceTheLastTime_Once()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+        var affected = await setup.Connect(tokenId);
+        var other = await setup.Connect(Guid.NewGuid());
+
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Start_SkipsWhatWasAnnouncedBefore()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+
+        // Announced before this reader started: a connection that registers afterwards was checked then.
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+        var reader = new AuthorityChangeReader(setup.Log, setup.Registry, NullLogger<AuthorityChangeReader>.Instance);
+        await reader.StartAsync();
+        var handle = await setup.Connect(tokenId);
+        var before = setup.Resolver.Calls;
+
+        await reader.CatchUpAsync();
+        await handle.WhenIdleAsync();
+
+        await Assert.That(setup.Resolver.Calls).IsEqualTo(before);
+    }
+
+    /// <summary>The case the log exists for: announced while this instance could not be reached.</summary>
+    [Test]
+    public async Task CatchUp_AfterTheLogWasUnreachable_ReadsWhatWasAnnouncedMeanwhile()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+        var handle = await setup.Connect(tokenId);
+
+        setup.Log.Unreachable = true;
+        await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
+
+        setup.Log.Unreachable = false;
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+
+        await Assert.That(await setup.CatchUp(handle)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CatchUp_ReadsMoreThanOneBatch()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+        var handle = await setup.Connect(tokenId);
+
+        for (var i = 0; i < 600; i++) await setup.Log.AppendAsync(AuthorityChange.Device(Guid.NewGuid()));
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+
+        await Assert.That(await setup.CatchUp(handle)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CatchUp_TrimmedPastWhereItReadTo_ChecksEveryConnectionAndCarriesOn()
+    {
+        var setup = await Create();
+        var tokenId = Guid.NewGuid();
+        var affected = await setup.Connect(tokenId);
+        var other = await setup.Connect(Guid.NewGuid());
+
+        // So much was announced that what this instance read last is gone, and with it maybe more.
+        for (var i = 0; i < 5; i++) await setup.Log.AppendAsync(AuthorityChange.Device(Guid.NewGuid()));
+        setup.Log.TrimTo(2);
+
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(2);
+
+        // Reading goes on from there.
+        await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
+        await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task CatchUp_LogLost_ChecksEveryConnection()
+    {
+        var setup = await Create();
+        var first = await setup.Connect(Guid.NewGuid());
+        var second = await setup.Connect(Guid.NewGuid());
+
+        // The store restarted without its data.
+        setup.Log.Lose();
+
+        await Assert.That(await setup.CatchUp(first, second)).IsEqualTo(2);
+        await Assert.That(await setup.CatchUp(first, second)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CatchUp_UnreadableEntry_ChecksEveryConnection()
+    {
+        var setup = await Create();
+        var first = await setup.Connect(Guid.NewGuid());
+        var second = await setup.Connect(Guid.NewGuid());
+
+        setup.Log.AppendUnreadable();
+
+        await Assert.That(await setup.CatchUp(first, second)).IsEqualTo(2);
+        await Assert.That(await setup.CatchUp(first, second)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task LogPosition_ParsesAndOrdersStreamIds()
+    {
+        await Assert.That(LogPosition.TryParse("1796499315377-2", out var position)).IsTrue();
+        await Assert.That(position).IsEqualTo(new LogPosition(1796499315377, 2));
+        await Assert.That(position.ToString()).IsEqualTo("1796499315377-2");
+
+        await Assert.That(new LogPosition(5, 0).CompareTo(new LogPosition(4, 9))).IsGreaterThan(0);
+        await Assert.That(new LogPosition(5, 1).CompareTo(new LogPosition(5, 2))).IsLessThan(0);
+
+        await Assert.That(LogPosition.TryParse("not-an-id", out _)).IsFalse();
+        await Assert.That(LogPosition.TryParse(null, out _)).IsFalse();
+    }
+}

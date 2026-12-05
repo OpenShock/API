@@ -1,4 +1,3 @@
-using MessagePack;
 using OpenShock.Common.Redis;
 using OpenShock.Common.Services.RedisPubSub;
 using StackExchange.Redis;
@@ -6,65 +5,99 @@ using StackExchange.Redis;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Turns what Redis says about changes in someone's authority into signals for the
-/// <see cref="ConnectionAuthorityRegistry"/>. The same in every service that holds long-lived connections.
+/// Keeps this instance's connections up with what is announced about changes in authority. The same in every
+/// service that holds long-lived connections.
 /// </summary>
 /// <remarks>
-/// Redis pub/sub delivers a message only to who is listening at that moment. While this instance's Redis
-/// connection is down it hears nothing, so when the connection comes back every connection is treated as if a
-/// change had been announced for it. That leaves the periodic check to cover only a message lost on a healthy
-/// connection.
+/// The changes themselves are in the <see cref="IAuthorityChangeLog"/>, where they wait for an instance that was
+/// not listening. This decides when to read it: at once when <see cref="RedisChannels.AuthorityChanged"/> says
+/// there is something new, when the Redis connection comes back, and every
+/// <see cref="ConnectionAuthorityOptions.CatchUpInterval"/> in case that message was lost.
+/// <para>
+/// A session that reaches its lifetime is only ever announced by a Redis expiry event, which is lost when nobody
+/// is listening. So when the connection that carries them comes back, the connections that depend on a session
+/// are checked.
+/// </para>
 /// </remarks>
-public sealed class AuthorityChangeSubscriber : IHostedService
+public sealed class AuthorityChangeSubscriber : BackgroundService
 {
     private static readonly string LoginSessionKeyPrefix = typeof(LoginSession).FullName + ":";
 
     private readonly IConnectionMultiplexer _connectionMultiplexer;
     private readonly ISubscriber _subscriber;
+    private readonly AuthorityChangeReader _reader;
     private readonly ConnectionAuthorityRegistry _registry;
     private readonly ILogger<AuthorityChangeSubscriber> _logger;
 
-    public AuthorityChangeSubscriber(IConnectionMultiplexer connectionMultiplexer, ConnectionAuthorityRegistry registry, ILogger<AuthorityChangeSubscriber> logger)
+    /// <summary>Released when there may be something new to read. One pending release is enough for any number of reasons.</summary>
+    private readonly SemaphoreSlim _wake = new(0, 1);
+
+    public AuthorityChangeSubscriber(IConnectionMultiplexer connectionMultiplexer, AuthorityChangeReader reader, ConnectionAuthorityRegistry registry, ILogger<AuthorityChangeSubscriber> logger)
     {
         _connectionMultiplexer = connectionMultiplexer;
         _subscriber = connectionMultiplexer.GetSubscriber();
+        _reader = reader;
         _registry = registry;
         _logger = logger;
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public override async Task StartAsync(CancellationToken cancellationToken)
     {
+        // Before anything else, and before the service takes connections: reading starts from here.
+        await _reader.StartAsync();
+
         await _subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, HandleAuthorityChanged);
         await _subscriber.SubscribeAsync(RedisChannels.KeyEventExpired, HandleKeyExpired);
         _connectionMultiplexer.ConnectionRestored += HandleConnectionRestored;
+
+        await base.StartAsync(cancellationToken);
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         _connectionMultiplexer.ConnectionRestored -= HandleConnectionRestored;
         await _subscriber.UnsubscribeAsync(RedisChannels.AuthorityChanged, HandleAuthorityChanged);
         await _subscriber.UnsubscribeAsync(RedisChannels.KeyEventExpired, HandleKeyExpired);
+
+        await base.StopAsync(cancellationToken);
     }
 
-    private void HandleAuthorityChanged(RedisChannel _, RedisValue message)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!message.HasValue) return;
+        var interval = _registry.CatchUpInterval;
 
-        AuthorityChange change;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await _wake.WaitAsync(interval, stoppingToken);
+                await _reader.CatchUpAsync();
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                // Shutting down.
+            }
+            catch (Exception e)
+            {
+                // Redis trouble. Reading carries on from the same place at the next reason to.
+                _logger.LogWarning(e, "Failed to read the authority change log");
+            }
+        }
+    }
+
+    private void Wake()
+    {
         try
         {
-            change = MessagePackSerializer.Deserialize<AuthorityChange>((ReadOnlyMemory<byte>)message);
+            _wake.Release();
         }
-        catch (Exception e)
+        catch (SemaphoreFullException)
         {
-            // What changed is unknown, so anything may have.
-            _logger.LogError(e, "Failed to read an authority change, checking every connection");
-            _registry.SignalAll();
-            return;
+            // Already asked to read.
         }
-
-        _registry.Signal(change);
     }
+
+    private void HandleAuthorityChanged(RedisChannel _, RedisValue __) => Wake();
 
     private void HandleKeyExpired(RedisChannel _, RedisValue message)
     {
@@ -77,10 +110,20 @@ public sealed class AuthorityChangeSubscriber : IHostedService
 
     private void HandleConnectionRestored(object? sender, ConnectionFailedEventArgs e)
     {
-        // Only the connection that carries the subscriptions matters: messages published while it was down are gone.
+        Wake();
+
         if (e.ConnectionType != ConnectionType.Subscription) return;
 
-        _logger.LogInformation("Redis subscription connection restored, checking {Count} open connection(s) for changes missed meanwhile", _registry.Count);
-        _registry.SignalAll();
+        _logger.LogInformation("Redis subscription connection restored, checking the connections that depend on a session for an expiry missed meanwhile");
+        _registry.SignalWhere(DependsOnASession);
+    }
+
+    private static bool DependsOnASession(ConnectionSubject subject) =>
+        subject is SignalRSubject { Credential: SessionCredential } or LiveControlSubject { Credential: SessionCredential };
+
+    public override void Dispose()
+    {
+        _wake.Dispose();
+        base.Dispose();
     }
 }

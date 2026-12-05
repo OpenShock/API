@@ -9,11 +9,13 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public sealed class RedisPubService : IRedisPubService
 {
     private readonly ISubscriber _subscriber;
+    private readonly IAuthorityChangeLog _authorityChangeLog;
     private readonly ILogger<RedisPubService> _logger;
 
-    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, ILogger<RedisPubService> logger)
+    public RedisPubService(IConnectionMultiplexer connectionMultiplexer, IAuthorityChangeLog authorityChangeLog, ILogger<RedisPubService> logger)
     {
         _subscriber = connectionMultiplexer.GetSubscriber();
+        _authorityChangeLog = authorityChangeLog;
         _logger = logger;
     }
 
@@ -29,7 +31,10 @@ public sealed class RedisPubService : IRedisPubService
     {
         try
         {
-            await Publish(RedisChannels.AuthorityChanged, change);
+            // The log is what carries the change. The message only says there is something new to read, so that
+            // nobody has to wait for their next look at the log.
+            await _authorityChangeLog.AppendAsync(change);
+            await _subscriber.PublishAsync(RedisChannels.AuthorityChanged, RedisValue.EmptyString);
         }
         catch (Exception e)
         {

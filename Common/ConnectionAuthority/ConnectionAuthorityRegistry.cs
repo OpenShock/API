@@ -12,8 +12,8 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// connection check again, and they all end in the same <see cref="ConnectionHandle.RefreshAsync"/>:
 /// <list type="bullet">
 /// <item>registering, which closes the gap between authenticating and being reachable by a change;</item>
-/// <item>a change announced over Redis, see <see cref="Signal"/>, or the chance that one was missed, see
-/// <see cref="SignalAll"/>;</item>
+/// <item>a change announced over Redis, see <see cref="Signal"/> and <see cref="AuthorityChangeReader"/>, or the
+/// chance that one was missed for good, see <see cref="SignalAll"/>;</item>
 /// <item>time, for a change whose announcement was lost or a grant that simply expired, see
 /// <see cref="Sweep"/>. This covers every connection, idle or not, so none stays open for much longer than
 /// <see cref="Interval"/> after what it depends on is gone.</item>
@@ -52,6 +52,9 @@ public sealed class ConnectionAuthorityRegistry
     /// <summary>How long a successful check stays good before time alone is a reason to check again.</summary>
     public TimeSpan Interval => _options.Value.Interval;
 
+    /// <summary>How often the log of announced changes is read without being told to, see <see cref="AuthorityChangeSubscriber"/>.</summary>
+    public TimeSpan CatchUpInterval => _options.Value.CatchUpInterval;
+
     public int Count => _handles.Count;
 
     /// <summary>
@@ -84,25 +87,24 @@ public sealed class ConnectionAuthorityRegistry
     /// Something changed: every connection it can affect loses what it was granted and checks again. Returns at
     /// once, so it is safe to call from a Redis callback.
     /// </summary>
-    public void Signal(AuthorityChange change)
-    {
-        foreach (var handle in _handles.Keys)
-        {
-            if (!handle.Subject.IsAffectedBy(change)) continue;
-
-            handle.Invalidate();
-            handle.RequestRefresh();
-        }
-    }
+    public void Signal(AuthorityChange change) => SignalWhere(subject => subject.IsAffectedBy(change));
 
     /// <summary>
-    /// Changes may have been announced while this instance could not hear them (its Redis connection was down), so
-    /// every connection is treated as if one had been announced for it.
+    /// Changes may have been announced that this instance cannot learn of anymore, so every connection is treated
+    /// as if one had been announced for it.
     /// </summary>
-    public void SignalAll()
+    public void SignalAll() => SignalWhere(_ => true);
+
+    /// <summary>
+    /// Like <see cref="Signal"/>, for a change that cannot be named: every connection <paramref name="affected"/>
+    /// picks is treated as if one had been announced for it.
+    /// </summary>
+    public void SignalWhere(Func<ConnectionSubject, bool> affected)
     {
         foreach (var handle in _handles.Keys)
         {
+            if (!affected(handle.Subject)) continue;
+
             handle.Invalidate();
             handle.RequestRefresh();
         }
