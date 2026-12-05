@@ -31,7 +31,7 @@ public sealed class AuthorityChangeLogTests
             .Where(entry => entry.Change == before || entry.Change == first || entry.Change == second)
             .ToArray();
 
-        await Assert.That(mine.Select(entry => entry.Change)).IsEquivalentTo(new[] { first, second });
+        await Assert.That(mine.Select(entry => entry.Change!)).IsEquivalentTo(new[] { first, second });
         await Assert.That(mine[0].Position.CompareTo(mine[1].Position)).IsLessThan(0);
         await Assert.That(mine[0].Position.CompareTo(mark)).IsGreaterThan(0);
     }
