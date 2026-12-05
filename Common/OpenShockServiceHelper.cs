@@ -438,8 +438,7 @@ public static class OpenShockServiceHelper
         ConfigurationOptions redisConfig)
     {
         services.AddOpenShockConnectionAuthority();
-        services.AddOptions<OpenShock.Common.Hubs.HubRevalidationOptions>();
-        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionTracker>();
+        services.AddSingleton<OpenShock.Common.Hubs.HubConnectionAuthority>();
         services.AddSingleton<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>();
 
         services.AddSignalR(options => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<OpenShock.Common.Hubs.RevalidateAuthenticationHubFilter>(options))

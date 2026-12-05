@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.Constants;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.Models;
 using OpenShock.Common.Models.WebSocket.User;
@@ -279,7 +280,7 @@ public sealed class SignalRUserHubTests
 
     /// <summary>The Redis key a session is stored under.</summary>
     private static string SessionKey(string sessionToken) =>
-        $"{typeof(LoginSession).FullName}:{HubConnectionTracker.GetSessionId(sessionToken)}";
+        $"{typeof(LoginSession).FullName}:{SessionIds.FromToken(sessionToken)}";
 
     /// <summary>
     /// Opens a real hub connection against the in-process test server. The hub only allows WebSockets, which

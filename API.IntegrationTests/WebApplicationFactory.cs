@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
 using OpenShock.API.IntegrationTests.HttpMessageHandlers;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.Services.Geo;
 using OpenShock.IntegrationTests.Shared;
@@ -112,7 +113,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
 
             // Hub connections re-check their session or API token at most once per interval. Kept short so
             // the tests that revoke one do not have to wait out the production interval.
-            services.Configure<HubRevalidationOptions>(options => options.Interval = HubRevalidationInterval);
+            services.Configure<ConnectionAuthorityOptions>(options => options.Interval = HubRevalidationInterval);
         });
     }
 }
