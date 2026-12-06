@@ -1,6 +1,7 @@
 using MessagePack;
-using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenShock.Common.ConnectionAuthority;
+using OpenShock.IntegrationTests.Shared;
 using StackExchange.Redis;
 using TUnit.Assertions.Enums;
 
@@ -10,12 +11,35 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// The authority change log against the real store. What a reader makes of the log is covered without a store
 /// in the unit tests; this is about the stream commands doing what the log promises.
 /// </summary>
+/// <remarks>
+/// The log here is in a Redis database of its own, not the one the application hosts read. What these tests
+/// write, an unreadable entry above all, would otherwise make those hosts check every open connection, and a
+/// test of a connection closing could pass on that check instead of on what it is about.
+/// </remarks>
 public sealed class AuthorityChangeLogTests
 {
-    [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
-    public required WebApplicationFactory WebApplicationFactory { get; init; }
+    /// <summary>Any database but the default one, which is the one the hosts use.</summary>
+    private const int IsolatedDatabase = 1;
 
-    private IAuthorityChangeLog Log => WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
+    [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
+    public required RedisFixture Redis { get; init; }
+
+    private ConnectionMultiplexer _connection = null!;
+
+    private IAuthorityChangeLog Log { get; set; } = null!;
+
+    [Before(Test)]
+    public async Task ConnectToTheIsolatedDatabase()
+    {
+        var options = ConfigurationOptions.Parse(Redis.Container.GetConnectionString());
+        options.DefaultDatabase = IsolatedDatabase;
+
+        _connection = await ConnectionMultiplexer.ConnectAsync(options);
+        Log = new RedisAuthorityChangeLog(_connection, NullLogger<RedisAuthorityChangeLog>.Instance);
+    }
+
+    [After(Test)]
+    public async Task Disconnect() => await _connection.DisposeAsync();
 
     [Test]
     public async Task ReadAfter_ReturnsWhatWasAppendedSince_InOrder_AndNothingFromBefore()
@@ -29,7 +53,7 @@ public sealed class AuthorityChangeLogTests
         await Log.AppendAsync(first);
         await Log.AppendAsync(second);
 
-        // Other tests announce changes into the same log, so look only at the ones made here.
+        // The other tests here write to the same log, so look only at the changes made here.
         var mine = (await Log.ReadAfterAsync(mark, 10_000))
             .Where(entry => entry.Change == before || entry.Change == first || entry.Change == second)
             .ToArray();
@@ -72,8 +96,7 @@ public sealed class AuthorityChangeLogTests
 
         // A union as MessagePack writes it, [key, value], with a key no AuthorityChange has.
         var payload = MessagePackSerializer.Serialize(new object[] { 250, new object[] { Guid.NewGuid() } });
-        var redis = WebApplicationFactory.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
-        var id = await redis.StreamAddAsync("authority-changes", "c", (RedisValue)new ReadOnlyMemory<byte>(payload));
+        var id = await _connection.GetDatabase().StreamAddAsync("authority-changes", "c", (RedisValue)new ReadOnlyMemory<byte>(payload));
 
         var entry = (await Log.ReadAfterAsync(mark, 10_000)).Single(entry => entry.Position.ToString() == id.ToString());
 
