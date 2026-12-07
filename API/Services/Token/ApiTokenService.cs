@@ -272,4 +272,31 @@ public sealed class ApiTokenService : IApiTokenService
 
         return true;
     }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteTokensBySecrets(IReadOnlyList<string> secrets, CancellationToken cancellationToken = default)
+    {
+        var hashes = new string[secrets.Count];
+        for (var i = 0; i < secrets.Count; i++)
+        {
+            hashes[i] = HashingUtils.HashToken(secrets[i]);
+        }
+
+        var tokenIds = await _db.ApiTokens
+            .Where(x => hashes.Contains(x.TokenHash))
+            .Select(x => x.Id)
+            .ToArrayAsync(cancellationToken);
+
+        var nDeleted = await _db.ApiTokens
+            .Where(x => tokenIds.Contains(x.Id))
+            .ExecuteDeleteAsync(cancellationToken);
+
+        // Close the connections that are open with the leaked tokens.
+        foreach (var tokenId in tokenIds)
+        {
+            await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
+        }
+
+        return nDeleted;
+    }
 }

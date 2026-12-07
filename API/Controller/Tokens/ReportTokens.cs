@@ -6,12 +6,11 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Errors;
 using OpenShock.API.Models.Requests;
+using OpenShock.API.Services.Token;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.Common.ApiVersioning;
-using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
-using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Webhook;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Problems;
@@ -28,7 +27,7 @@ public sealed partial class TokensController
     /// <param name="turnstileService"></param>
     /// <param name="automationTokens"></param>
     /// <param name="webhookService"></param>
-    /// <param name="redisPubService">Announces each deleted token, so connections open with it are closed.</param>
+    /// <param name="tokenService">Deletes the tokens and closes the connections open with them.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The tokens were deleted if found</response>
     [HttpPost("report")]
@@ -41,7 +40,7 @@ public sealed partial class TokensController
         [FromServices] ICloudflareTurnstileService turnstileService,
         [FromServices] IAutomationTokenService automationTokens,
         [FromServices] IWebhookService webhookService,
-        [FromServices] IRedisPubService redisPubService,
+        [FromServices] IApiTokenService tokenService,
         CancellationToken cancellationToken)
     {
         var remoteIP = HttpContext.GetRemoteIP();
@@ -64,26 +63,7 @@ public sealed partial class TokensController
         int nAffected = 0;
         try
         {
-            var hashes = new string[body.Secrets.Length];
-            for (int i = 0; i < body.Secrets.Length; i++)
-            {
-                hashes[i] = HashingUtils.HashToken(body.Secrets[i]);
-            }
-            
-            var tokenIds = await _db.ApiTokens
-                .Where(x => hashes.Contains(x.TokenHash))
-                .Select(x => x.Id)
-                .ToArrayAsync();
-
-            nAffected = await _db.ApiTokens
-                .Where(x => tokenIds.Contains(x.Id))
-                .ExecuteDeleteAsync();
-
-            // A leaked token must also stop what is already connected with it.
-            foreach (var tokenId in tokenIds)
-            {
-                await redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
-            }
+            nAffected = await tokenService.DeleteTokensBySecrets(body.Secrets);
         }
         catch (Exception e)
         {

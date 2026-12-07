@@ -57,4 +57,11 @@ public interface IApiTokenService
     /// Returns <c>false</c> if no token was deleted.
     /// </summary>
     Task<bool> DeleteToken(Guid tokenId, Guid? actorId, Guid? ownerId = null, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes the API tokens that the given secrets belong to, whoever owns them. Used for secrets reported as
+    /// leaked. Connections open with a deleted token are closed.
+    /// </summary>
+    /// <returns>The number of tokens deleted.</returns>
+    Task<int> DeleteTokensBySecrets(IReadOnlyList<string> secrets, CancellationToken cancellationToken = default);
 }

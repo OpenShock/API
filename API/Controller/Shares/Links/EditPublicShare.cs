@@ -1,15 +1,12 @@
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
-using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
@@ -31,32 +28,13 @@ public sealed partial class ShareLinksController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // PublicShareExpiryDateInPast, SlugInvalid
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status409Conflict, MediaTypeNames.Application.ProblemJson)] // SlugTaken
-    public async Task<IActionResult> EditPublicShare([FromRoute] Guid publicShareId, [FromBody] PublicShareEdit body, [FromServices] IDeviceUpdateService deviceUpdateService, [FromServices] IRedisPubService redisPubService, CancellationToken cancellationToken)
+    public async Task<IActionResult> EditPublicShare([FromRoute] Guid publicShareId, [FromBody] PublicShareEdit body, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
         if (body.ExpiresOn <= DateTime.UtcNow) return Problem(PublicShareError.PublicShareExpiryDateInPast);
 
-        var share = await _db.PublicShares.FirstOrDefaultAsync(x => x.OwnerId == CurrentUser.Id && x.Id == publicShareId && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
-        if (share is null) return Problem(PublicShareError.PublicShareNotFound);
-
-        var (slug, slugProblem) = await PrepareSlug(body.Slug, publicShareId, cancellationToken);
-        if (slugProblem is not null) return Problem(slugProblem);
-
-        share.Name = body.Name;
-        share.Slug = slug;
-        share.ExpiresAt = body.ExpiresOn is null ? null : DateTime.SpecifyKind(body.ExpiresOn.Value, DateTimeKind.Utc);
-
-        try
-        {
-            await _db.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException e) when (e.IsUniqueViolation())
-        {
-            return Problem(PublicShareError.SlugTaken);
-        }
-
-        // When the share ends may have moved, and open connections to it hold the old time. Before the push to
-        // them, which can fail: announcing cannot.
-        await redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
+        // The service announces the change before the push below. The push can fail, announcing cannot.
+        var (share, problem) = await _publicShares.EditAsync(CurrentUser.Id, publicShareId, body.Name, body.Slug, body.ExpiresOn, cancellationToken);
+        if (share is null) return Problem(problem ?? PublicShareError.PublicShareNotFound);
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
         return Ok(OwnPublicShareResponse.GetFromEf(share));

@@ -198,6 +198,71 @@ public sealed class AccountService : IAccountService
         return new Success();
     }
 
+    /// <inheritdoc />
+    public async Task<Union3<Success, CannotDeletePrivilegedAccount, NotFound>> DeleteAutomationTokenWithAccountsAsync(Guid executingUserId, Guid automationTokenId, CancellationToken cancellationToken = default)
+    {
+        var token = await _db.AutomationTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == automationTokenId, cancellationToken);
+        if (token is null) return new NotFound();
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var createdUsers = await _db.Users
+            .Where(u => u.CreatedByAutomationTokenId == automationTokenId)
+            .Select(u => new { u.Id, u.Roles })
+            .ToListAsync(cancellationToken);
+
+        if (createdUsers.Any(u => PrivilegedRoles.Any(u.Roles))) return new CannotDeletePrivilegedAccount();
+
+        var userIds = createdUsers.Select(u => u.Id).ToArray();
+
+        // The DELETE checks the roles again, so an account that became privileged after it was read above is kept.
+        await _db.Database.ExecuteSqlAsync(
+            $"DELETE FROM users WHERE id = ANY({userIds}) AND NOT (roles && {PrivilegedRoles.All})", cancellationToken);
+
+        // The foreign key is RESTRICT, so this delete fails while any account still references the token. That
+        // is an account that is privileged, or one created or promoted since the read above. When it succeeds,
+        // the accounts deleted with the token are exactly userIds.
+        try
+        {
+            await _db.AutomationTokens.Where(t => t.Id == automationTokenId).ExecuteDeleteAsync();
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return new CannotDeletePrivilegedAccount();
+        }
+
+        await _auditService.LogAsync(
+            executingUserId,
+            action: AuditAction.AutomationTokenDeleted,
+            actorId: executingUserId,
+            metadata: new AutomationTokenDeletedMetadata(token.Id, token.Name, userIds.Length));
+
+        await transaction.CommitAsync();
+
+        // A deleted account's audit log is deleted with it, so this log line is the only lasting record.
+        foreach (var userId in userIds)
+        {
+            _logger.LogInformation(
+                "Deleted account {UserId} together with automation token {AutomationTokenId}",
+                userId, token.Id);
+
+            // Close the connections the account still had open.
+            await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
+
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(userId);
+            }
+            catch (Exception e)
+            {
+                // Not fatal. The account is gone, so its sessions cannot be used. They stay in Redis until they expire.
+                _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
+        }
+
+        return new Success();
+    }
+
     /// <inheritdoc/>
     public async Task<Union6<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly, PendingSignupCredentials>> GetAccountByCredentialsAsync(string usernameOrEmail, string password,  CancellationToken cancellationToken)
     {

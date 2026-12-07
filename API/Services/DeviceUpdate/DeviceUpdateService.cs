@@ -70,8 +70,9 @@ public sealed class DeviceUpdateService : IDeviceUpdateService
     }
 
     /// <summary>
-    /// A change to a hub can be either or both of two things, and callers do not say which: its gateway has to
-    /// load its shockers again, and the connections that depend on it have to look up what they may do now.
+    /// Sends both Redis messages for a hub change, because callers do not say which kind of change it was. One
+    /// tells the hub's gateway to reload its shockers. The other makes the connections that depend on the hub
+    /// check their grant again.
     /// </summary>
     private Task AnnounceAsync(Guid deviceId) => Task.WhenAll(
         _redisPubService.SendDeviceUpdate(deviceId),

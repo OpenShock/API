@@ -42,7 +42,7 @@ public sealed partial class ShareLinksController
         var activeShares = await _db.PublicShares.CountAsync(x => x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
         if (activeShares >= ApiHardLimits.MaxPublicSharesPerUser) return Problem(PublicShareError.TooManyPublicShares);
 
-        var (slug, slugProblem) = await PrepareSlug(body.Slug, null, cancellationToken);
+        var (slug, slugProblem) = await _publicShares.PrepareSlugAsync(CurrentUser.Id, body.Slug, null, cancellationToken);
         if (slugProblem is not null) return Problem(slugProblem);
 
         var entity = new PublicShare
