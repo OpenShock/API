@@ -3,11 +3,13 @@ using Microsoft.AspNetCore.Mvc;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
 using OpenShock.API.Services.DeviceUpdate;
+using OpenShock.API.Services.PublicShares;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Internal.Common.Problems;
+using Results = OpenShock.Common.Results;
 
 namespace OpenShock.API.Controller.Shares.Links;
 
@@ -33,10 +35,19 @@ public sealed partial class ShareLinksController
         if (body.ExpiresOn <= DateTime.UtcNow) return Problem(PublicShareError.PublicShareExpiryDateInPast);
 
         // The service announces the change before the push below. The push can fail, announcing cannot.
-        var (share, problem) = await _publicShares.EditAsync(CurrentUser.Id, publicShareId, body.Name, body.Slug, body.ExpiresOn, cancellationToken);
-        if (share is null) return Problem(problem ?? PublicShareError.PublicShareNotFound);
+        var result = await _publicShares.EditAsync(CurrentUser.Id, publicShareId, body.Name, body.Slug, body.ExpiresOn, cancellationToken);
+        return result switch
+        {
+            PublicShare share => await Updated(share),
+            Results.NotFound => Problem(PublicShareError.PublicShareNotFound),
+            SlugInvalid => Problem(PublicShareError.SlugInvalid),
+            SlugTaken => Problem(PublicShareError.SlugTaken)
+        };
 
-        await deviceUpdateService.UpdatePublicShare(publicShareId);
-        return Ok(OwnPublicShareResponse.GetFromEf(share));
+        async Task<IActionResult> Updated(PublicShare share)
+        {
+            await deviceUpdateService.UpdatePublicShare(publicShareId);
+            return Ok(OwnPublicShareResponse.GetFromEf(share));
+        }
     }
 }

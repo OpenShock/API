@@ -1,12 +1,12 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ConnectionAuthority;
-using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Results;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Utils;
 using OpenShock.Common.Validation;
-using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Services.PublicShares;
 
@@ -28,12 +28,12 @@ public sealed class PublicShareService : IPublicShareService
     }
 
     /// <inheritdoc />
-    public async Task<(string? Slug, OpenShockProblem? Problem)> PrepareSlugAsync(Guid ownerId, string? requested, Guid? publicShareId, CancellationToken cancellationToken = default)
+    public async Task<Union3<PreparedSlug, SlugInvalid, SlugTaken>> PrepareSlugAsync(Guid ownerId, string? requested, Guid? publicShareId, CancellationToken cancellationToken = default)
     {
-        if (requested is null) return (null, null);
+        if (requested is null) return new PreparedSlug(null);
 
         var slug = requested.ToLowerInvariant();
-        if (!SlugValidator.IsValid(slug)) return (null, PublicShareError.SlugInvalid);
+        if (!SlugValidator.IsValid(slug)) return new SlugInvalid();
 
         var now = DateTime.UtcNow;
         await _db.PublicShares
@@ -41,20 +41,30 @@ public sealed class PublicShareService : IPublicShareService
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Slug, (string?)null), cancellationToken);
 
         var taken = await _db.PublicShares.AnyAsync(x => x.OwnerId == ownerId && x.Slug == slug && x.Id != publicShareId, cancellationToken);
-        return taken ? (null, PublicShareError.SlugTaken) : (slug, null);
+        if (taken) return new SlugTaken();
+
+        return new PreparedSlug(slug);
     }
 
     /// <inheritdoc />
-    public async Task<(PublicShare? Share, OpenShockProblem? Problem)> EditAsync(Guid ownerId, Guid publicShareId, string name, string? requestedSlug, DateTime? expiresOn, CancellationToken cancellationToken = default)
+    public async Task<Union4<PublicShare, NotFound, SlugInvalid, SlugTaken>> EditAsync(Guid ownerId, Guid publicShareId, string name, string? requestedSlug, DateTime? expiresOn, CancellationToken cancellationToken = default)
     {
         var share = await FindLiveAsync(ownerId, publicShareId, cancellationToken);
-        if (share is null) return (null, PublicShareError.PublicShareNotFound);
+        if (share is null) return new NotFound();
 
-        var (slug, slugProblem) = await PrepareSlugAsync(ownerId, requestedSlug, publicShareId, cancellationToken);
-        if (slugProblem is not null) return (null, slugProblem);
+        var slugResult = await PrepareSlugAsync(ownerId, requestedSlug, publicShareId, cancellationToken);
+        if (slugResult is not PreparedSlug slug)
+        {
+            return slugResult switch
+            {
+                SlugInvalid invalid => invalid,
+                SlugTaken slugTaken => slugTaken,
+                PreparedSlug => throw new UnreachableException()
+            };
+        }
 
         share.Name = name;
-        share.Slug = slug;
+        share.Slug = slug.Value;
         share.ExpiresAt = expiresOn is null ? null : DateTime.SpecifyKind(expiresOn.Value, DateTimeKind.Utc);
 
         try
@@ -63,13 +73,13 @@ public sealed class PublicShareService : IPublicShareService
         }
         catch (DbUpdateException e) when (e.IsUniqueViolation())
         {
-            return (null, PublicShareError.SlugTaken);
+            return new SlugTaken();
         }
 
         // When the share ends may have moved, and open connections to it hold the old time.
         await _redisPubService.SendAuthorityChanged(AuthorityChange.PublicShare(publicShareId));
 
-        return (share, null);
+        return share;
     }
 
     /// <inheritdoc />

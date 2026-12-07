@@ -1,5 +1,5 @@
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Internal.Common.Problems;
+using OpenShock.Common.Results;
 
 namespace OpenShock.API.Services.PublicShares;
 
@@ -17,13 +17,14 @@ public interface IPublicShareService
     /// <param name="requested">The slug as it was asked for, null for none.</param>
     /// <param name="publicShareId">The public share the slug is for, which may already hold it. Null for a new one.</param>
     /// <param name="cancellationToken"></param>
-    Task<(string? Slug, OpenShockProblem? Problem)> PrepareSlugAsync(Guid ownerId, string? requested, Guid? publicShareId, CancellationToken cancellationToken = default);
+    /// <returns>The slug to store, or why the requested one cannot be used.</returns>
+    Task<Union3<PreparedSlug, SlugInvalid, SlugTaken>> PrepareSlugAsync(Guid ownerId, string? requested, Guid? publicShareId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Change the name, slug and expiry of a public share of <paramref name="ownerId"/> that has not expired.
     /// </summary>
-    /// <returns>The updated public share, or why it was not updated: not found, or the slug is invalid or taken.</returns>
-    Task<(PublicShare? Share, OpenShockProblem? Problem)> EditAsync(Guid ownerId, Guid publicShareId, string name, string? requestedSlug, DateTime? expiresOn, CancellationToken cancellationToken = default);
+    /// <returns>The updated public share, or why it was not updated.</returns>
+    Task<Union4<PublicShare, NotFound, SlugInvalid, SlugTaken>> EditAsync(Guid ownerId, Guid publicShareId, string name, string? requestedSlug, DateTime? expiresOn, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Set, change or remove the password of a public share of <paramref name="ownerId"/> that has not expired.
@@ -38,3 +39,13 @@ public interface IPublicShareService
     /// <returns>False when there was none to delete.</returns>
     Task<bool> DeleteAsync(Guid publicShareId, User user, CancellationToken cancellationToken = default);
 }
+
+/// <summary>A slug that passed <see cref="IPublicShareService.PrepareSlugAsync"/>.</summary>
+/// <param name="Value">The normalized slug to store. Null when none was requested.</param>
+public sealed record PreparedSlug(string? Value);
+
+/// <summary>The requested slug is not a valid slug.</summary>
+public sealed class SlugInvalid;
+
+/// <summary>Another live public share of the same owner already has the requested slug.</summary>
+public sealed class SlugTaken;

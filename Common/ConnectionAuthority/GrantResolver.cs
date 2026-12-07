@@ -63,8 +63,11 @@ public sealed class GrantResolver : IGrantResolver
         var userId = subject.Credential.UserId;
 
         // When the hub belongs to someone else and that owner is deactivated, the shared access ends.
-        if (subject.DeviceOwnerId != userId && !await _db.Users.AnyAsync(u => u.Id == subject.DeviceOwnerId && u.UserDeactivation == null, cancellationToken))
-            return null;
+        if (subject.DeviceOwnerId != userId)
+        {
+            var ownerIsActive = await _db.Users.AnyAsync(u => u.Id == subject.DeviceOwnerId && u.UserDeactivation == null, cancellationToken);
+            if (!ownerIsActive) return null;
+        }
 
         // A user with no shares left keeps the connection, with an empty shocker list. A share can be added
         // again, and until then each control frame is answered with "shocker not found".

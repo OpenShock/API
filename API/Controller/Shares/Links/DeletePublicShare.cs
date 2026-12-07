@@ -28,7 +28,8 @@ public sealed partial class ShareLinksController
     public async Task<IActionResult> DeletePublicShare([FromRoute] Guid publicShareId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
         // The service announces the change before the push below. The push can fail, announcing cannot.
-        if (!await _publicShares.DeleteAsync(publicShareId, CurrentUser, cancellationToken)) return Problem(PublicShareError.PublicShareNotFound);
+        var deleted = await _publicShares.DeleteAsync(publicShareId, CurrentUser, cancellationToken);
+        if (!deleted) return Problem(PublicShareError.PublicShareNotFound);
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
         return LegacyEmptyOk("Deleted public share");
