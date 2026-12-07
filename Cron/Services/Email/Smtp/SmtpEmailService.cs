@@ -65,7 +65,7 @@ public sealed class SmtpEmailService : IEmailService
                 smtpClient.CheckCertificateRevocation = false;
             }
 
-            await smtpClient.ConnectAsync(_options.Host, _options.Port, _options.EnableSsl, cancellationToken);
+            await smtpClient.ConnectAsync(_options.Host, _options.Port, _options.ToSecureSocketOptions(), cancellationToken);
             _logger.LogTrace("Authenticating...");
             if (smtpClient.Capabilities.Contains(SmtpCapability.Authentication))
                 await smtpClient.AuthenticateAsync(_options.Username, _options.Password, cancellationToken);
