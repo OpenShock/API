@@ -181,7 +181,7 @@ public sealed class ConnectionAuthorityRegistry
         {
             if (handle.IsRevoked) return RefreshResult.Revoked;
 
-            var (subject, version, mustSucceed) = handle.BeginCheck();
+            var (subject, version) = handle.BeginCheck();
 
             Grant? grant = null;
             Exception? failure = null;
@@ -209,7 +209,9 @@ public sealed class ConnectionAuthorityRegistry
                 return RefreshResult.Revoked;
             }
 
-            if (!mustSucceed)
+            // Asked now and not when the lookup started: a change can have arrived, or the grant can have expired,
+            // while the lookup was running.
+            if (!handle.IsStaleOrExpired())
             {
                 _logger.LogWarning(failure, "Failed to check {Subject}; it keeps its current grant", subject);
                 return RefreshResult.Failed;
@@ -217,9 +219,19 @@ public sealed class ConnectionAuthorityRegistry
 
             if (attempt >= MaxStaleCheckAttempts)
             {
-                _logger.LogWarning(failure, "Closing {Subject}: its grant is stale or expired and a new one could not be read after {Attempts} attempts", subject, attempt);
-                await RevokeAsync(handle, RevokeReason.CouldNotVerify, log: false);
-                return RefreshResult.Revoked;
+                if (handle.MarkRevokedIfSubjectIs(subject, RevokeReason.CouldNotVerify))
+                {
+                    _logger.LogWarning(failure, "Closing {Subject}: its grant is stale or expired and a new one could not be read after {Attempts} attempts", subject, attempt);
+                    await CloseRevokedAsync(handle);
+                    return RefreshResult.Revoked;
+                }
+
+                if (handle.IsRevoked) return RefreshResult.Revoked;
+
+                // The subject was replaced while this lookup ran. The failures were for the old subject, so the
+                // new one gets its own attempts.
+                attempt = 0;
+                continue;
             }
 
             _logger.LogDebug(failure, "Failed to check {Subject}, whose grant is stale or expired (attempt {Attempt}); retrying", subject, attempt);

@@ -341,11 +341,18 @@ public abstract class WebsocketBaseController<T> : OpenShockControllerBase, IAsy
     [NonAction]
     protected async Task ForceClose(WebSocketCloseStatus closeStatus, string? statusDescription)
     {
-        await _receiveCancellationTokenSource.CancelAsync();
-
-        if (WebSocket is { State: WebSocketState.CloseReceived or WebSocketState.Open })
+        try
         {
-            await WebSocket.CloseOutputAsync(closeStatus, statusDescription, LinkedToken);
+            // Send the close frame before stopping the receive loop. Cancelling a pending receive aborts the
+            // socket, and an aborted socket can no longer send, so the client would never see the status.
+            if (WebSocket is { State: WebSocketState.CloseReceived or WebSocketState.Open })
+            {
+                await WebSocket.CloseOutputAsync(closeStatus, statusDescription, LinkedToken);
+            }
+        }
+        finally
+        {
+            await _receiveCancellationTokenSource.CancelAsync();
         }
     }
 

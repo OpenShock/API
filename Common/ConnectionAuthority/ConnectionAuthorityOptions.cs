@@ -25,7 +25,8 @@ public sealed class ConnectionAuthorityOptions
 
     /// <summary>
     /// How often the change log is read when no "new entry" message arrived. If that message is lost, a change
-    /// waits at most this long.
+    /// waits at most this long. At least one millisecond: the wait is measured in whole milliseconds, so anything
+    /// shorter would make the reader loop without pause.
     /// </summary>
     public TimeSpan CatchUpInterval { get; set; } = TimeSpan.FromSeconds(5);
 

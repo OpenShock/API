@@ -147,8 +147,20 @@ public sealed class ConnectionHandle : IDisposable
     /// </summary>
     public Task<RefreshResult> EnsureFreshAsync(TimeSpan maxAge)
     {
-        if (_revoked) return Task.FromResult(RefreshResult.Revoked);
-        if (WasCheckedWithin(maxAge) && Grant?.IsExpired(DateTime.UtcNow) != true) return Task.FromResult(RefreshResult.Valid);
+        // Decided under one lock. Tested in separate steps, a change arriving between them could make a stale
+        // grant pass as fresh.
+        lock (_lock)
+        {
+            if (_revoked) return Task.FromResult(RefreshResult.Revoked);
+
+            var fresh = _lastChecked != 0
+                        && _version == _checkedVersion
+                        && TimeProvider.System.GetElapsedTime(_lastChecked) < maxAge
+                        && _grant is { } grant
+                        && !grant.IsExpired(DateTime.UtcNow);
+            if (fresh) return Task.FromResult(RefreshResult.Valid);
+        }
+
         return RefreshAsync();
     }
 
@@ -242,17 +254,24 @@ public sealed class ConnectionHandle : IDisposable
     }
 
     /// <summary>Returns what a check that starts now has to look up.</summary>
-    /// <returns>
-    /// The subject, the version the check will cover, and whether the check must succeed. It must when the grant
-    /// is stale or has expired: the connection then has no grant it could keep if the lookup fails.
-    /// </returns>
-    internal (ConnectionSubject Subject, long Version, bool MustSucceed) BeginCheck()
+    /// <returns>The subject and the version the check will cover.</returns>
+    internal (ConnectionSubject Subject, long Version) BeginCheck()
     {
         lock (_lock)
         {
-            var stale = _version != _checkedVersion;
-            var expired = _grant?.IsExpired(DateTime.UtcNow) == true;
-            return (_subject, _version, stale || expired);
+            return (_subject, _version);
+        }
+    }
+
+    /// <summary>
+    /// True when the grant is stale or has expired. The connection then has no grant it could keep if a lookup
+    /// fails, so the lookup must succeed.
+    /// </summary>
+    internal bool IsStaleOrExpired()
+    {
+        lock (_lock)
+        {
+            return _version != _checkedVersion || _grant?.IsExpired(DateTime.UtcNow) == true;
         }
     }
 
@@ -281,6 +300,25 @@ public sealed class ConnectionHandle : IDisposable
         lock (_lock)
         {
             if (_revoked) return false;
+            _revokeReason = reason;
+            _revoked = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Marks the connection revoked, but only if its subject is still <paramref name="checkedSubject"/>. A lookup
+    /// that failed for a subject that has since been replaced says nothing about the new one.
+    /// </summary>
+    /// <returns>
+    /// True when the caller has to close the connection. False when it is already revoked, or when the subject was
+    /// replaced; tell the two apart with <see cref="IsRevoked"/>.
+    /// </returns>
+    internal bool MarkRevokedIfSubjectIs(ConnectionSubject checkedSubject, RevokeReason reason)
+    {
+        lock (_lock)
+        {
+            if (_revoked || !ReferenceEquals(_subject, checkedSubject)) return false;
             _revokeReason = reason;
             _revoked = true;
             return true;

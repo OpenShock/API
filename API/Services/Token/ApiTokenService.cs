@@ -291,11 +291,9 @@ public sealed class ApiTokenService : IApiTokenService
             .Where(x => tokenIds.Contains(x.Id))
             .ExecuteDeleteAsync(cancellationToken);
 
-        // Close the connections that are open with the leaked tokens.
-        foreach (var tokenId in tokenIds)
-        {
-            await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
-        }
+        // Close the connections that are open with the leaked tokens. Announced together and not one after the
+        // other: when Redis is down each announcement waits for a timeout, and those waits must not add up.
+        await Task.WhenAll(tokenIds.Select(tokenId => _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId))));
 
         return nDeleted;
     }

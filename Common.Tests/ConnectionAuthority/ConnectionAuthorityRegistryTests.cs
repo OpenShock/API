@@ -421,8 +421,8 @@ public sealed class ConnectionAuthorityRegistryTests
     }
 
     /// <summary>
-    /// A periodic check that fails leaves the connection open. A change that arrives while it runs is not covered
-    /// by it, so a second check runs for the change. When that one keeps failing, the connection is closed.
+    /// A periodic check that fails leaves the connection open, unless a change arrived while it ran. The grant is
+    /// then stale when the lookup fails, so the lookup is retried and the connection is closed when it keeps failing.
     /// </summary>
     [Test]
     public async Task Signal_DuringACheckThatFails_ClosesOnceTheCheckForItFails()
@@ -455,8 +455,9 @@ public sealed class ConnectionAuthorityRegistryTests
         releaseFirstCheck.SetResult();
         await Settle(handle);
 
-        // The periodic check is tried once. The check for the change is tried four times.
-        await Assert.That(checks).IsEqualTo(5);
+        // The change arrived before the periodic check failed, so that failure already counts as the first of
+        // the four attempts.
+        await Assert.That(checks).IsEqualTo(4);
         await Assert.That(handle.IsRevoked).IsTrue();
         await Assert.That(connection.Closed).IsEqualTo(1);
     }
@@ -518,6 +519,71 @@ public sealed class ConnectionAuthorityRegistryTests
         await Assert.That(handle.IsRevoked).IsFalse();
         await Assert.That(connection.Closed).IsEqualTo(0);
         await Assert.That(handle.Grant).IsSameReferenceAs(updated);
+    }
+
+    /// <summary>
+    /// The subject is replaced during the last failing attempt for the old subject. Those failures say nothing
+    /// about the new subject, so it is checked and not closed.
+    /// </summary>
+    [Test]
+    public async Task Signal_SubjectReplacedDuringTheLastFailingAttempt_ChecksTheNewSubject()
+    {
+        var (registry, resolver) = Create();
+        var tokenId = Guid.NewGuid();
+        var publicShareId = Guid.NewGuid();
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(tokenId), connection);
+
+        var attempts = 0;
+        resolver.Resolve = subject =>
+        {
+            if (PublicShareOf(subject) == publicShareId) return Task.FromResult<Grant?>(Grant.Empty);
+
+            // The fourth attempt is the last one before the connection would be closed.
+            if (Interlocked.Increment(ref attempts) == 4) handle.UpdateSubject(OnPublicShare(handle, publicShareId));
+            throw new InvalidOperationException("database is down");
+        };
+
+        registry.Signal(AuthorityChange.ApiToken(tokenId));
+        await Settle(handle);
+
+        await Assert.That(attempts).IsEqualTo(4);
+        await Assert.That(handle.IsRevoked).IsFalse();
+        await Assert.That(connection.Closed).IsEqualTo(0);
+        await Assert.That(handle.Grant).IsNotNull();
+    }
+
+    /// <summary>
+    /// A periodic check starts while the grant is still good and fails after the grant has expired. Whether the
+    /// lookup must succeed is decided when it fails, so it is retried and the connection is closed.
+    /// </summary>
+    [Test]
+    public async Task Sweep_GrantExpiresDuringACheckThatFails_Closes()
+    {
+        var (registry, resolver) = Create(interval: TimeSpan.Zero);
+        resolver.Resolve = _ => Task.FromResult<Grant?>(new Grant { ExpiresAt = DateTime.UtcNow.AddMilliseconds(200) });
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
+
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        resolver.Resolve = async _ =>
+        {
+            Interlocked.Increment(ref attempts);
+            checkStarted.TrySetResult();
+
+            // Fails only after the grant has expired.
+            await Task.Delay(400);
+            throw new InvalidOperationException("database is down");
+        };
+
+        registry.Sweep(DateTime.UtcNow);
+        await checkStarted.Task;
+        await Settle(handle);
+
+        await Assert.That(attempts).IsEqualTo(4);
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.ClosedFor).IsEqualTo(RevokeReason.CouldNotVerify);
     }
 
     /// <summary>A guest connection is tracked without a first check. A change followed by failing lookups closes it too.</summary>

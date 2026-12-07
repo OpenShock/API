@@ -37,7 +37,9 @@ public sealed class PublicShareService : IPublicShareService
 
         var now = DateTime.UtcNow;
         await _db.PublicShares
-            .Where(x => x.OwnerId == ownerId && x.Slug == slug && x.ExpiresAt != null && x.ExpiresAt <= now)
+            // The share being edited is left out. If it expired a moment ago, clearing its slug here would not be
+            // undone by the save that follows, because the slug it keeps is unchanged as far as EF Core can tell.
+            .Where(x => x.OwnerId == ownerId && x.Slug == slug && x.Id != publicShareId && x.ExpiresAt != null && x.ExpiresAt <= now)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.Slug, (string?)null), cancellationToken);
 
         var taken = await _db.PublicShares.AnyAsync(x => x.OwnerId == ownerId && x.Slug == slug && x.Id != publicShareId, cancellationToken);
