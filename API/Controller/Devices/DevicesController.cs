@@ -109,7 +109,6 @@ public sealed partial class DevicesController
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully regenerated device token</response>
     /// <response code="404">Device does not exist</response>
-    /// <response code="500">Failed to save regenerated token</response>
     [HttpPut("{deviceId}")]
     [ApiVersion(1)]
     [TokenPermission(PermissionType.Devices_Auth)]

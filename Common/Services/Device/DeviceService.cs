@@ -42,17 +42,16 @@ public sealed class DeviceService : IDeviceService
     /// <inheritdoc />
     public async Task<string?> RegenerateTokenAsync(Guid ownerId, Guid deviceId, CancellationToken cancellationToken = default)
     {
-        var device = await _db.Devices.FirstOrDefaultAsync(x => x.OwnerId == ownerId && x.Id == deviceId, cancellationToken);
-        if (device is null) return null;
+        var token = CryptoUtils.RandomString(256);
 
-        device.Token = CryptoUtils.RandomString(256);
-
-        var affected = await _db.SaveChangesAsync(cancellationToken);
-        if (affected <= 0) throw new Exception("Failed to save regenerated token");
+        var affected = await _db.Devices
+            .Where(x => x.OwnerId == ownerId && x.Id == deviceId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Token, token), cancellationToken);
+        if (affected <= 0) return null;
 
         // The gateway closes a hub that is still connected with the old token.
-        await _redisPubService.SendAuthorityChanged(AuthorityChange.Device(device.Id));
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.Device(deviceId));
 
-        return device.Token;
+        return token;
     }
 }
