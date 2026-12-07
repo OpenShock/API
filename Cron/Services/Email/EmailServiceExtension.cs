@@ -1,6 +1,7 @@
 ﻿using OpenShock.Common.Extensions;
 using OpenShock.Common.Options;
 using OpenShock.Cron.Options;
+using OpenShock.Cron.Services.Email.AmazonSes;
 using OpenShock.Cron.Services.Email.Mailjet;
 using OpenShock.Cron.Services.Email.Outbox;
 using OpenShock.Cron.Services.Email.Smtp;
@@ -37,6 +38,9 @@ public static class EmailServiceExtension
                 break;
             case MailOptions.MailType.Smtp:
                 builder.AddSmtpEmailService();
+                break;
+            case MailOptions.MailType.AmazonSes:
+                builder.AddAmazonSesEmailService();
                 break;
             case MailOptions.MailType.None:
             default:
