@@ -81,7 +81,7 @@ public sealed class CronApplicationFactory : WebApplicationFactory<Program>, IAs
             { "OPENSHOCK__MAIL__SENDER__NAME", "OpenShock" },
             { "OPENSHOCK__MAIL__SMTP__HOST", Mailpit.SmtpHost },
             { "OPENSHOCK__MAIL__SMTP__PORT", Mailpit.SmtpPort.ToString() },
-            { "OPENSHOCK__MAIL__SMTP__ENABLESSL", "false" },
+            { "OPENSHOCK__MAIL__SMTP__SECURITY", "None" },
             { "OPENSHOCK__MAIL__SMTP__VERIFYCERTIFICATE", "false" },
         };
 
