@@ -6,17 +6,27 @@ public enum RefreshResult
     /// <summary>The connection may stay open, and <see cref="ConnectionHandle.Grant"/> is up to date.</summary>
     Valid,
 
-    /// <summary>
-    /// The connection was closed. Either it no longer has access, or something it depends on changed and its new
-    /// grant could not be read.
-    /// </summary>
+    /// <summary>The connection was closed. <see cref="ConnectionHandle.RevokeReason"/> says why.</summary>
     Revoked,
 
     /// <summary>
-    /// The lookup failed (database or Redis error) and nothing had changed. The connection stays open with the
-    /// grant it had and is checked again at the next sweep.
+    /// The lookup failed (database or Redis error) while the grant was neither stale nor expired. The connection
+    /// stays open with the grant it had and is checked again at the next sweep.
     /// </summary>
     Failed
+}
+
+/// <summary>Why a connection was revoked.</summary>
+public enum RevokeReason
+{
+    /// <summary>A check found that the connection no longer has access.</summary>
+    AccessLost,
+
+    /// <summary>
+    /// The server could not find out whether the connection still has access: its grant could not be read, or this
+    /// instance can no longer receive changes. The client may reconnect with the same credentials.
+    /// </summary>
+    CouldNotVerify
 }
 
 /// <summary>
@@ -36,7 +46,7 @@ public enum RefreshResult
 /// false. A check that started before a change therefore cannot make the grant look up to date.
 /// </para>
 /// <para>
-/// If the lookup keeps failing while the grant is stale, the connection is closed. See
+/// If the lookup keeps failing while the grant is stale or expired, the connection is closed. See
 /// <see cref="ConnectionAuthorityRegistry.CheckOnceAsync"/>.
 /// </para>
 /// </remarks>
@@ -55,6 +65,7 @@ public sealed class ConnectionHandle : IDisposable
 
     private volatile ConnectionSubject _subject;
     private volatile bool _revoked;
+    private RevokeReason _revokeReason;
     private Grant? _grant;
 
     /// <summary>Goes up every time the subject is replaced or a change arrives for it.</summary>
@@ -92,6 +103,18 @@ public sealed class ConnectionHandle : IDisposable
 
     /// <summary>True once the connection has been revoked. It is set before the connection is closed and never reset.</summary>
     public bool IsRevoked => _revoked;
+
+    /// <summary>Why the connection was revoked. Null while it is not revoked.</summary>
+    public RevokeReason? RevokeReason
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _revoked ? _revokeReason : null;
+            }
+        }
+    }
 
     /// <summary>
     /// Replaces the subject, for a connection that starts depending on more after it was registered (a SignalR
@@ -220,14 +243,16 @@ public sealed class ConnectionHandle : IDisposable
 
     /// <summary>Returns what a check that starts now has to look up.</summary>
     /// <returns>
-    /// The subject, the version the check will cover, and whether the grant is stale (which decides what happens
-    /// if the lookup fails).
+    /// The subject, the version the check will cover, and whether the check must succeed. It must when the grant
+    /// is stale or has expired: the connection then has no grant it could keep if the lookup fails.
     /// </returns>
-    internal (ConnectionSubject Subject, long Version, bool IsStale) BeginCheck()
+    internal (ConnectionSubject Subject, long Version, bool MustSucceed) BeginCheck()
     {
         lock (_lock)
         {
-            return (_subject, _version, _version != _checkedVersion);
+            var stale = _version != _checkedVersion;
+            var expired = _grant?.IsExpired(DateTime.UtcNow) == true;
+            return (_subject, _version, stale || expired);
         }
     }
 
@@ -251,17 +276,18 @@ public sealed class ConnectionHandle : IDisposable
 
     /// <summary>Marks the connection revoked.</summary>
     /// <returns>True for the first caller only. That caller has to close the connection.</returns>
-    internal bool MarkRevoked()
+    internal bool MarkRevoked(RevokeReason reason)
     {
         lock (_lock)
         {
             if (_revoked) return false;
+            _revokeReason = reason;
             _revoked = true;
             return true;
         }
     }
 
-    internal Task CloseConnectionAsync() => _connection.CloseAsync();
+    internal Task CloseConnectionAsync() => _connection.CloseAsync(_revokeReason);
 
     /// <summary>Stops tracking the connection. Does not close it.</summary>
     public void Dispose() => _registry.Remove(this);

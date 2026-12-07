@@ -24,6 +24,7 @@ public sealed class ConnectionAuthorityRegistryTests
     {
         public bool AcceptGrants { get; set; } = true;
         public int Closed;
+        public RevokeReason? ClosedFor;
         public Grant? LastApplied;
 
         /// <summary>The task <c>CloseAsync</c> returns. Replace it to simulate a remote end that is slow to close.</summary>
@@ -35,8 +36,9 @@ public sealed class ConnectionAuthorityRegistryTests
             return AcceptGrants;
         }
 
-        public Task CloseAsync()
+        public Task CloseAsync(RevokeReason reason)
         {
+            ClosedFor = reason;
             Interlocked.Increment(ref Closed);
             return Closing;
         }
@@ -277,15 +279,33 @@ public sealed class ConnectionAuthorityRegistryTests
         var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
         var callsAfterRegister = resolver.Calls;
 
-        // The connection was checked a moment ago, but its grant has expired since. The lookup now fails.
-        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
-        await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Failed);
-        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
-
-        // Once the lookup works again, the token is found to be expired.
+        // The connection was checked a moment ago, but its grant has expired since. The check finds the token expired.
         resolver.Resolve = _ => Task.FromResult<Grant?>(null);
         await Assert.That(await handle.EnsureFreshAsync(TimeSpan.FromMinutes(1))).IsEqualTo(RefreshResult.Revoked);
+        await Assert.That(resolver.Calls).IsEqualTo(callsAfterRegister + 1);
         await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(connection.ClosedFor).IsEqualTo(RevokeReason.AccessLost);
+    }
+
+    /// <summary>
+    /// An expired grant gives the connection nothing to keep. When the lookup keeps failing, the connection is
+    /// closed, the same as one with a stale grant.
+    /// </summary>
+    [Test]
+    public async Task Sweep_GrantExpired_CheckFails_Closes()
+    {
+        var (registry, resolver) = Create();
+        resolver.Resolve = _ => Task.FromResult<Grant?>(new Grant { ExpiresAt = DateTime.UtcNow.AddSeconds(-1) });
+        var connection = new FakeConnection();
+        var (handle, _) = await registry.RegisterAsync(SignalR(), connection);
+
+        resolver.Resolve = _ => throw new InvalidOperationException("database is down");
+        registry.Sweep(DateTime.UtcNow);
+        await Settle(handle);
+
+        await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(connection.ClosedFor).IsEqualTo(RevokeReason.CouldNotVerify);
     }
 
     [Test]
@@ -388,8 +408,10 @@ public sealed class ConnectionAuthorityRegistryTests
         await Settle(handle);
 
         await Assert.That(handle.IsRevoked).IsTrue();
+        await Assert.That(handle.RevokeReason).IsEqualTo(RevokeReason.CouldNotVerify);
         await Assert.That(handle.Grant).IsNull();
         await Assert.That(connection.Closed).IsEqualTo(1);
+        await Assert.That(connection.ClosedFor).IsEqualTo(RevokeReason.CouldNotVerify);
         await Assert.That(await handle.RefreshAsync()).IsEqualTo(RefreshResult.Revoked);
 
         await Assert.That(otherHandle.IsRevoked).IsFalse();
@@ -676,6 +698,7 @@ public sealed class ConnectionAuthorityRegistryTests
         await Assert.That(otherHandle.IsRevoked).IsTrue();
         await Assert.That(stalled.Closed).IsEqualTo(1);
         await Assert.That(other.Closed).IsEqualTo(1);
+        await Assert.That(other.ClosedFor).IsEqualTo(RevokeReason.CouldNotVerify);
         await Assert.That(registry.Count).IsEqualTo(0);
     }
 

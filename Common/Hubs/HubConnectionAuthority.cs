@@ -135,8 +135,9 @@ public sealed class HubConnectionAuthority
         }
 
         /// <summary>Aborts the connection. This also discards the hub calls it still had queued.</summary>
-        public Task CloseAsync()
+        public Task CloseAsync(RevokeReason reason)
         {
+            // Abort carries no reason to the client. A call still queued on the connection gets one from the hub filter.
             _context.Abort();
             return Task.CompletedTask;
         }

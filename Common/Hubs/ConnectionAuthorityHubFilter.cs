@@ -106,7 +106,11 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
         return await next(invocationContext);
     }
 
-    private static HubException Revoked(ConnectionHandle handle) => new(handle.Subject is SignalRSubject { PublicShare: not null }
-        ? "Access to this public share is no longer valid"
-        : "Authentication is no longer valid");
+    private static HubException Revoked(ConnectionHandle handle) => new(handle switch
+    {
+        // The connection was closed without its credentials being rejected, so the client may reconnect.
+        { RevokeReason: RevokeReason.CouldNotVerify } => "Authentication could not be verified",
+        { Subject: SignalRSubject { PublicShare: not null } } => "Access to this public share is no longer valid",
+        _ => "Authentication is no longer valid"
+    });
 }

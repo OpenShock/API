@@ -162,11 +162,13 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         switch (authorityResult)
         {
-            case RefreshResult.Revoked:
+            case RefreshResult.Revoked when authority.RevokeReason == RevokeReason.AccessLost:
                 // The hub exists and the caller has access to it (both checked above), so a rejection here means the
                 // token or session is no longer valid.
                 return _credential is ApiTokenCredential ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
+            case RefreshResult.Revoked:
             case RefreshResult.Failed:
+                // The caller's access could not be read. Its token or session was not rejected.
                 return ExceptionError.Exception;
         }
 
@@ -242,7 +244,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     /// Closes the socket after the registry revoked the connection. The registry has already marked it revoked,
     /// so frames are being dropped by the time this runs.
     /// </summary>
-    Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
+    Task IAuthorizedConnection.CloseAsync(RevokeReason reason) => CloseRevoked(reason, AuthorityRevokedDescription);
 
     /// <summary>
     /// Post action context
@@ -264,9 +266,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         // The connection was revoked between the precondition check and the socket being accepted. There was no
         // open socket for the registry to close then, so close it here.
-        if (Authority.IsRevoked)
+        if (Authority.RevokeReason is { } revokeReason)
         {
-            await CloseRevoked(AuthorityRevokedDescription);
+            await CloseRevoked(revokeReason, AuthorityRevokedDescription);
             return;
         }
 

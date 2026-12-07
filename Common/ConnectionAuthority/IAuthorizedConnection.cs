@@ -21,5 +21,9 @@ public interface IAuthorizedConnection
     /// Closes the connection because it was revoked. Called at most once. Must not throw when the connection is
     /// already closing or was never opened.
     /// </summary>
-    Task CloseAsync();
+    /// <param name="reason">
+    /// Why it was revoked. Where the protocol allows it, tell the client, so it can tell lost access apart from a
+    /// server-side problem after which it may simply reconnect.
+    /// </param>
+    Task CloseAsync(RevokeReason reason);
 }

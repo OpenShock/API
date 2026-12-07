@@ -35,8 +35,8 @@ namespace OpenShock.Common.ConnectionAuthority;
 /// also notices grants that expired. It covers idle connections too.</item>
 /// </list>
 /// <para>
-/// When the lookup itself fails (database or Redis error), the outcome depends on whether the grant was stale.
-/// See <see cref="CheckOnceAsync"/>.
+/// When the lookup itself fails (database or Redis error), the outcome depends on whether the connection still
+/// has a grant it can keep. See <see cref="CheckOnceAsync"/>.
 /// </para>
 /// <para>
 /// Each instance has its own registry and tracks only its own connections. A change is compared against every
@@ -51,7 +51,7 @@ public sealed class ConnectionAuthorityRegistry
     /// </summary>
     private const int MaxConcurrentChecks = 32;
 
-    /// <summary>How many times a failing lookup is tried for a stale connection before the connection is closed.</summary>
+    /// <summary>How many times a failing lookup is tried for a stale or expired grant before the connection is closed.</summary>
     private const int MaxStaleCheckAttempts = 4;
 
     private readonly ConcurrentDictionary<ConnectionHandle, byte> _handles = new();
@@ -68,7 +68,7 @@ public sealed class ConnectionAuthorityRegistry
     }
 
     /// <summary>
-    /// The wait before the first retry of a failed lookup for a stale connection. It doubles for each further
+    /// The wait before the first retry of a failed lookup for a stale or expired grant. It doubles for each further
     /// retry, so the defaults give 0.5 s, 1 s and 2 s. Tests set it to zero.
     /// </summary>
     internal TimeSpan StaleCheckRetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
@@ -164,14 +164,15 @@ public sealed class ConnectionAuthorityRegistry
     /// Runs one check: reads the connection's grant and stores it, or revokes the connection if it has no access.
     /// </summary>
     /// <remarks>
-    /// <para>What happens when the lookup throws depends on whether the grant is stale:</para>
+    /// <para>What happens when the lookup throws depends on whether the connection has a grant it can keep:</para>
     /// <list type="bullet">
-    /// <item><b>Not stale</b> (the check ran because time passed or the grant expired): the connection keeps the
-    /// grant it had and the result is <see cref="RefreshResult.Failed"/>. An outage on its own therefore closes
-    /// nothing. The next sweep tries again.</item>
-    /// <item><b>Stale</b>: the lookup is retried a few times. If it still fails, the connection is revoked. We
-    /// cannot tell whether it still has access, and leaving it open would keep sending it pushed messages
-    /// (control logs, device updates, public share updates). The client can reconnect once lookups work.</item>
+    /// <item><b>The grant is current</b> (the check ran only because time passed): the connection keeps its
+    /// grant and the result is <see cref="RefreshResult.Failed"/>. An outage on its own therefore closes nothing.
+    /// The next sweep tries again.</item>
+    /// <item><b>The grant is stale or expired</b>: the lookup is retried a few times. If it still fails, the
+    /// connection is revoked with <see cref="RevokeReason.CouldNotVerify"/>. We cannot tell whether it still
+    /// has access, and leaving it open would keep sending it pushed messages (control logs, device updates,
+    /// public share updates). The client can reconnect once lookups work.</item>
     /// </list>
     /// </remarks>
     internal async Task<RefreshResult> CheckOnceAsync(ConnectionHandle handle)
@@ -180,7 +181,7 @@ public sealed class ConnectionAuthorityRegistry
         {
             if (handle.IsRevoked) return RefreshResult.Revoked;
 
-            var (subject, version, isStale) = handle.BeginCheck();
+            var (subject, version, mustSucceed) = handle.BeginCheck();
 
             Grant? grant = null;
             Exception? failure = null;
@@ -204,11 +205,11 @@ public sealed class ConnectionAuthorityRegistry
             {
                 if (grant is not null && handle.Accept(grant, version)) return RefreshResult.Valid;
 
-                await RevokeAsync(handle);
+                await RevokeAsync(handle, RevokeReason.AccessLost);
                 return RefreshResult.Revoked;
             }
 
-            if (!isStale)
+            if (!mustSucceed)
             {
                 _logger.LogWarning(failure, "Failed to check {Subject}; it keeps its current grant", subject);
                 return RefreshResult.Failed;
@@ -216,12 +217,12 @@ public sealed class ConnectionAuthorityRegistry
 
             if (attempt >= MaxStaleCheckAttempts)
             {
-                _logger.LogWarning(failure, "Closing {Subject}: something it depends on changed and its new grant could not be read after {Attempts} attempts", subject, attempt);
-                await RevokeAsync(handle, log: false);
+                _logger.LogWarning(failure, "Closing {Subject}: its grant is stale or expired and a new one could not be read after {Attempts} attempts", subject, attempt);
+                await RevokeAsync(handle, RevokeReason.CouldNotVerify, log: false);
                 return RefreshResult.Revoked;
             }
 
-            _logger.LogDebug(failure, "Failed to check {Subject} after a change (attempt {Attempt}); retrying", subject, attempt);
+            _logger.LogDebug(failure, "Failed to check {Subject}, whose grant is stale or expired (attempt {Attempt}); retrying", subject, attempt);
 
             // Waited outside the gate, so a retrying connection does not hold up the checks of others.
             await Task.Delay(StaleCheckRetryDelay * (1 << (attempt - 1)));
@@ -245,13 +246,13 @@ public sealed class ConnectionAuthorityRegistry
         _logger.LogWarning("Closing all {Count} open connection(s): this instance can no longer receive authority changes", handles.Length);
 
         // RevokeAsync never throws, so the tasks can be left unobserved.
-        foreach (var handle in handles) _ = RevokeAsync(handle, log: false);
+        foreach (var handle in handles) _ = RevokeAsync(handle, RevokeReason.CouldNotVerify, log: false);
     }
 
     /// <summary>Marks the connection revoked and closes it. Does nothing if it is already revoked. Never throws.</summary>
-    private Task RevokeAsync(ConnectionHandle handle, bool log = true)
+    private Task RevokeAsync(ConnectionHandle handle, RevokeReason reason, bool log = true)
     {
-        if (!handle.MarkRevoked()) return Task.CompletedTask;
+        if (!handle.MarkRevoked(reason)) return Task.CompletedTask;
 
         if (log) _logger.LogInformation("Closing {Subject}: it no longer has access", handle.Subject);
 

@@ -3,6 +3,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Mvc;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Results;
 using OpenShock.Common.Utils;
@@ -349,13 +350,24 @@ public abstract class WebsocketBaseController<T> : OpenShockControllerBase, IAsy
     }
 
     /// <summary>
-    /// Closes the socket with a policy violation status, because the connection's session, token, account or hub was
-    /// revoked. Does nothing if the socket has not been accepted yet. In that case the code that is still setting
-    /// the connection up refuses or closes it.
+    /// Closes the socket because the connection authority revoked the connection. Does nothing if the socket has
+    /// not been accepted yet. In that case the code that is still setting the connection up refuses or closes it.
     /// </summary>
+    /// <param name="reason">
+    /// <see cref="RevokeReason.AccessLost"/> closes with a policy violation status and
+    /// <paramref name="accessLostDescription"/>. <see cref="RevokeReason.CouldNotVerify"/> closes with an internal
+    /// server error status, which tells the client that its credentials were not rejected and it may reconnect.
+    /// </param>
+    /// <param name="accessLostDescription">The close description for <see cref="RevokeReason.AccessLost"/>.</param>
     [NonAction]
-    protected Task CloseRevoked(string statusDescription) =>
-        WebSocket is null ? Task.CompletedTask : ForceClose(WebSocketCloseStatus.PolicyViolation, statusDescription);
+    protected Task CloseRevoked(RevokeReason reason, string accessLostDescription)
+    {
+        if (WebSocket is null) return Task.CompletedTask;
+
+        return reason == RevokeReason.AccessLost
+            ? ForceClose(WebSocketCloseStatus.PolicyViolation, accessLostDescription)
+            : ForceClose(WebSocketCloseStatus.InternalServerError, "Access could not be verified, reconnect");
+    }
 
     /// <summary>
     /// Send initial data to the client

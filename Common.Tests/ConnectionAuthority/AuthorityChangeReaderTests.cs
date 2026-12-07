@@ -84,7 +84,7 @@ public sealed class AuthorityChangeReaderTests
         /// <summary>The task <c>CloseAsync</c> returns. Replace it to simulate a remote end that is slow to close.</summary>
         public Task Closing { get; init; } = Task.CompletedTask;
 
-        public Task CloseAsync()
+        public Task CloseAsync(RevokeReason reason)
         {
             Interlocked.Increment(ref Closed);
             return Closing;
