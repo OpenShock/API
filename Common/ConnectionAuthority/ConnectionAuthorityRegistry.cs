@@ -4,40 +4,55 @@ using Microsoft.Extensions.Options;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// The long-lived connections open on this instance and what each may currently do.
+/// Tracks the long-lived connections open on this instance (SignalR, live control and hub sockets) and keeps each
+/// one's permissions up to date, closing it when it loses access.
 /// </summary>
 /// <remarks>
-/// A connection is authenticated once, when it opens, and then lives for as long as the client likes. This is
-/// what keeps it from outliving the session, token, share or account it depends on. Three things make a
-/// connection check again, and they all end in the same <see cref="ConnectionHandle.RefreshAsync"/>:
-/// <list type="bullet">
-/// <item>registering, which closes the gap between authenticating and being reachable by a change;</item>
-/// <item>a change announced over Redis, see <see cref="Signal"/> and <see cref="AuthorityChangeReader"/>, or the
-/// chance that one was missed for good, see <see cref="SignalAll"/>;</item>
-/// <item>time, for a change whose announcement was lost or a grant that simply expired, see
-/// <see cref="Sweep"/>. This covers every connection, idle or not, so none stays open for much longer than
-/// <see cref="Interval"/> after what it depends on is gone.</item>
-/// </list>
-/// A check that fails (database or Redis trouble) does not close a connection by itself. What it leaves behind
-/// depends on why it ran. After an announced change the connection has no usable
-/// <see cref="ConnectionHandle.Grant"/> until a check succeeds, so a pause or a revocation that was announced
-/// takes effect on everything the connection asks for even while it cannot be looked up. What is pushed to it
-/// (its user's control logs and device updates, a public share's updates) does not ask the grant and still
-/// arrives, so that state is only put up with for <see cref="CloseAfterChangeUnchecked"/>: after it the
-/// connection is closed. After a check that ran only because time passed, the connection keeps what it had and
-/// stays. Either way the check is tried again at every sweep.
 /// <para>
-/// Local to the process: every instance tracks its own connections and reacts to the same Redis messages.
-/// A change is matched against every connection, which is fine for how rarely authority changes.
+/// A long-lived connection is authenticated once, when it opens. Without this class it would keep working after
+/// its session, API token, account, hub or public share was changed or removed.
+/// </para>
+/// <para>Terms used throughout this namespace:</para>
+/// <list type="bullet">
+/// <item><b>Subject</b>: what a connection depends on (<see cref="ConnectionSubject"/>).</item>
+/// <item><b>Grant</b>: the connection's current permissions (<see cref="Grant"/>).</item>
+/// <item><b>Change</b>: a notice that a user, session, API token, hub or public share changed
+/// (<see cref="AuthorityChange"/>). It carries only the id, never the new state.</item>
+/// <item><b>Check</b>: reading a connection's grant again through <see cref="IGrantResolver"/> (a database
+/// query, plus a Redis read for sessions).</item>
+/// <item><b>Stale</b>: a change arrived for the connection and no successful check has started since. A stale
+/// grant reads as null, so the connection can do nothing until it is checked.</item>
+/// <item><b>Revoke</b>: mark the connection as ended and close it. This is permanent; the client has to
+/// reconnect.</item>
+/// </list>
+/// <para>A connection is checked in three situations:</para>
+/// <list type="bullet">
+/// <item>When it registers. It authenticated before it was tracked, so a change in between would otherwise be
+/// missed.</item>
+/// <item>When a change arrives that affects it (<see cref="Signal"/>), or when changes may have been missed
+/// (<see cref="SignalAll"/>). Changes arrive through <see cref="AuthorityChangeReader"/>.</item>
+/// <item>Periodically (<see cref="Sweep"/>). This is the backstop for a change that was never announced, and it
+/// also notices grants that expired. It covers idle connections too.</item>
+/// </list>
+/// <para>
+/// When the lookup itself fails (database or Redis error), the outcome depends on whether the grant was stale.
+/// See <see cref="CheckOnceAsync"/>.
+/// </para>
+/// <para>
+/// Each instance has its own registry and tracks only its own connections. A change is compared against every
+/// tracked connection, which is acceptable because changes are rare.
 /// </para>
 /// </remarks>
 public sealed class ConnectionAuthorityRegistry
 {
     /// <summary>
-    /// How many connections may be checked at once. Connections that opened together come due together, and a
-    /// change to one account or hub can reach many; this keeps either from taking every database connection.
+    /// The maximum number of checks running at once. Many connections can become due together (they opened
+    /// together, or one change affects them all), and this stops them from using every database connection.
     /// </summary>
     private const int MaxConcurrentChecks = 32;
+
+    /// <summary>How many times a failing lookup is tried for a stale connection before the connection is closed.</summary>
+    private const int MaxStaleCheckAttempts = 4;
 
     private readonly ConcurrentDictionary<ConnectionHandle, byte> _handles = new();
     private readonly SemaphoreSlim _checkGate = new(MaxConcurrentChecks, MaxConcurrentChecks);
@@ -52,29 +67,30 @@ public sealed class ConnectionAuthorityRegistry
         _logger = logger;
     }
 
-    /// <summary>What elapsed time is measured with. Only replaced in tests.</summary>
-    internal TimeProvider Time { get; init; } = TimeProvider.System;
+    /// <summary>
+    /// The wait before the first retry of a failed lookup for a stale connection. It doubles for each further
+    /// retry, so the defaults give 0.5 s, 1 s and 2 s. Tests set it to zero.
+    /// </summary>
+    internal TimeSpan StaleCheckRetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>How long a successful check stays good before time alone is a reason to check again.</summary>
+    /// <summary>See <see cref="ConnectionAuthorityOptions.Interval"/>.</summary>
     public TimeSpan Interval => _options.Value.Interval;
 
-    /// <summary><see cref="Interval"/> for live control connections, which are checked more often.</summary>
+    /// <summary>See <see cref="ConnectionAuthorityOptions.LiveControlInterval"/>.</summary>
     public TimeSpan LiveControlInterval => _options.Value.LiveControlInterval;
 
-    /// <summary>How often the log of announced changes is read without being told to, see <see cref="AuthorityChangeSubscriber"/>.</summary>
+    /// <summary>See <see cref="ConnectionAuthorityOptions.CatchUpInterval"/>.</summary>
     public TimeSpan CatchUpInterval => _options.Value.CatchUpInterval;
 
-    /// <summary>How long the log of announced changes may be out of reach before <see cref="CloseAll"/>.</summary>
+    /// <summary>See <see cref="ConnectionAuthorityOptions.CloseAfterLogUnreachable"/>.</summary>
     public TimeSpan CloseAfterLogUnreachable => _options.Value.CloseAfterLogUnreachable;
 
-    /// <summary>How long a change announced for a connection may go unchecked, while checking fails, before the connection is closed.</summary>
-    public TimeSpan CloseAfterChangeUnchecked => _options.Value.CloseAfterChangeUnchecked;
-
+    /// <summary>The number of connections tracked on this instance.</summary>
     public int Count => _handles.Count;
 
     /// <summary>
-    /// Start tracking a connection without checking it yet, for one whose first use will. Changes reach it from
-    /// here on.
+    /// Starts tracking a connection without checking it. Use this when the connection's first use checks it
+    /// anyway. Changes reach the connection from this call on.
     /// </summary>
     public ConnectionHandle Track(ConnectionSubject subject, IAuthorizedConnection connection)
     {
@@ -84,12 +100,12 @@ public sealed class ConnectionAuthorityRegistry
     }
 
     /// <summary>
-    /// Start tracking a connection and check it once. The connection was authenticated before it was tracked,
-    /// so a change announced in between found nothing to act on; this check sees it.
+    /// Starts tracking a connection and checks it once. The check is needed because the connection authenticated
+    /// before it was tracked, and a change in between did not reach it.
     /// </summary>
     /// <returns>
-    /// The handle, and how that first check went. On <see cref="RefreshResult.Revoked"/> the connection was already
-    /// closed and is no longer tracked.
+    /// The handle and the result of the first check. On <see cref="RefreshResult.Revoked"/> the connection has
+    /// already been closed and is no longer tracked.
     /// </returns>
     public async Task<(ConnectionHandle Handle, RefreshResult Result)> RegisterAsync(ConnectionSubject subject, IAuthorizedConnection connection)
     {
@@ -99,20 +115,20 @@ public sealed class ConnectionAuthorityRegistry
     }
 
     /// <summary>
-    /// Something changed: every connection it can affect loses what it was granted and checks again. Returns at
-    /// once, so it is safe to call from a Redis callback.
+    /// Handles a change: every connection it affects becomes stale and is checked. Returns immediately without
+    /// waiting for the checks, so it is safe to call from a Redis callback.
     /// </summary>
     public void Signal(AuthorityChange change) => SignalWhere(subject => subject.IsAffectedBy(change));
 
     /// <summary>
-    /// Changes may have been announced that this instance cannot learn of anymore, so every connection is treated
-    /// as if one had been announced for it.
+    /// Makes every connection stale and checks it. Used when this instance may have missed changes and cannot
+    /// tell which.
     /// </summary>
     public void SignalAll() => SignalWhere(_ => true);
 
     /// <summary>
-    /// Like <see cref="Signal"/>, for a change that cannot be named: every connection <paramref name="affected"/>
-    /// picks is treated as if one had been announced for it.
+    /// Makes every connection that <paramref name="affected"/> selects stale and checks it. Like
+    /// <see cref="Signal"/>, for when there is no specific change to match against.
     /// </summary>
     public void SignalWhere(Func<ConnectionSubject, bool> affected)
     {
@@ -126,27 +142,15 @@ public sealed class ConnectionAuthorityRegistry
     }
 
     /// <summary>
-    /// Time as a reason to check again: connections whose last good check is older than their interval or did
-    /// not cover a change announced since, and connections whose grant has reached its expiry. And time as a
-    /// limit: a connection whose announced change could not be checked for <see cref="CloseAfterChangeUnchecked"/>
-    /// is closed.
+    /// The periodic pass over all connections. It checks a connection when its grant has expired, when its grant
+    /// is stale, or when its last successful check is older than its interval.
     /// </summary>
     public void Sweep(DateTime now)
     {
         var interval = Interval;
         var liveControlInterval = LiveControlInterval;
-        var closeAfterChangeUnchecked = CloseAfterChangeUnchecked;
         foreach (var handle in _handles.Keys)
         {
-            if (handle.MarkRevokedIfUncheckedFor(closeAfterChangeUnchecked))
-            {
-                _logger.LogWarning("Closing {Subject}: a change was announced for it and what it may do now could not be looked up", handle.Subject);
-
-                // Never throws, and closing is not worth holding the other connections up for.
-                _ = CloseRevokedAsync(handle);
-                continue;
-            }
-
             var expired = handle.Grant is { } grant && grant.IsExpired(now);
             var maxAge = handle.Subject is LiveControlSubject ? liveControlInterval : interval;
 
@@ -156,67 +160,105 @@ public sealed class ConnectionAuthorityRegistry
 
     internal void Remove(ConnectionHandle handle) => _handles.TryRemove(handle, out _);
 
+    /// <summary>
+    /// Runs one check: reads the connection's grant and stores it, or revokes the connection if it has no access.
+    /// </summary>
+    /// <remarks>
+    /// <para>What happens when the lookup throws depends on whether the grant is stale:</para>
+    /// <list type="bullet">
+    /// <item><b>Not stale</b> (the check ran because time passed or the grant expired): the connection keeps the
+    /// grant it had and the result is <see cref="RefreshResult.Failed"/>. An outage on its own therefore closes
+    /// nothing. The next sweep tries again.</item>
+    /// <item><b>Stale</b>: the lookup is retried a few times. If it still fails, the connection is revoked. We
+    /// cannot tell whether it still has access, and leaving it open would keep sending it pushed messages
+    /// (control logs, device updates, public share updates). The client can reconnect once lookups work.</item>
+    /// </list>
+    /// </remarks>
     internal async Task<RefreshResult> CheckOnceAsync(ConnectionHandle handle)
     {
-        if (handle.IsRevoked) return RefreshResult.Revoked;
-
-        var (subject, changes) = handle.BeginCheck();
-
-        Grant? grant;
-        await _checkGate.WaitAsync();
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            await using var scope = _scopeFactory.CreateAsyncScope();
-            var resolver = scope.ServiceProvider.GetRequiredService<IGrantResolver>();
-            grant = await resolver.ResolveAsync(subject, CancellationToken.None);
-        }
-        catch (Exception e)
-        {
-            // A transient failure must not drop a legitimate connection. It is checked again at the next sweep.
-            _logger.LogWarning(e, "Error while checking what a {Subject} may do", subject);
-            handle.CheckFailed(changes);
-            return RefreshResult.Failed;
-        }
-        finally
-        {
-            _checkGate.Release();
-        }
+            if (handle.IsRevoked) return RefreshResult.Revoked;
 
-        if (grant is not null && handle.Accept(grant, changes)) return RefreshResult.Valid;
+            var (subject, version, isStale) = handle.BeginCheck();
 
-        await RevokeAsync(handle);
-        return RefreshResult.Revoked;
+            Grant? grant = null;
+            Exception? failure = null;
+            await _checkGate.WaitAsync();
+            try
+            {
+                await using var scope = _scopeFactory.CreateAsyncScope();
+                var resolver = scope.ServiceProvider.GetRequiredService<IGrantResolver>();
+                grant = await resolver.ResolveAsync(subject, CancellationToken.None);
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+            finally
+            {
+                _checkGate.Release();
+            }
+
+            if (failure is null)
+            {
+                if (grant is not null && handle.Accept(grant, version)) return RefreshResult.Valid;
+
+                await RevokeAsync(handle);
+                return RefreshResult.Revoked;
+            }
+
+            if (!isStale)
+            {
+                _logger.LogWarning(failure, "Failed to check {Subject}; it keeps its current grant", subject);
+                return RefreshResult.Failed;
+            }
+
+            if (attempt >= MaxStaleCheckAttempts)
+            {
+                _logger.LogWarning(failure, "Closing {Subject}: something it depends on changed and its new grant could not be read after {Attempts} attempts", subject, attempt);
+                await RevokeAsync(handle, log: false);
+                return RefreshResult.Revoked;
+            }
+
+            _logger.LogDebug(failure, "Failed to check {Subject} after a change (attempt {Attempt}); retrying", subject, attempt);
+
+            // Waited outside the gate, so a retrying connection does not hold up the checks of others.
+            await Task.Delay(StaleCheckRetryDelay * (1 << (attempt - 1)));
+        }
     }
 
     /// <summary>
-    /// Close every connection, whatever it may do: this instance can no longer learn of a change to it. Not a
-    /// verdict on any of them; a client that connects again is checked as usual.
+    /// Revokes every connection. Used when this instance can no longer receive changes, so it cannot know which
+    /// connections should end. It says nothing about any single connection: a client that reconnects is checked
+    /// as usual.
     /// </summary>
     /// <remarks>
-    /// Returns once every connection is revoked and its close has started, without waiting for the closes: one
-    /// can take as long as the other end likes, and the caller has a log to get back to reading.
+    /// Returns as soon as every connection is marked revoked and its close has started. It does not wait for the
+    /// closes to finish, because a close can take as long as the remote end wants.
     /// </remarks>
     public void CloseAll()
     {
         var handles = _handles.Keys.ToArray();
         if (handles.Length == 0) return;
 
-        _logger.LogWarning("Closing all {Count} open connection(s): changes in authority can no longer be learned of", handles.Length);
+        _logger.LogWarning("Closing all {Count} open connection(s): this instance can no longer receive authority changes", handles.Length);
 
-        // Never throws.
+        // RevokeAsync never throws, so the tasks can be left unobserved.
         foreach (var handle in handles) _ = RevokeAsync(handle, log: false);
     }
 
+    /// <summary>Marks the connection revoked and closes it. Does nothing if it is already revoked. Never throws.</summary>
     private Task RevokeAsync(ConnectionHandle handle, bool log = true)
     {
         if (!handle.MarkRevoked()) return Task.CompletedTask;
 
-        if (log) _logger.LogInformation("Closing {Subject}: it may no longer go on", handle.Subject);
+        if (log) _logger.LogInformation("Closing {Subject}: it no longer has access", handle.Subject);
 
         return CloseRevokedAsync(handle);
     }
 
-    /// <summary>For the one caller that revoked the handle. Never throws.</summary>
+    /// <summary>Stops tracking a connection that was just marked revoked and closes it. Never throws.</summary>
     private async Task CloseRevokedAsync(ConnectionHandle handle)
     {
         Remove(handle);
@@ -227,7 +269,7 @@ public sealed class ConnectionAuthorityRegistry
         }
         catch (Exception e)
         {
-            // It may already be closing on its own. The revoked flag stops everything either way.
+            // The connection may already be closing by itself. It is marked revoked either way, so it can do nothing.
             _logger.LogDebug(e, "Error while closing a revoked connection");
         }
     }

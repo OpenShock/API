@@ -422,15 +422,15 @@ public static class OpenShockServiceHelper
     }
 
     /// <summary>
-    /// What keeps long-lived connections (hub connections, live control and hub sockets) from outliving the
-    /// session, token, share or account they depend on.
+    /// Registers the connection authority, which closes long-lived connections (SignalR, live control and hub
+    /// sockets) when the session, API token, share or account they depend on is changed or removed.
     /// </summary>
     public static IServiceCollection AddOpenShockConnectionAuthority(this IServiceCollection services)
     {
         services.AddOptions<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions>()
             .BindConfiguration(OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName)
-            .Validate(options => options.Interval > TimeSpan.Zero && options.LiveControlInterval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero && options.CloseAfterLogUnreachable >= TimeSpan.Zero && options.CloseAfterChangeUnchecked >= TimeSpan.Zero,
-                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval, LiveControlInterval and CatchUpInterval must be greater than zero, and CloseAfterLogUnreachable and CloseAfterChangeUnchecked not negative.")
+            .Validate(options => options.Interval > TimeSpan.Zero && options.LiveControlInterval > TimeSpan.Zero && options.CatchUpInterval > TimeSpan.Zero && options.CloseAfterLogUnreachable >= TimeSpan.Zero,
+                $"{OpenShock.Common.ConnectionAuthority.ConnectionAuthorityOptions.SectionName}: Interval, LiveControlInterval and CatchUpInterval must be greater than zero, and CloseAfterLogUnreachable not negative.")
             .ValidateOnStart();
         services.AddSingleton<OpenShock.Common.ConnectionAuthority.ConnectionAuthorityRegistry>();
         services.AddScoped<OpenShock.Common.ConnectionAuthority.IGrantResolver, OpenShock.Common.ConnectionAuthority.GrantResolver>();

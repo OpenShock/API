@@ -6,7 +6,7 @@ namespace OpenShock.Common.Tests.ConnectionAuthority;
 
 public sealed class AuthorityChangeReaderTests
 {
-    /// <summary>The log as a list, with the two things that can happen to the real one: trimming and loss.</summary>
+    /// <summary>An in-memory log (a list). It can simulate what happens to the real one: being trimmed, lost, or unreachable.</summary>
     private sealed class FakeLog : IAuthorityChangeLog
     {
         private readonly List<LogEntry> _entries = [];
@@ -36,7 +36,7 @@ public sealed class AuthorityChangeReaderTests
             return Task.FromResult<LogPosition?>(_entries.Count == 0 ? null : _entries[0].Position);
         }
 
-        /// <summary>Runs once, just before the next read: something that happens to the log between two looks at it.</summary>
+        /// <summary>Runs once, just before the next read. Used to change the log between two reads.</summary>
         public Action? BeforeNextRead { get; set; }
 
         public Task<IReadOnlyList<LogEntry>> ReadAfterAsync(LogPosition position, int count)
@@ -66,7 +66,7 @@ public sealed class AuthorityChangeReaderTests
 
         public int Calls;
 
-        /// <summary>How often the connection behind <paramref name="handle"/> was looked up.</summary>
+        /// <summary>The number of checks made for the connection behind <paramref name="handle"/>.</summary>
         public int CallsFor(ConnectionHandle handle) => _checked.Count(subject => subject == handle.Subject);
 
         public Task<Grant?> ResolveAsync(ConnectionSubject subject, CancellationToken cancellationToken)
@@ -81,7 +81,7 @@ public sealed class AuthorityChangeReaderTests
     {
         public int Closed;
 
-        /// <summary>When closing is done. Replace for a connection whose other end takes its time.</summary>
+        /// <summary>The task <c>CloseAsync</c> returns. Replace it to simulate a remote end that is slow to close.</summary>
         public Task Closing { get; init; } = Task.CompletedTask;
 
         public Task CloseAsync()
@@ -93,14 +93,14 @@ public sealed class AuthorityChangeReaderTests
 
     private sealed record Setup(FakeLog Log, AuthorityChangeReader Reader, ConnectionAuthorityRegistry Registry, CountingResolver Resolver)
     {
-        /// <summary>A connection that depends on <paramref name="tokenId"/>, already checked once.</summary>
+        /// <summary>Registers a connection that depends on <paramref name="tokenId"/>. It has been checked once.</summary>
         public async Task<ConnectionHandle> Connect(Guid tokenId)
         {
             var (handle, _) = await Registry.RegisterAsync(new SignalRSubject(new ApiTokenCredential(Guid.NewGuid(), tokenId)), new FakeConnection());
             return handle;
         }
 
-        /// <summary>Reads the log and waits for the checks that started.</summary>
+        /// <summary>Reads the log and waits for the checks it started to finish.</summary>
         public async Task<int> CatchUp(params ConnectionHandle[] handles)
         {
             var before = Resolver.Calls;
@@ -120,7 +120,10 @@ public sealed class AuthorityChangeReaderTests
         var registry = new ConnectionAuthorityRegistry(
             provider.GetRequiredService<IServiceScopeFactory>(),
             Microsoft.Extensions.Options.Options.Create(new ConnectionAuthorityOptions { CloseAfterLogUnreachable = closeAfterLogUnreachable ?? TimeSpan.FromHours(1) }),
-            NullLogger<ConnectionAuthorityRegistry>.Instance);
+            NullLogger<ConnectionAuthorityRegistry>.Instance)
+        {
+            StaleCheckRetryDelay = TimeSpan.Zero
+        };
 
         var log = new FakeLog();
         var reader = new AuthorityChangeReader(log, registry, NullLogger<AuthorityChangeReader>.Instance);
@@ -139,7 +142,7 @@ public sealed class AuthorityChangeReaderTests
 
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
 
-        // Each was looked up once already, when it connected.
+        // Each connection was already checked once when it registered, so one more check means a count of two.
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
         await Assert.That(setup.Resolver.CallsFor(affected)).IsEqualTo(2);
         await Assert.That(setup.Resolver.CallsFor(other)).IsEqualTo(1);
@@ -153,7 +156,8 @@ public sealed class AuthorityChangeReaderTests
         var setup = await Create();
         var tokenId = Guid.NewGuid();
 
-        // Announced before this reader started: a connection that registers afterwards was checked then.
+        // This change was announced before the reader started. A connection that registers afterwards does not
+        // need it, because registering checks the connection.
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
         var reader = new AuthorityChangeReader(setup.Log, setup.Registry, NullLogger<AuthorityChangeReader>.Instance);
         await reader.StartAsync();
@@ -166,7 +170,7 @@ public sealed class AuthorityChangeReaderTests
         await Assert.That(setup.Resolver.Calls).IsEqualTo(before);
     }
 
-    /// <summary>The case the log exists for: announced while this instance could not be reached.</summary>
+    /// <summary>The main purpose of the log: a change announced while this instance was disconnected is still read.</summary>
     [Test]
     public async Task CatchUp_AfterTheLogWasUnreachable_ReadsWhatWasAnnouncedMeanwhile()
     {
@@ -190,7 +194,7 @@ public sealed class AuthorityChangeReaderTests
         var handle = await setup.Connect(Guid.NewGuid());
         setup.Log.Unreachable = true;
 
-        // Not yet: a short loss is sat out.
+        // Not closed yet: the log has been unreachable for less than the limit.
         await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
         await Assert.That(handle.IsRevoked).IsFalse();
 
@@ -200,15 +204,15 @@ public sealed class AuthorityChangeReaderTests
         await Assert.That(handle.IsRevoked).IsTrue();
         await Assert.That(setup.Registry.Count).IsEqualTo(0);
 
-        // One that connects while the log is still gone goes the same way at the next read.
+        // A connection opened while the log is still unreachable is closed at the next failed read.
         var later = await setup.Connect(Guid.NewGuid());
         await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
         await Assert.That(later.IsRevoked).IsTrue();
     }
 
     /// <summary>
-    /// A connection whose other end stopped reading can take forever to close. Reading the log must not wait for
-    /// it, or the connections that came since would never hear of a change again.
+    /// A connection whose remote end stopped reading can take arbitrarily long to close. Reading the log must not
+    /// wait for that, or connections opened later would never receive a change.
     /// </summary>
     [Test]
     public async Task CatchUp_LogUnreachableForTooLong_DoesNotWaitForAConnectionToClose()
@@ -224,7 +228,7 @@ public sealed class AuthorityChangeReaderTests
         await Assert.That(handle.IsRevoked).IsTrue();
         await Assert.That(stalled.Closed).IsEqualTo(1);
 
-        // And reading carries on once the log is back.
+        // Once the log is reachable again, reading continues.
         setup.Log.Unreachable = false;
         var tokenId = Guid.NewGuid();
         var later = await setup.Connect(tokenId);
@@ -243,7 +247,7 @@ public sealed class AuthorityChangeReaderTests
         setup.Log.Unreachable = false;
         await setup.Reader.CatchUpAsync();
 
-        // A new loss long after the first one is a new one, not the old one grown past the limit.
+        // A second outage much later is timed from its own start, not from the start of the first one.
         await Task.Delay(100);
         setup.Log.Unreachable = true;
         await Assert.That(async () => await setup.Reader.CatchUpAsync()).ThrowsException();
@@ -272,18 +276,18 @@ public sealed class AuthorityChangeReaderTests
         var affected = await setup.Connect(tokenId);
         var other = await setup.Connect(Guid.NewGuid());
 
-        // So much was announced that what this instance read last is gone, and with it maybe more.
+        // Enough entries were appended to trim the entry this instance read last. Changes may have been trimmed with it.
         for (var i = 0; i < 5; i++) await setup.Log.AppendAsync(AuthorityChange.Device(Guid.NewGuid()));
         setup.Log.TrimTo(2);
 
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(2);
 
-        // Reading goes on from there.
+        // Reading continues from the new marker.
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
     }
 
-    /// <summary>The log is trimmed whenever something is appended, also in the middle of being read.</summary>
+    /// <summary>The log is trimmed on every append, which can happen in the middle of a read.</summary>
     [Test]
     public async Task CatchUp_TrimmedWhileReading_ChecksEveryConnection()
     {
@@ -292,8 +296,8 @@ public sealed class AuthorityChangeReaderTests
         var affected = await setup.Connect(tokenId);
         var other = await setup.Connect(Guid.NewGuid());
 
-        // The change for this connection is trimmed away just before the read, which then returns only what is
-        // left as if nothing were missing.
+        // The change for this connection is trimmed just before the read. The read returns only the remaining
+        // entries, with no sign that one is missing.
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
         for (var i = 0; i < 4; i++) await setup.Log.AppendAsync(AuthorityChange.Device(Guid.NewGuid()));
         setup.Log.BeforeNextRead = () => setup.Log.TrimTo(2);
@@ -301,7 +305,7 @@ public sealed class AuthorityChangeReaderTests
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(2);
         await Assert.That(setup.Resolver.CallsFor(affected)).IsEqualTo(2);
 
-        // Reading goes on from there.
+        // Reading continues from the new marker.
         await setup.Log.AppendAsync(AuthorityChange.ApiToken(tokenId));
         await Assert.That(await setup.CatchUp(affected, other)).IsEqualTo(1);
     }
@@ -313,7 +317,7 @@ public sealed class AuthorityChangeReaderTests
         var first = await setup.Connect(Guid.NewGuid());
         var second = await setup.Connect(Guid.NewGuid());
 
-        // The store restarted without its data.
+        // Simulates Redis restarting without its data.
         setup.Log.Lose();
 
         await Assert.That(await setup.CatchUp(first, second)).IsEqualTo(2);

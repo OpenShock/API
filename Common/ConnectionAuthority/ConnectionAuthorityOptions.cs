@@ -1,45 +1,39 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
-/// <summary>Bound to <see cref="SectionName"/>, so each value can be set per environment.</summary>
+/// <summary>Settings for the connection authority, read from the <see cref="SectionName"/> configuration section.</summary>
 public sealed class ConnectionAuthorityOptions
 {
     public const string SectionName = "OpenShock:ConnectionAuthority";
 
     /// <summary>
-    /// How long a connection's last successful check stays good when nothing was announced for it. Every change
-    /// is announced and reaches a connection within seconds, and a grant that expires is checked when it does, so
-    /// this is not what normally ends a connection. It is the backstop for a change that was never announced: one
-    /// written past the application, or one still waiting to be announced when its process ended. Each open
-    /// connection costs one lookup per interval.
+    /// How often each connection is checked when no change arrived for it. One database lookup per open connection
+    /// per interval.
     /// </summary>
+    /// <remarks>
+    /// This is a backstop and not the normal way a connection ends. Announced changes reach a connection within
+    /// seconds, and expired grants are noticed when they expire. The interval only bounds how long a connection
+    /// survives a change that was never announced: one written directly to the database, or one still waiting to be
+    /// announced when its process died.
+    /// </remarks>
     public TimeSpan Interval { get; set; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// The same as <see cref="Interval"/>, for live control connections. Shorter, because going on with authority
-    /// that is gone means still controlling someone's shockers, and there are few of these connections.
+    /// The same as <see cref="Interval"/>, for live control connections. It is shorter because a live control
+    /// connection that wrongly stays open can still control someone's shockers, and there are few of them.
     /// </summary>
     public TimeSpan LiveControlInterval { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// How often the log of announced changes is read when nothing said there was something new. Bounds how long
-    /// a change waits when the message that says so was lost.
+    /// How often the change log is read when no "new entry" message arrived. If that message is lost, a change
+    /// waits at most this long.
     /// </summary>
     public TimeSpan CatchUpInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// How long the log of announced changes may be out of reach before every connection on this instance is
-    /// closed. Without the log nothing here can learn that a connection should end, so past this they are ended
-    /// instead; clients connect again once it is back. Long enough to sit out a restart or failover of the store.
-    /// Zero closes them at the first failed read.
+    /// How long the change log may be unreadable before every connection on this instance is closed. Without the
+    /// log, the instance cannot find out that a connection should end. Clients reconnect once Redis is back.
+    /// The default is long enough to survive a Redis restart or failover. Zero closes the connections at the first
+    /// failed read.
     /// </summary>
     public TimeSpan CloseAfterLogUnreachable { get; set; } = TimeSpan.FromSeconds(15);
-
-    /// <summary>
-    /// How long a connection may stay open after a change was announced for it while the check that change calls
-    /// for keeps failing. It may do nothing in that time, but is still sent what is pushed to its user or public
-    /// share, and whether it still should be is exactly what cannot be looked up. Past this it is closed instead;
-    /// the client connects again once the check can be made. Long enough to sit out a restart or failover of the
-    /// database. Zero closes it at the first sweep after a failed check.
-    /// </summary>
-    public TimeSpan CloseAfterChangeUnchecked { get; set; } = TimeSpan.FromSeconds(15);
 }
