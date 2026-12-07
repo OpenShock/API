@@ -5,29 +5,36 @@ using OpenShock.Common.OpenShockDb;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// What a connection may do right now, as last read from the database. Immutable: a change produces a new grant
-/// that replaces this one as a whole, so a reader never sees half of an update.
+/// A connection's current permissions, as last read from the database. A grant is immutable. A check produces a
+/// new grant that replaces the old one as a whole, so code reading a grant never sees a half-applied update.
 /// </summary>
 public sealed record Grant
 {
-    /// <summary>A grant that allows going on and carries nothing else.</summary>
+    /// <summary>A grant with no token, no shockers and no expiry. It only says that the connection may stay open.</summary>
     public static readonly Grant Empty = new();
 
-    /// <summary>What the authenticating API token grants, null when the connection did not use one.</summary>
+    /// <summary>
+    /// The pause state, permissions and limits of the API token the connection authenticated with. Null when it did
+    /// not use an API token.
+    /// </summary>
     public TokenGrant? Token { get; init; }
 
     /// <summary>
-    /// The shockers a live control connection may control and how, by shocker id. Empty for other connections.
+    /// The shockers a live control connection may control, keyed by shocker id, with the permissions and limits for
+    /// each. Empty for other kinds of connection.
     /// </summary>
     public FrozenDictionary<Guid, ShockerGrant> Shockers { get; init; } = FrozenDictionary<Guid, ShockerGrant>.Empty;
 
-    /// <summary>When the grant ends on its own (a token or public share reaching its expiry), if it does.</summary>
+    /// <summary>
+    /// When the grant expires because the API token, session or public share behind it expires. Null when none of
+    /// them has an expiry.
+    /// </summary>
     public DateTime? ExpiresAt { get; init; }
 
     public bool IsExpired(DateTime now) => ExpiresAt is { } expiresAt && expiresAt < now;
 }
 
-/// <summary>What an API token grants to a connection that authenticated with it.</summary>
+/// <summary>The parts of an API token that affect a connection: pause state, permissions and control limits.</summary>
 public sealed record TokenGrant
 {
     public required bool Paused { get; init; }
@@ -41,12 +48,15 @@ public sealed record TokenGrant
         Limits = ApiTokenControlLimits.FromToken(token)
     };
 
-    /// <summary>Whether both grant exactly the same: pause state, permissions and control limits.</summary>
+    /// <summary>True when both have the same pause state, permissions and control limits.</summary>
     public bool GrantsTheSameAs(TokenGrant other) =>
         Paused == other.Paused &&
         Permissions.SequenceEqual(other.Permissions) &&
         Limits.Equals(other.Limits);
 }
 
-/// <summary>What a user may do with one shocker: the shocker's own settings combined with their share, if any.</summary>
+/// <summary>
+/// What a user may do with one shocker. It is paused when the shocker or the user's share is paused. The
+/// permissions and limits are the shocker's own, narrowed by the user's share when there is one.
+/// </summary>
 public sealed record ShockerGrant(bool Paused, SharePermsAndLimits PermsAndLimits);

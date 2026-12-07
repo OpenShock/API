@@ -19,7 +19,7 @@ public sealed class AuthorityChangeAnnouncerTests
             }
         }
 
-        /// <summary>Runs after a change is in the log and before whoever appended it hears so.</summary>
+        /// <summary>Runs after a change was added to the log, before <c>AppendAsync</c> returns to its caller.</summary>
         public Func<Task>? AfterAppend { get; set; }
 
         public async Task AppendAsync(AuthorityChange change)
@@ -87,7 +87,7 @@ public sealed class AuthorityChangeAnnouncerTests
         await Until(() => announcer.Waiting == 0 && !announcer.IsRetrying);
         await Assert.That(announcer.IsRetrying).IsFalse();
 
-        // A second outage, after the first retry loop has ended.
+        // Redis goes down a second time, after the first retry loop has finished.
         log.Unreachable = true;
         var later = AuthorityChange.PublicShare(Guid.NewGuid());
         await announcer.AnnounceAsync(later);
@@ -113,8 +113,8 @@ public sealed class AuthorityChangeAnnouncerTests
     }
 
     /// <summary>
-    /// Shutdown and the retry both take from what is waiting. If they did so at the same time, one would remove
-    /// a change the other had not logged yet, and that change would never be.
+    /// Shutdown and the retry loop both write the waiting changes. If they ran at the same time, one could remove a
+    /// change from the queue that the other had not written yet, and that change would be lost.
     /// </summary>
     [Test]
     public async Task Dispose_WhileTheRetryIsLogging_LogsEveryWaitingChangeOnce()
@@ -126,7 +126,7 @@ public sealed class AuthorityChangeAnnouncerTests
         await announcer.AnnounceAsync(first);
         await announcer.AnnounceAsync(second);
 
-        // The retry gets the first change into the log and is held before it takes it off the queue.
+        // The retry loop writes the first change to the log. It is then held before it removes the change from the queue.
         var retryAppended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = 0;

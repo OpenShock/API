@@ -12,15 +12,16 @@ using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
-/// What an open connection may do, for the connections the gateway holds (live control and hub sockets), which no
-/// test reaches end to end. Hub connections are covered through real connections in <see cref="SignalRUserHubTests"/>.
+/// Tests <see cref="GrantResolver"/> for the connections the gateway holds (live control and hub sockets). There
+/// is no end-to-end test for those. SignalR connections are tested through real connections in
+/// <see cref="SignalRUserHubTests"/>.
 /// </summary>
 public sealed class GrantResolverTests
 {
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
-    // --- Live control: what may be controlled ---
+    // --- Live control: which shockers may be controlled ---
 
     [Test]
     public async Task LiveControl_Owner_GetsTheirShockersWithTheShockersOwnSettings()
@@ -99,7 +100,7 @@ public sealed class GrantResolverTests
         await Assert.That(grant!.Shockers.Count).IsEqualTo(0);
     }
 
-    // --- Live control: whether the connection may go on at all ---
+    // --- Live control: whether the connection keeps access at all ---
 
     [Test]
     public async Task LiveControl_Recipient_OwnerDeactivated_MayNotGoOn()
@@ -116,7 +117,7 @@ public sealed class GrantResolverTests
     [Test]
     public async Task LiveControl_Session_GrantEndsWhenTheSessionDoes()
     {
-        // Nothing reliably announces a session reaching its lifetime, so the grant carries when that is.
+        // A session expiry is not reliably announced, so the grant has to carry the expiry time.
         var owner = await CreateUser("grantsessexp");
         var (deviceId, _) = await CreateShockerOnDevice(owner.Id);
 
@@ -237,7 +238,8 @@ public sealed class GrantResolverTests
     [Test]
     public async Task HubConnection_TokenWithoutShockersUse_MayGoOn()
     {
-        // Unlike live control, a hub connection serves more than control and checks the permission per call.
+        // A SignalR connection is not closed for lacking shockers.use. It serves more than control, and each hub
+        // method checks the permission itself.
         var owner = await CreateUser("grantsignalr");
         var (tokenId, _) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "grant-hub", [PermissionType.Shockers_Edit]);
 
@@ -247,7 +249,7 @@ public sealed class GrantResolverTests
         await Assert.That(grant!.Shockers.Count).IsEqualTo(0);
     }
 
-    // --- The hub's own socket ---
+    // --- Hub sockets ---
 
     public enum HubChange
     {
@@ -308,7 +310,7 @@ public sealed class GrantResolverTests
         await action(scope.ServiceProvider.GetRequiredService<OpenShockContext>());
     }
 
-    /// <summary>A shocker on a new hub of <paramref name="ownerId"/>, or on <paramref name="onDeviceId"/> when given.</summary>
+    /// <summary>Creates a shocker on <paramref name="onDeviceId"/>, or on a new hub of <paramref name="ownerId"/> when none is given.</summary>
     private async Task<(Guid DeviceId, Guid ShockerId)> CreateShockerOnDevice(Guid ownerId, Guid? onDeviceId = null)
     {
         if (onDeviceId is null)
@@ -352,7 +354,7 @@ public sealed class GrantResolverTests
         return db.SaveChangesAsync();
     });
 
-    /// <summary>Written straight to the database: no sessions are deleted and nothing is announced.</summary>
+    /// <summary>Deactivates the user directly in the database. No sessions are deleted and nothing is announced.</summary>
     private Task Deactivate(Guid userId) => Db(db =>
     {
         db.UserDeactivations.Add(new UserDeactivation

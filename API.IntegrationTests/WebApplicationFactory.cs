@@ -28,9 +28,9 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     public required RedisFixture Redis { get; init; }
 
     /// <summary>
-    /// How long an open connection can go on after a change to its authority that was never announced. Far longer
-    /// than any test waits for a connection to close, so a test that expects an announced change to close one
-    /// cannot pass on the periodic check instead. The tests of that check itself use
+    /// The interval of the periodic connection check on this host. It is much longer than any test waits for a
+    /// connection to close. A test that expects an announced change to close a connection therefore cannot pass
+    /// because of the periodic check. Tests of the periodic check itself use
     /// <see cref="FrequentConnectionCheckWebApplicationFactory"/>.
     /// </summary>
     public virtual TimeSpan ConnectionCheckInterval => TimeSpan.FromMinutes(15);
@@ -116,7 +116,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IIpEnrichmentService>();
             services.AddSingleton<IIpEnrichmentService, HeaderIpEnrichmentService>();
 
-            // How often a hub connection is checked without a reason to, see ConnectionCheckInterval.
+            // Set the interval of the periodic connection check, see ConnectionCheckInterval.
             services.Configure<ConnectionAuthorityOptions>(options =>
             {
                 options.Interval = ConnectionCheckInterval;

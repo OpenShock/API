@@ -181,7 +181,7 @@ public sealed class RedisSubscriberService : IHostedService, IAsyncDisposable
         await UnsubscribeAsync();
     }
 
-    // Only what this service subscribed: other services listen on the same Redis connection.
+    // Unsubscribe only the handlers this service added. Other services use the same Redis connection.
     private async Task UnsubscribeAsync()
     {
         await _subscriber.UnsubscribeAsync(RedisChannels.KeyEventExpired, HandleKeyExpired);

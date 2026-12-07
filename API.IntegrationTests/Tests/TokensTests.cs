@@ -329,7 +329,7 @@ public sealed class TokensTests
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
         await Assert.That(await db.ApiTokens.AnyAsync(t => t.Id == tokenId)).IsFalse();
 
-        // Announced, so a connection already open with the leaked token is closed too.
+        // The deleted token's change was announced, which closes connections that are open with the leaked token.
         var announced = (await log.ReadAfterAsync(before, 10_000)).Select(entry => entry.Change).ToArray();
         await Assert.That(announced).Contains(AuthorityChange.ApiToken(tokenId));
     }

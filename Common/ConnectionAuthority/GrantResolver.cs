@@ -31,8 +31,8 @@ public sealed class GrantResolver : IGrantResolver
     {
         var now = DateTime.UtcNow;
 
-        // A hub connection serves several endpoints and checks the token's permissions on each call, so none is
-        // asked for here.
+        // No permission is required here. A SignalR connection serves several hub methods, and each method checks
+        // the token's permissions itself.
         var grant = Grant.Empty;
         if (subject.Credential is { } credential)
         {
@@ -42,8 +42,8 @@ public sealed class GrantResolver : IGrantResolver
 
         if (subject.PublicShare is not { } access) return grant;
 
-        // A public share connection may go on while the share exists, has not expired, its owner is active and
-        // its password was not set or changed since the visitor got in.
+        // The connection keeps access while the share exists, has not expired, its owner is active, and no
+        // password was set or changed since the visitor entered (the password stamp still matches).
         var share = await _db.PublicShares
             .Where(x => x.Id == access.PublicShareId && x.PasswordStamp == access.PasswordStamp)
             .OpenToVisitors(now)
@@ -56,18 +56,18 @@ public sealed class GrantResolver : IGrantResolver
 
     private async Task<Grant?> ResolveLiveControl(LiveControlSubject subject, CancellationToken cancellationToken)
     {
-        // Live control is one endpoint behind one permission, so losing it ends the connection.
+        // Live control is a single endpoint that needs shockers.use, so a token without it has no access at all.
         var grant = await ResolveCredential(subject.Credential, PermissionType.Shockers_Use, DateTime.UtcNow, cancellationToken);
         if (grant is null) return null;
 
         var userId = subject.Credential.UserId;
 
-        // Someone controlling a shared hub loses it when the owner is deactivated.
+        // When the hub belongs to someone else and that owner is deactivated, the shared access ends.
         if (subject.DeviceOwnerId != userId && !await _db.Users.AnyAsync(u => u.Id == subject.DeviceOwnerId && u.UserDeactivation == null, cancellationToken))
             return null;
 
-        // Losing every share leaves the connection open with nothing to control: a share can come back, and
-        // the client is told per frame that the shocker is not there.
+        // A user with no shares left keeps the connection, with an empty shocker list. A share can be added
+        // again, and until then each control frame is answered with "shocker not found".
         var controllable = await _db.Shockers
             .AsNoTracking()
             .Where(x => x.DeviceId == subject.DeviceId)
@@ -83,8 +83,8 @@ public sealed class GrantResolver : IGrantResolver
     }
 
     /// <summary>
-    /// A hub may stay connected while it exists, still has the token it connected with and its owner is active,
-    /// the same as what lets it connect.
+    /// A hub may stay connected while it exists, its token is still the one it connected with, and its owner is
+    /// active. These are the same conditions that let it connect.
     /// </summary>
     private async Task<Grant?> ResolveHubSocket(HubSocketSubject subject, CancellationToken cancellationToken)
     {
@@ -92,10 +92,10 @@ public sealed class GrantResolver : IGrantResolver
         return valid ? Grant.Empty : null;
     }
 
-    /// <summary>What the thing a connection authenticated with still grants, or null when it may no longer be used.</summary>
+    /// <summary>Reads the grant for a credential. Returns null when the credential is no longer valid.</summary>
     /// <param name="credential">What the connection authenticated with.</param>
-    /// <param name="requiredPermission">A permission an API token must still have for the connection to go on.</param>
-    /// <param name="now">The time to hold a token's expiry against.</param>
+    /// <param name="requiredPermission">If set, an API token without this permission is treated as invalid.</param>
+    /// <param name="now">The time an API token's expiry is compared against.</param>
     /// <param name="cancellationToken"></param>
     private Task<Grant?> ResolveCredential(ConnectionCredential credential, PermissionType? requiredPermission, DateTime now, CancellationToken cancellationToken) => credential switch
     {
@@ -116,17 +116,18 @@ public sealed class GrantResolver : IGrantResolver
 
     private async Task<Grant?> ResolveSession(SessionCredential credential, CancellationToken cancellationToken)
     {
-        // Sessions are deleted on logout, on deactivation and on a password reset.
+        // A missing session means it was deleted (logout, deactivation, password reset) or expired in Redis.
         var session = await _sessionService.GetSessionByTokenAsync(credential.SessionToken);
         if (session is null || session.UserId != credential.UserId) return null;
 
-        // That deletion happens in Redis after the database commit and can fail, leaving the session behind.
-        // The account itself is the authority, as it is when a session authenticates a request.
+        // Also check the account in the database. Sessions are deleted from Redis after the database commit, and
+        // that delete can fail, which leaves a session behind for a deactivated account. Request authentication
+        // checks the account the same way.
         var active = await _db.Users.AnyAsync(u => u.Id == session.UserId && u.ActivatedAt != null && u.UserDeactivation == null, cancellationToken);
         if (!active) return null;
 
-        // Reaching its lifetime ends a session without anyone deleting it, so the grant ends with it. That can
-        // happen while the account was being looked up, and then there is nothing left to grant.
+        // The grant expires when the session does, because nothing announces a session expiry. The session can
+        // also expire during the account lookup above, in which case there is no access left.
         if (session.Expires?.UtcDateTime is not { } expiresAt) return Grant.Empty;
         return expiresAt > DateTime.UtcNow ? new Grant { ExpiresAt = expiresAt } : null;
     }

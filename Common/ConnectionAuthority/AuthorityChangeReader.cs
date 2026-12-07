@@ -3,19 +3,24 @@ using System.Diagnostics;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Reads the <see cref="IAuthorityChangeLog"/> on from where this instance got to and signals each change to the
-/// <see cref="ConnectionAuthorityRegistry"/>.
+/// Reads new entries from the <see cref="IAuthorityChangeLog"/> and passes each change to the
+/// <see cref="ConnectionAuthorityRegistry"/>. It remembers the position of the last entry it read.
 /// </summary>
 /// <remarks>
-/// It starts at a mark it puts at the end of the log. Changes from before that need no reading: a connection is
-/// checked when it registers. While the mark, or whatever was read last, is still in the log, nothing after it
-/// was trimmed away and reading on misses nothing. Once it is not (this instance fell too far behind, or the log
-/// was lost with the store), what was missed is unknown, so every connection is checked and reading starts over
-/// from a new mark.
 /// <para>
-/// While the log cannot be reached at all, nothing here can learn that a connection should end. That is put up
-/// with for <see cref="ConnectionAuthorityOptions.CloseAfterLogUnreachable"/>; after it every connection is closed,
-/// and again at each failed read for those that came since.
+/// At startup it writes a marker entry at the end of the log and reads from there. Older entries are not
+/// needed, because every connection is checked when it registers.
+/// </para>
+/// <para>
+/// The log is trimmed to a maximum length. As long as the entry at the remembered position is still in the log,
+/// nothing after it was trimmed and no change was missed. If that entry is gone (this instance fell too far
+/// behind, or Redis lost the log), changes may have been missed. Every connection is then checked, and reading
+/// starts again from a new marker.
+/// </para>
+/// <para>
+/// While the log cannot be read at all, this instance cannot find out that a connection should end. After
+/// <see cref="ConnectionAuthorityOptions.CloseAfterLogUnreachable"/> of that, every connection is closed. This
+/// repeats on every further failed read, for connections opened in the meantime.
 /// </para>
 /// </remarks>
 public sealed class AuthorityChangeReader
@@ -28,7 +33,7 @@ public sealed class AuthorityChangeReader
 
     private LogPosition _position;
 
-    /// <summary>When reading first failed, while it still does.</summary>
+    /// <summary>The timestamp of the first failed read in the current run of failures. Null when the last read succeeded.</summary>
     private long? _unreachableSince;
 
     public AuthorityChangeReader(IAuthorityChangeLog log, ConnectionAuthorityRegistry registry, ILogger<AuthorityChangeReader> logger)
@@ -38,12 +43,12 @@ public sealed class AuthorityChangeReader
         _logger = logger;
     }
 
-    /// <summary>Decide where reading starts. Call once, before any connection is tracked.</summary>
+    /// <summary>Writes the starting marker and remembers its position. Call once, before any connection is tracked.</summary>
     public async Task StartAsync() => _position = await _log.MarkAsync();
 
     /// <summary>
-    /// Signal everything announced since the last call. Not safe to call concurrently. Throws when the log cannot
-    /// be reached; calling again later carries on from the same place.
+    /// Reads every entry added since the last call and signals the changes. Not safe to call concurrently. Throws
+    /// when the log cannot be read; the next call continues from the same position.
     /// </summary>
     public async Task CatchUpAsync()
     {
@@ -58,7 +63,7 @@ public sealed class AuthorityChangeReader
 
             if (Stopwatch.GetElapsedTime(_unreachableSince.Value) >= _registry.CloseAfterLogUnreachable)
             {
-                // Does not wait for the connections to be gone: reading must go on whatever they do.
+                // CloseAll does not wait for the connections to close, so this loop is not held up by them.
                 _registry.CloseAll();
             }
 
@@ -73,15 +78,15 @@ public sealed class AuthorityChangeReader
         {
             entries = await _log.ReadAfterAsync(_position, BatchSize);
 
-            // Looked at after the read, every time, so it holds for what was just read: the log can be trimmed
-            // at any moment, and only while the entry read last is still in it is nothing missing in between.
+            // Check for trimming after every read, not before: the log can be trimmed at any moment. If the entry at
+            // our position is still in the log, the entries we just read are everything that was added after it.
             var oldest = await _log.OldestAsync();
             if (oldest is not { } oldestPosition || oldestPosition.CompareTo(_position) > 0)
             {
                 _logger.LogWarning("The authority change log no longer reaches back to where this instance read to, checking {Count} open connection(s)", _registry.Count);
 
-                // The mark first: a change announced from here on is read, and one from before it is seen by the
-                // checks, which start after this.
+                // Write the new marker before signalling. Changes after the marker will be read from the log. Changes
+                // before it are covered by the checks that SignalAll starts, because those checks begin after this point.
                 _position = await _log.MarkAsync();
                 _registry.SignalAll();
                 return;
@@ -95,7 +100,7 @@ public sealed class AuthorityChangeReader
                 }
                 else if (entry.Unreadable)
                 {
-                    // What changed is unknown, so anything may have.
+                    // The entry is a change but could not be deserialized, so we do not know which connections it affects.
                     _registry.SignalAll();
                 }
 

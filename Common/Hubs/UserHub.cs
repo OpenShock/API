@@ -95,8 +95,8 @@ public sealed class UserHub : Hub<IUserHub>
             CustomName = customName
         }).FirstAsync(Context.ConnectionAborted);
 
-        // What the token grants, as the connection authority last read it. A token connection always has it: the
-        // hub filter checks the connection before every call.
+        // Read the token's pause state and limits from the connection's grant. A token connection always has a
+        // grant here, because the hub filter checks the connection before every call.
         ApiTokenControlLimits? tokenLimits = null;
         if (TokenPermissions is not null)
         {

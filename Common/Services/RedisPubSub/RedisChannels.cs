@@ -11,16 +11,14 @@ public static class RedisChannels
     public static readonly RedisChannel DeviceStatus = new("device-status", RedisChannel.PatternMode.Literal);
 
     /// <summary>
-    /// Fired when something an open connection's authority can depend on changed: an account, a login session, an
-    /// API token, a hub or a public share. Carries no payload: what changed is in the
-    /// <see cref="OpenShock.Common.ConnectionAuthority.IAuthorityChangeLog"/>, and this only tells every instance
-    /// holding long-lived connections to read it now. An instance that misses the message reads the log a little
-    /// later on its own.
+    /// A wake-up for the instances that hold long-lived connections: a new entry was added to the
+    /// <see cref="OpenShock.Common.ConnectionAuthority.IAuthorityChangeLog"/>, read it now. The message has no
+    /// payload. An instance that misses it reads the log a few seconds later on a timer.
     /// </summary>
     /// <remarks>
-    /// The log is the only way a change in authority is announced. A hub's own <see cref="DeviceMessage"/> channel
-    /// carries what the hub itself is told to do, including to reload its shockers, and says nothing about who may
-    /// use it.
+    /// Authority changes are announced only through that log. The per-hub <see cref="DeviceMessage"/> channel is
+    /// separate: it carries commands for the hub itself, such as reloading its shockers, and has nothing to do with
+    /// who may use the hub.
     /// </remarks>
     public static readonly RedisChannel AuthorityChanged = new("authority-changed", RedisChannel.PatternMode.Literal);
 

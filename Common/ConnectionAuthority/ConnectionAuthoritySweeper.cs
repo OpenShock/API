@@ -1,8 +1,7 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Makes time a reason for connections to look at what they may do again, see
-/// <see cref="ConnectionAuthorityRegistry.Sweep"/>.
+/// The background service that runs <see cref="ConnectionAuthorityRegistry.Sweep"/> on a timer.
 /// </summary>
 public sealed class ConnectionAuthoritySweeper : BackgroundService
 {
@@ -20,7 +19,8 @@ public sealed class ConnectionAuthoritySweeper : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Often enough that a due connection is not left waiting for long, without spinning on a short interval.
+        // Half of the shorter check interval, limited to the range MinPeriod to MaxPeriod. A due connection then waits
+        // at most half an interval, and a very short interval does not make this loop spin.
         var period = TimeSpan.FromTicks(Math.Clamp(Math.Min(_registry.Interval.Ticks, _registry.LiveControlInterval.Ticks) / 2, MinPeriod.Ticks, MaxPeriod.Ticks));
         using var timer = new PeriodicTimer(period);
 
@@ -40,7 +40,7 @@ public sealed class ConnectionAuthoritySweeper : BackgroundService
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Shutting down.
+            // The service is shutting down.
         }
     }
 }

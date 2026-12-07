@@ -1,31 +1,32 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// The changes in authority that were announced, in order, kept for a while. What makes an announcement reach an
-/// instance that was not listening when it was made: every instance reads on from where it got to.
+/// An ordered log of authority changes that keeps a limited number of recent entries. Each instance remembers the
+/// position of the last entry it read, so an instance that was disconnected can read the entries it missed.
+/// Implemented as a Redis stream, see <see cref="RedisAuthorityChangeLog"/>.
 /// </summary>
 public interface IAuthorityChangeLog
 {
     /// <summary>
-    /// Add a change and tell everyone reading that there is something new. Throws when the log cannot be reached;
-    /// to announce a change without having to handle that, use <see cref="AuthorityChangeAnnouncer"/>.
+    /// Appends a change and notifies the instances that there is a new entry. Throws when Redis cannot be reached.
+    /// Callers that must not fail should use <see cref="AuthorityChangeAnnouncer"/> instead.
     /// </summary>
     Task AppendAsync(AuthorityChange change);
 
     /// <summary>
-    /// Put a mark at the end of the log and return where it is, as a place to read on from. A mark is an entry
-    /// like any other, so it also tells a reader later whether the log still reaches back that far.
+    /// Appends a marker entry and returns its position. A reader starts reading after the marker. Because the
+    /// marker is a real entry, the reader can later see whether the log has been trimmed past it.
     /// </summary>
     Task<LogPosition> MarkAsync();
 
-    /// <summary>Where the oldest entry still in the log is, null when the log is empty or gone.</summary>
+    /// <summary>The position of the oldest entry still in the log. Null when the log is empty or does not exist.</summary>
     Task<LogPosition?> OldestAsync();
 
-    /// <summary>Up to <paramref name="count"/> entries after <paramref name="position"/>, oldest first.</summary>
+    /// <summary>Returns up to <paramref name="count"/> entries after <paramref name="position"/>, oldest first.</summary>
     Task<IReadOnlyList<LogEntry>> ReadAfterAsync(LogPosition position, int count);
 }
 
-/// <summary>A place in the log. Later entries compare greater.</summary>
+/// <summary>The position of an entry in the log (a Redis stream id). A later entry has a greater position.</summary>
 public readonly record struct LogPosition(long Milliseconds, long Sequence) : IComparable<LogPosition>
 {
     public int CompareTo(LogPosition other)
@@ -51,7 +52,7 @@ public readonly record struct LogPosition(long Milliseconds, long Sequence) : IC
 }
 
 /// <summary>One entry of the log.</summary>
-/// <param name="Position">Where the entry is.</param>
-/// <param name="Change">The change it announces, null for a mark and for an entry that could not be read.</param>
-/// <param name="Unreadable">The entry announces a change, but which one could not be read.</param>
+/// <param name="Position">The entry's position.</param>
+/// <param name="Change">The change. Null for a marker, and for an entry that could not be deserialized.</param>
+/// <param name="Unreadable">True when the entry is a change that could not be deserialized.</param>
 public readonly record struct LogEntry(LogPosition Position, AuthorityChange? Change, bool Unreadable = false);

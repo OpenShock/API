@@ -1,11 +1,11 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// The one place that decides whether an open connection may go on and what it may do. Every long-lived
-/// connection asks here, whatever it is and whichever service holds it.
+/// Decides whether an open connection still has access and reads its grant. This is the only place that makes
+/// that decision, for every kind of long-lived connection in every service.
 /// </summary>
 public interface IGrantResolver
 {
-    /// <returns>What the connection may do now, or null when it may not go on at all.</returns>
+    /// <returns>The connection's current grant, or null when it no longer has access.</returns>
     Task<Grant?> ResolveAsync(ConnectionSubject subject, CancellationToken cancellationToken);
 }

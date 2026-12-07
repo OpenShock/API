@@ -24,8 +24,8 @@ public sealed class SignalRUserHubTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     /// <summary>
-    /// A host that checks connections often, for the tests of the periodic check. They open their connection
-    /// against this one; everything else can go through either, the hosts share the database and Redis.
+    /// A host that runs the periodic connection check every second, for the tests of that check. Those tests open
+    /// their connection against this host. Everything else can use either host, because they share the database and Redis.
     /// </summary>
     [ClassDataSource<FrequentConnectionCheckWebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required FrequentConnectionCheckWebApplicationFactory FrequentChecks { get; init; }
@@ -183,7 +183,7 @@ public sealed class SignalRUserHubTests
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
     }
 
-    // --- The fallback: a connection whose revocation was never announced is closed by the periodic check, also while idle ---
+    // --- Backstop: a revocation that was never announced is found by the periodic check, also on an idle connection ---
 
     [Test]
     public async Task Idle_AfterSessionRemovedWithoutAnnouncement_ClosesConnection()
@@ -319,8 +319,8 @@ public sealed class SignalRUserHubTests
     }
 
     /// <summary>
-    /// The connection makes no call, so it is the periodic check that finds the change and closes it. A call
-    /// afterwards has nothing left to run on.
+    /// Asserts that the server closes a connection that makes no calls. With no call and no announcement, only the
+    /// periodic check can find the change. Also asserts that a call afterwards fails.
     /// </summary>
     private static async Task AssertIdleConnectionClosesAsync(HubConnection connection)
     {
@@ -330,9 +330,9 @@ public sealed class SignalRUserHubTests
     }
 
     /// <summary>
-    /// Waits for the server to close the connection, without calling anything on it. On the default host only
-    /// an announced change or a session's expiry event can do that in this time, see
-    /// <see cref="WebApplicationFactory.ConnectionCheckInterval"/>.
+    /// Waits for the server to close the connection, without making a call on it. On the default host the periodic
+    /// check is too slow to do that within the wait (see <see cref="WebApplicationFactory.ConnectionCheckInterval"/>),
+    /// so the close must come from an announced change or a session expiry event.
     /// </summary>
     private static async Task AssertConnectionClosesAsync(HubConnection connection)
     {

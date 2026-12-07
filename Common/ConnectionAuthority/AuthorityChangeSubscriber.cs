@@ -5,18 +5,20 @@ using StackExchange.Redis;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Keeps this instance's connections up with what is announced about changes in authority. The same in every
-/// service that holds long-lived connections.
+/// The background service that decides when to read the <see cref="IAuthorityChangeLog"/>. It runs in every
+/// service that holds long-lived connections (API and gateway).
 /// </summary>
 /// <remarks>
-/// The changes themselves are in the <see cref="IAuthorityChangeLog"/>, where they wait for an instance that was
-/// not listening. This decides when to read it: at once when <see cref="RedisChannels.AuthorityChanged"/> says
-/// there is something new, when the Redis connection comes back, and every
-/// <see cref="ConnectionAuthorityOptions.CatchUpInterval"/> in case that message was lost.
+/// <para>The log is read through <see cref="AuthorityChangeReader"/> in three situations:</para>
+/// <list type="bullet">
+/// <item>A message arrives on <see cref="RedisChannels.AuthorityChanged"/>, meaning an entry was just added.</item>
+/// <item>The Redis connection is restored.</item>
+/// <item>Every <see cref="ConnectionAuthorityOptions.CatchUpInterval"/>, in case that message was lost.</item>
+/// </list>
 /// <para>
-/// A session that reaches its lifetime is only ever announced by a Redis expiry event, which is lost when nobody
-/// is listening. So when the connection that carries them comes back, the connections that depend on a session
-/// are checked.
+/// Session expiry is the one change that never enters the log. Redis reports it with a key-expired event, which
+/// is lost if this instance is disconnected at that moment. So when the subscription connection is restored,
+/// every connection that depends on a session is checked.
 /// </para>
 /// </remarks>
 public sealed class AuthorityChangeSubscriber : BackgroundService
@@ -29,7 +31,10 @@ public sealed class AuthorityChangeSubscriber : BackgroundService
     private readonly ConnectionAuthorityRegistry _registry;
     private readonly ILogger<AuthorityChangeSubscriber> _logger;
 
-    /// <summary>Released when there may be something new to read. One pending release is enough for any number of reasons.</summary>
+    /// <summary>
+    /// Released to make the loop read the log now. It holds at most one release, so several wake-ups before the
+    /// next read result in a single read.
+    /// </summary>
     private readonly SemaphoreSlim _wake = new(0, 1);
 
     public AuthorityChangeSubscriber(IConnectionMultiplexer connectionMultiplexer, AuthorityChangeReader reader, ConnectionAuthorityRegistry registry, ILogger<AuthorityChangeSubscriber> logger)
@@ -43,7 +48,7 @@ public sealed class AuthorityChangeSubscriber : BackgroundService
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Before anything else, and before the service takes connections: reading starts from here.
+        // Write the starting marker first, before the service accepts connections. See AuthorityChangeReader.StartAsync.
         await _reader.StartAsync();
 
         await _subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, HandleAuthorityChanged);
@@ -75,11 +80,11 @@ public sealed class AuthorityChangeSubscriber : BackgroundService
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                // Shutting down.
+                // The service is shutting down.
             }
             catch (Exception e)
             {
-                // Redis trouble. Reading carries on from the same place at the next reason to.
+                // Redis could not be reached. The next read continues from the same position.
                 _logger.LogWarning(e, "Failed to read the authority change log");
             }
         }
@@ -93,7 +98,7 @@ public sealed class AuthorityChangeSubscriber : BackgroundService
         }
         catch (SemaphoreFullException)
         {
-            // Already asked to read.
+            // A read is already pending.
         }
     }
 
@@ -101,7 +106,7 @@ public sealed class AuthorityChangeSubscriber : BackgroundService
 
     private void HandleKeyExpired(RedisChannel _, RedisValue message)
     {
-        // A session that reached its lifetime: the same as a deleted one for the connections using it.
+        // A session key expired in Redis. For the connections using that session, this is the same as deleting it.
         var key = (string?)message;
         if (key is null || !key.StartsWith(LoginSessionKeyPrefix, StringComparison.Ordinal)) return;
 

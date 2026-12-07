@@ -108,7 +108,7 @@ public sealed class DevicesTests
         await Assert.That((await newHub.GetAsync("/1/device/self")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    // --- A change to a hub is announced as an authority change, so the gateways close or update what depends on it ---
+    // --- A change to a hub is announced as an authority change ---
 
     [Test]
     public async Task RegenerateDeviceToken_AnnouncesAnAuthorityChangeForTheHub()
@@ -122,7 +122,7 @@ public sealed class DevicesTests
 
         await announced.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Nothing the hub holds changed, so it is not told to load anything again.
+        // Regenerating the token does not change the hub's shockers, so no reload message is sent.
         await Assert.That(reloads()).IsEqualTo(0);
     }
 
@@ -140,7 +140,7 @@ public sealed class DevicesTests
     }
 
     /// <summary>
-    /// Listens the way a gateway does: for an authority change naming the hub, and on the hub's own channel.
+    /// Listens for the two things a gateway receives: an authority change for the hub, and messages on the hub's own channel.
     /// </summary>
     private async Task<(Task Announced, Func<int> Reloads)> ListenForHubMessages(Guid deviceId)
     {
@@ -148,7 +148,7 @@ public sealed class DevicesTests
         var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reloads = 0;
 
-        // The change is in the log; the message only says there is something new in it.
+        // The pub/sub message has no payload. The change itself has to be read from the log.
         var log = WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
         var from = await log.MarkAsync();
         await subscriber.SubscribeAsync(RedisChannels.AuthorityChanged, (_, _) => _ = Task.Run(async () =>

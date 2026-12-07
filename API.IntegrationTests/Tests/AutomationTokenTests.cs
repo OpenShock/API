@@ -329,7 +329,8 @@ public sealed class AutomationTokenTests
         await Assert.That(await db.Users.AnyAsync(u => u.Id == createdId)).IsFalse();
         await Assert.That(await db.Users.AnyAsync(u => u.Id == unrelatedId)).IsTrue();
 
-        // Announced, so whatever the deleted account still had open is closed. The other account is left alone.
+        // The deleted account's change was announced, which closes its open connections. Nothing was announced for
+        // the other account.
         var announced = (await log.ReadAfterAsync(before, 10_000)).Select(entry => entry.Change).ToArray();
         await Assert.That(announced).Contains(AuthorityChange.User(createdId));
         await Assert.That(announced).DoesNotContain(AuthorityChange.User(unrelatedId));

@@ -4,18 +4,20 @@ using OpenShock.Common.ConnectionAuthority;
 namespace OpenShock.Common.Hubs;
 
 /// <summary>
-/// Keeps an open hub connection from outliving the session, API token or public share it depends on.
+/// Connects SignalR hub connections to the <see cref="ConnectionAuthorityRegistry"/>, so that a connection is
+/// closed when its session, API token or public share is revoked.
 /// </summary>
 /// <remarks>
-/// SignalR authenticates a connection once, when it opens, and then keeps it for as long as the client likes.
-/// Without this, logging a session out or revoking, expiring or deactivating an API token would only stop new
-/// connections: an open one could keep calling, and whatever calls it already had queued would still run.
 /// <para>
-/// The deciding and the closing are done by the <see cref="ConnectionAuthorityRegistry"/>, shared with every
-/// other kind of long-lived connection. This filter only puts hub connections under it: it registers them, and
-/// before a hub method call makes sure the connection was checked within
-/// <see cref="ConnectionAuthorityOptions.Interval"/> and since the last change announced for it. A call is
-/// refused when that cannot be established. Idle connections are checked by the registry's sweep.
+/// SignalR authenticates a connection once, when it opens. Without this filter, logging out or revoking an API
+/// token would only stop new connections. An open connection could keep calling hub methods, and calls it had
+/// already queued would still run.
+/// </para>
+/// <para>
+/// The registry decides whether a connection has access and closes it. This filter does two things: it
+/// registers each connection when it opens, and before every hub method call it makes sure the connection's
+/// grant is not stale and was checked within <see cref="ConnectionAuthorityOptions.Interval"/>. If that check
+/// fails, the call is refused. Idle connections are covered by the registry's sweep.
 /// </para>
 /// </remarks>
 public sealed class ConnectionAuthorityHubFilter : IHubFilter
@@ -30,7 +32,7 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
     /// <inheritdoc />
     public async Task OnConnectedAsync(HubLifetimeContext context, Func<HubLifetimeContext, Task> next)
     {
-        // Kept on the connection and disposed when it disconnects, see HubConnectionAuthority.Untrack.
+        // The handle is stored on the connection and disposed in HubConnectionAuthority.Untrack when it disconnects.
 #pragma warning disable IDISP001
         var handle = _authority.Track(context.Context);
 #pragma warning restore IDISP001
@@ -39,12 +41,12 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
         {
             if (handle is not null)
             {
-                // The connection was authenticated before it was tracked. A change announced in between found
-                // nothing to close, so look once now that announcements can reach it.
+                // Check once now. The connection authenticated before it was tracked, so a change in between did not
+                // reach it.
                 switch (await handle.RefreshAsync())
                 {
                     case RefreshResult.Revoked:
-                        // Already aborted.
+                        // The registry has already aborted the connection.
                         return;
                     case RefreshResult.Failed:
                         throw new HubException("Authentication could not be verified");
@@ -55,7 +57,7 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
         }
         catch
         {
-            // SignalR does not call OnDisconnectedAsync when connecting throws.
+            // Untrack here, because SignalR does not call OnDisconnectedAsync when OnConnectedAsync throws.
             HubConnectionAuthority.Untrack(context.Context);
             throw;
         }
@@ -76,15 +78,16 @@ public sealed class ConnectionAuthorityHubFilter : IHubFilter
 
         if (handle is null)
         {
-            // Anonymous and not on a public share: nothing was granted that could have been revoked. An
-            // authenticated connection is always tracked, so one without a handle cannot be vouched for.
+            // No handle and not authenticated: an anonymous connection that is not on a public share. It has no access
+            // that could be revoked, so let the call through. An authenticated connection always has a handle, so
+            // one without is refused below.
             if (!HubConnectionAuthority.IsAuthenticated(context)) return await next(invocationContext);
 
             context.Abort();
             throw new HubException("Authentication is no longer valid");
         }
 
-        // Already closed, and this is one of its queued calls still draining.
+        // The connection was revoked and aborted. This is a call that was still queued on it.
         if (handle.IsRevoked)
         {
             context.Abort();

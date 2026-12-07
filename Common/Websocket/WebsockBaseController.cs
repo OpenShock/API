@@ -349,9 +349,9 @@ public abstract class WebsocketBaseController<T> : OpenShockControllerBase, IAsy
     }
 
     /// <summary>
-    /// Close the socket because what the connection depends on (its session, token, account or hub) may no longer
-    /// be used. Does nothing while the socket is not accepted yet: the connection is then refused or closed by
-    /// whoever is still setting it up.
+    /// Closes the socket with a policy violation status, because the connection's session, token, account or hub was
+    /// revoked. Does nothing if the socket has not been accepted yet. In that case the code that is still setting
+    /// the connection up refuses or closes it.
     /// </summary>
     [NonAction]
     protected Task CloseRevoked(string statusDescription) =>

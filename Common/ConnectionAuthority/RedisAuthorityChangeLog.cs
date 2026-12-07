@@ -5,8 +5,8 @@ using StackExchange.Redis;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// The log as a Redis stream. Unlike a pub/sub message, an entry stays until the stream is trimmed, so an
-/// instance that was not listening reads it later.
+/// The change log as a Redis stream. A pub/sub message is lost if nobody is listening when it is sent. A stream
+/// entry stays until the stream is trimmed, so an instance that was disconnected can still read it.
 /// </summary>
 public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
 {
@@ -16,8 +16,8 @@ public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
     private const string MarkField = "m";
 
     /// <summary>
-    /// How many entries are kept, roughly. An instance that falls further behind than this cannot tell what it
-    /// missed and checks all its connections instead, see <see cref="AuthorityChangeReader"/>.
+    /// The approximate number of entries the stream keeps. An instance that falls further behind than this cannot
+    /// know which changes it missed, so it checks all its connections, see <see cref="AuthorityChangeReader"/>.
     /// </summary>
     private const int MaxLength = 10_000;
 
@@ -39,8 +39,8 @@ public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
 
         try
         {
-            // The entry is what carries the change. This only says there is something new to read, so that
-            // nobody has to wait for their next look at the log.
+            // The stream entry holds the change. This pub/sub message is only a wake-up, so instances read the
+            // stream now and do not wait for their next timed read.
             await _subscriber.PublishAsync(RedisChannels.AuthorityChanged, RedisValue.EmptyString);
         }
         catch (Exception e)
@@ -96,7 +96,8 @@ public sealed class RedisAuthorityChangeLog : IAuthorityChangeLog
 
         if (change is not null) return new LogEntry(position, change);
 
-        // A kind of change this version does not know, written by a newer one: it reads as nothing, not as an error.
+        // The entry deserialized to null: a kind of change added by a newer version that this version does not know.
+        // It is reported as unreadable, which makes the reader check every connection.
         _logger.LogWarning("The authority change at [{Position}] is of a kind this version does not know", position);
         return new LogEntry(position, Change: null, Unreadable: true);
     }

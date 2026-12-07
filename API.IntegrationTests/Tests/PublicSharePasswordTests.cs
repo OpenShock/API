@@ -24,8 +24,8 @@ public sealed class PublicSharePasswordTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     /// <summary>
-    /// A host that checks connections often, for the test of the periodic check. It opens its connection against
-    /// this one; everything else can go through either, the hosts share the database and Redis.
+    /// A host that runs the periodic connection check every second, for the test of that check. The test opens its
+    /// connection against this host. Everything else can use either host, because they share the database and Redis.
     /// </summary>
     [ClassDataSource<FrequentConnectionCheckWebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required FrequentConnectionCheckWebApplicationFactory FrequentChecks { get; init; }
@@ -298,8 +298,8 @@ public sealed class PublicSharePasswordTests
     }
 
     /// <summary>
-    /// An open connection holds the time the share ends as it was when last checked. Moving it has to be
-    /// announced, or the connection would only find out at the rare periodic check.
+    /// An open connection's grant holds the share's expiry time from its last check. Editing the expiry must be
+    /// announced, or the connection would keep the old time until the periodic check.
     /// </summary>
     [Test]
     public async Task Hub_MovingTheExpiryCloser_ClosesOpenConnectionsWhenItIsReached()
@@ -315,7 +315,7 @@ public sealed class PublicSharePasswordTests
             TestHelper.JsonContent(new { name = "Ends soon", expiresOn = DateTime.UtcNow.AddSeconds(3), slug = (string?)null }));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // The connection closing below already takes the announcement; it is also looked for itself.
+        // The connection closing (asserted below) already shows the change was announced. This checks the log entry directly as well.
         var announced = (await log.ReadAfterAsync(before, 10_000)).Any(entry => entry.Change == AuthorityChange.PublicShare(shareId));
         await Assert.That(announced).IsTrue();
 
@@ -357,7 +357,7 @@ public sealed class PublicSharePasswordTests
 
         await SetPassword(owner, shareId, null);
 
-        // Long enough for the announced change to have reached the connection.
+        // Wait long enough for an announced change to reach the connection.
         await Task.Delay(TimeSpan.FromMilliseconds(1500));
         await connection.InvokeAsync("Control", Array.Empty<Control>());
         await Assert.That(connection.State).IsEqualTo(HubConnectionState.Connected);
@@ -526,11 +526,14 @@ public sealed class PublicSharePasswordTests
     }
 
     /// <summary>
-    /// Connects, waits until the hub admitted the connection (it sends Welcome after its checks) and makes one
-    /// call on it. A public share connection is first checked at its first call or, failing that, at the next
-    /// sweep. With the call made here, a change that closes it afterwards did so by being announced, and not by
-    /// that first check happening to come late.
+    /// Connects, waits for the hub's Welcome message (sent after the hub has admitted the connection), and makes
+    /// one hub call.
     /// </summary>
+    /// <remarks>
+    /// A public share connection gets its first check on its first call, or at the next sweep if it makes none.
+    /// Making the call here gets that first check out of the way. If the connection closes later in the test, the
+    /// cause is the announced change and not a late first check.
+    /// </remarks>
     private async Task<HubConnection> ConnectAsync(Guid shareId, string? unlockToken, string? sessionToken = null, WebApplicationFactory? factory = null)
     {
         var (connection, welcomed) = BuildConnection(shareId, unlockToken, sessionToken, factory);

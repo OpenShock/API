@@ -8,8 +8,8 @@ using OpenShock.Common.OpenShockDb;
 namespace OpenShock.Common.Hubs;
 
 /// <summary>
-/// Puts SignalR hub connections under the <see cref="ConnectionAuthorityRegistry"/>: describes what each one
-/// depends on and keeps its <see cref="ConnectionHandle"/> on the connection.
+/// Registers SignalR hub connections with the <see cref="ConnectionAuthorityRegistry"/>. It builds the subject for
+/// each connection and stores the connection's <see cref="ConnectionHandle"/> in the connection's items.
 /// </summary>
 public sealed class HubConnectionAuthority
 {
@@ -25,28 +25,29 @@ public sealed class HubConnectionAuthority
     public TimeSpan Interval => _registry.Interval;
 
     /// <summary>
-    /// The connection's handle, also after it was revoked or untracked, so a call still queued on a closed
-    /// connection can be told apart from one on a connection that was never tracked.
+    /// Returns the connection's handle, or null if the connection was never tracked. The handle stays available
+    /// after the connection was revoked or untracked, so the hub filter can recognise a queued call on a closed
+    /// connection.
     /// </summary>
     public static ConnectionHandle? Get(HubCallerContext context)
         => context.Items.TryGetValue(HandleKey, out var handle) ? handle as ConnectionHandle : null;
 
-    /// <summary>Whether the connection authenticated with something that can be revoked.</summary>
+    /// <summary>True when the connection authenticated with a session or an API token.</summary>
     public static bool IsAuthenticated(HubCallerContext context)
         => context.User is { } user && (user.HasOpenShockApiTokenIdentity() || user.TryGetOpenShockUserIdentity() is not null);
 
     /// <summary>
-    /// Starts tracking a connection by what it authenticated with. Anonymous connections hold nothing that can be
-    /// revoked and are skipped.
+    /// Starts tracking a connection, using the session or API token it authenticated with as its subject. Anonymous
+    /// connections have no access that could be revoked and are not tracked.
     /// </summary>
-    /// <returns>The handle, not yet checked, or null when the connection was skipped.</returns>
+    /// <returns>The handle, which has not been checked yet. Null for an anonymous connection.</returns>
     public ConnectionHandle? Track(HubCallerContext context)
     {
         var user = context.User;
         if (user is null) return null;
 
-        // Without a user there is nothing to describe. An authenticated connection that ends up untracked is
-        // refused by the hub filter on its first call.
+        // No user id claim, so no subject can be built. If the connection is authenticated anyway, it stays
+        // untracked and the hub filter refuses its first call.
         if (!user.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var userId)) return null;
         var httpContext = context.GetHttpContext();
 
@@ -79,14 +80,15 @@ public sealed class HubConnectionAuthority
     }
 
     /// <summary>
-    /// Makes the connection depend on a public share as well, so it is closed when the share's access changes.
-    /// Tracks the connection if it was not (a guest). Its next call checks the share, covering a change made since
-    /// the caller read it.
+    /// Adds a public share to the connection's subject, so the connection is closed when the share is deleted, expires
+    /// or gets a new password. A guest connection is not tracked yet and is tracked here. The grant becomes stale,
+    /// so the connection's next hub call checks the share. That check covers any change made after the caller read
+    /// the share.
     /// </summary>
     /// <param name="context">The connection.</param>
     /// <param name="publicShareId">The share the connection controls.</param>
-    /// <param name="publicShareOwnerId">The share's owner, whose deactivation closes the connection too.</param>
-    /// <param name="passwordStamp">The share's password stamp the visitor got in with, null when it had no password.</param>
+    /// <param name="publicShareOwnerId">The share's owner. The connection is closed when the owner is deactivated.</param>
+    /// <param name="passwordStamp">The share's password stamp when the visitor entered. Null when the share had no password.</param>
     public void AttachPublicShare(HubCallerContext context, Guid publicShareId, Guid publicShareOwnerId, Guid? passwordStamp)
     {
         var access = new PublicShareAccess(publicShareId, publicShareOwnerId, passwordStamp);
@@ -100,11 +102,11 @@ public sealed class HubConnectionAuthority
             return;
         }
 
-        // Only this class tracks hub connections, and always as a SignalRSubject.
+        // The cast is safe: only this class tracks hub connections, and it always uses a SignalRSubject.
         handle.UpdateSubject((SignalRSubject)handle.Subject with { PublicShare = access });
     }
 
-    /// <summary>Stops tracking the connection. Its handle stays readable through <see cref="Get"/>.</summary>
+    /// <summary>Stops tracking the connection. Its handle can still be read with <see cref="Get"/>.</summary>
     public static void Untrack(HubCallerContext context) => Get(context)?.Dispose();
 
     private sealed class SignalRConnection : IAuthorizedConnection
@@ -121,8 +123,10 @@ public sealed class HubConnectionAuthority
         }
 
         /// <summary>
-        /// A hub connection keeps the token it opened with for all its calls, so it can only go on while that
-        /// token still grants the same. Any change closes it, and the client reconnects with the token as it is now.
+        /// Accepts the grant only if the API token still has the pause state, permissions and limits it had when the
+        /// connection opened. A hub connection copies those from the token once and uses them for every call, so after
+        /// any change to the token the connection is closed and the client reconnects with the current values.
+        /// Connections that use a session accept every grant.
         /// </summary>
         public bool TryApplyGrant(Grant grant)
         {
@@ -130,7 +134,7 @@ public sealed class HubConnectionAuthority
             return _connectedWith is not null && grant.Token is { } current && current.GrantsTheSameAs(_connectedWith);
         }
 
-        /// <summary>Aborting also discards the calls the connection still had queued.</summary>
+        /// <summary>Aborts the connection. This also discards the hub calls it still had queued.</summary>
         public Task CloseAsync()
         {
             _context.Abort();

@@ -8,17 +8,18 @@ using TUnit.Assertions.Enums;
 namespace OpenShock.API.IntegrationTests.Tests;
 
 /// <summary>
-/// The authority change log against the real store. What a reader makes of the log is covered without a store
-/// in the unit tests; this is about the stream commands doing what the log promises.
+/// Tests <see cref="RedisAuthorityChangeLog"/> against a real Redis-compatible store: the stream commands must
+/// behave as <see cref="IAuthorityChangeLog"/> describes. How a reader reacts to the log is covered by the unit
+/// tests, without a store.
 /// </summary>
 /// <remarks>
-/// The log here is in a Redis database of its own, not the one the application hosts read. What these tests
-/// write, an unreadable entry above all, would otherwise make those hosts check every open connection, and a
-/// test of a connection closing could pass on that check instead of on what it is about.
+/// These tests use their own Redis database, not the one the application hosts read. They write entries (an
+/// unreadable one in particular) that would make the hosts check every open connection. A test elsewhere that
+/// expects a connection to close could then pass because of that check and not because of what it tests.
 /// </remarks>
 public sealed class AuthorityChangeLogTests
 {
-    /// <summary>Any database but the default one, which is the one the hosts use.</summary>
+    /// <summary>A Redis database other than the default (0), which the hosts use.</summary>
     private const int IsolatedDatabase = 1;
 
     [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
@@ -53,7 +54,7 @@ public sealed class AuthorityChangeLogTests
         await Log.AppendAsync(first);
         await Log.AppendAsync(second);
 
-        // The other tests here write to the same log, so look only at the changes made here.
+        // Other tests in this class write to the same log, so keep only the changes this test wrote.
         var mine = (await Log.ReadAfterAsync(mark, 10_000))
             .Where(entry => entry.Change == before || entry.Change == first || entry.Change == second)
             .ToArray();
@@ -86,15 +87,15 @@ public sealed class AuthorityChangeLogTests
     }
 
     /// <summary>
-    /// A newer version can announce a kind of change this one does not know. That decodes to nothing without an
-    /// error, and must not pass for a mark: the reader has to treat it as "anything may have changed".
+    /// A newer version can write a kind of change this version does not know. MessagePack deserializes it to null
+    /// without an error. It must be reported as unreadable and not as a marker, so the reader checks every connection.
     /// </summary>
     [Test]
     public async Task ReadAfter_ChangeOfAnUnknownKind_IsUnreadable()
     {
         var mark = await Log.MarkAsync();
 
-        // A union as MessagePack writes it, [key, value], with a key no AuthorityChange has.
+        // MessagePack writes a union as [key, value]. 250 is a key no AuthorityChange uses.
         var payload = MessagePackSerializer.Serialize(new object[] { 250, new object[] { Guid.NewGuid() } });
         var id = await _connection.GetDatabase().StreamAddAsync("authority-changes", "c", (RedisValue)new ReadOnlyMemory<byte>(payload));
 

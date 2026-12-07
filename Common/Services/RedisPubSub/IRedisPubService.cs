@@ -7,24 +7,29 @@ namespace OpenShock.Common.Services.RedisPubSub;
 public interface IRedisPubService
 {
     /// <summary>
-    /// The hub's shockers changed. Tells the gateway holding the hub to load them again. Says nothing about who may
-    /// use the hub: that is <see cref="SendAuthorityChanged"/>.
+    /// Tells the gateway that holds the hub to reload the hub's shockers. This does not affect who may use the hub;
+    /// for that, call <see cref="SendAuthorityChanged"/>.
     /// </summary>
     /// <param name="deviceId"></param>
     /// <returns></returns>
     Task SendDeviceUpdate(Guid deviceId);
 
     /// <summary>
-    /// Something an open connection's authority can depend on changed: an account was deactivated or deleted, a
-    /// session deleted, an API token edited, paused or deleted, a hub, its shockers or the shares on them changed,
-    /// or access to a public share changed. Notifies every instance so the affected connections look up what they
-    /// may do now, and are closed if that is nothing.
+    /// Announces that something open connections depend on has changed, so every instance checks the affected
+    /// connections and closes those that lost access. Call it when an account is deactivated or deleted, a session
+    /// is deleted, an API token is edited, paused or deleted, a hub, its shockers or their shares change, or a
+    /// public share is edited, deleted or given a new password.
     /// </summary>
     /// <remarks>
-    /// Call it after the change is saved, for every change: the periodic check that would otherwise find it is
-    /// rare. Never throws and needs no handling by the caller: a change that cannot be announced now is announced
-    /// as soon as it can be, see <see cref="AuthorityChangeAnnouncer"/>. Once announced, it waits in the
-    /// <see cref="IAuthorityChangeLog"/> for an instance that was not listening.
+    /// <para>
+    /// Call it after the change is saved to the database, and for every such change. A change that is not
+    /// announced is only noticed by the periodic check, see <see cref="ConnectionAuthorityOptions.Interval"/>.
+    /// </para>
+    /// <para>
+    /// It never throws. If Redis cannot be reached, the change is kept in memory and announced later, see
+    /// <see cref="AuthorityChangeAnnouncer"/>. Instances that are disconnected when it is announced read it from
+    /// the <see cref="IAuthorityChangeLog"/> when they reconnect.
+    /// </para>
     /// </remarks>
     Task SendAuthorityChanged(AuthorityChange change);
 

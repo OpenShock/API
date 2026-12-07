@@ -1,24 +1,25 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// A long-lived connection as the <see cref="ConnectionAuthorityRegistry"/> sees it.
+/// What the <see cref="ConnectionAuthorityRegistry"/> needs from a long-lived connection: a way to hand it a new
+/// grant and a way to close it.
 /// </summary>
 public interface IAuthorizedConnection
 {
     /// <summary>
-    /// Called with what the connection may do now, each time that was read. The grant is also kept on the
-    /// connection's <see cref="ConnectionHandle"/>.
+    /// Called after every successful check with the grant that was read. The same grant is also available as
+    /// <see cref="ConnectionHandle.Grant"/>.
     /// </summary>
     /// <remarks>
-    /// Most connections read the grant from their handle whenever they need it and can go on under any grant, which
-    /// is the default here.
+    /// The default accepts every grant. That suits connections that read the grant from their handle when they need
+    /// it. Override it for a connection that cannot continue once its grant differs from the one it opened with.
     /// </remarks>
-    /// <returns>False when the connection cannot go on under this grant and has to be closed.</returns>
+    /// <returns>False when the connection cannot continue under this grant. It is then closed.</returns>
     bool TryApplyGrant(Grant grant) => true;
 
     /// <summary>
-    /// Close the connection: it may no longer go on. Called at most once. Must not throw for a connection that is
-    /// already closing or not open yet.
+    /// Closes the connection because it was revoked. Called at most once. Must not throw when the connection is
+    /// already closing or was never opened.
     /// </summary>
     Task CloseAsync();
 }

@@ -45,12 +45,12 @@ public sealed class ConnectionSubjectTests
         await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.ApiToken(Token))).IsTrue();
         await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.PublicShare(Share))).IsTrue();
 
-        // The same id under another kind is a different thing.
+        // A change of another kind with the same id does not match.
         await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.Device(Token))).IsFalse();
         await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.ApiToken(Device))).IsFalse();
         await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.PublicShare(User))).IsFalse();
 
-        // And a kind of connection is not affected by what it does not depend on.
+        // A change to something this kind of connection does not depend on does not match.
         await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.PublicShare(Share))).IsFalse();
         await Assert.That(HubSocket.IsAffectedBy(AuthorityChange.ApiToken(Token))).IsFalse();
         await Assert.That(OnPublicShare.IsAffectedBy(AuthorityChange.Device(Device))).IsFalse();
@@ -63,13 +63,13 @@ public sealed class ConnectionSubjectTests
         var session = new SignalRSubject(credential);
         var storedId = SessionIds.FromToken(credential.SessionToken);
 
-        // A session is stored under the hash of its token, and that is what a change names.
+        // A session is stored under the hash of its token. A session change carries that hash.
         await Assert.That(storedId).IsNotEqualTo(credential.SessionToken);
         await Assert.That(credential.SessionId).IsEqualTo(storedId);
         await Assert.That(session.IsAffectedBy(AuthorityChange.Session(storedId))).IsTrue();
         await Assert.That(session.IsAffectedBy(AuthorityChange.Session("another-id"))).IsFalse();
 
-        // A token connection has no session.
+        // A connection that authenticated with an API token has no session, so no session change matches it.
         await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.Session(storedId))).IsFalse();
     }
 

@@ -6,13 +6,14 @@ namespace OpenShock.Common.DeviceControl;
 public static class ShockerAccessQueries
 {
     /// <summary>
-    /// The shockers among <paramref name="shockers"/> that <paramref name="userId"/> may control, as their owner
-    /// or through a share, with the shocker's own settings and the share's side by side. Shockers of a deactivated
-    /// owner are left out.
+    /// Filters <paramref name="shockers"/> to those <paramref name="userId"/> may control, as owner or through a
+    /// share. Each result has the shocker's own permissions and limits and the share's, as two separate values.
+    /// Shockers whose owner is deactivated are excluded.
     /// </summary>
     /// <remarks>
-    /// The single definition of who may control what, shared by one-off control commands and live control so the
-    /// two cannot drift apart. Combine the two sets of limits with <see cref="SharePermsAndLimits.Intersect"/>.
+    /// This is the only definition of who may control which shocker. One-off control commands and live control both
+    /// use it, so they cannot disagree. Combine the two sets of limits with
+    /// <see cref="SharePermsAndLimits.Intersect"/>.
     /// </remarks>
     public static IQueryable<ControlShockerObj> ControllableBy(this IQueryable<Shocker> shockers, Guid userId) =>
         shockers

@@ -65,12 +65,12 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
 
     private const string AuthorityRevokedDescription = "Hub authentication is no longer valid";
 
-    /// <summary>The token this hub authenticated with: it may stay connected only while that is still its token.</summary>
+    /// <summary>The token the hub authenticated with. The hub may stay connected only while this is still its token.</summary>
     private string? _hubToken;
 
     /// <summary>
-    /// This socket in the <see cref="ConnectionAuthorityRegistry"/>, which closes it once the hub is deleted, its
-    /// token regenerated or its owner deactivated.
+    /// This socket's handle in the <see cref="ConnectionAuthorityRegistry"/>. The registry closes the socket when the
+    /// hub is deleted, its token is regenerated, or its owner is deactivated.
     /// </summary>
     private ConnectionHandle? _authority;
 
@@ -96,7 +96,8 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
     Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
     /// <summary>
-    /// Revoked after the precondition but before the socket was accepted, when there was nothing to close.
+    /// Closes the socket if it was revoked between the precondition check and the socket being accepted. At that
+    /// point there was no open socket for the registry to close.
     /// </summary>
     protected override Task SendInitialData() =>
         _authority is { IsRevoked: true } ? CloseRevoked(AuthorityRevokedDescription) : Task.CompletedTask;
@@ -171,9 +172,9 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         // Resolved before the lifetime is added, so the connect attempt metric already carries it.
         IpInfo = ServiceProvider.GetRequiredService<IIpEnrichmentService>().Enrich(HttpContext.GetRemoteIP());
 
-        // From here on a change to the hub or its owner reaches this socket. Registering also checks it once,
-        // which covers a change made since it authenticated. Done before the lifetime exists, so a refused hub
-        // leaves nothing behind.
+        // Register with the connection authority. From here on, a change to the hub or its owner reaches this
+        // socket. Registering also checks the hub once, which catches a change made since it authenticated.
+        // This runs before the hub lifetime is created, so a refused hub leaves no lifetime behind.
         if (_hubToken is null) return AuthResultError.HeaderMissingOrInvalid;
 
         var (authority, authorityResult) = await ServiceProvider.GetRequiredService<ConnectionAuthorityRegistry>().RegisterAsync(
@@ -190,7 +191,7 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
 
         var hubLifetimeResult = await _hubLifetimeManager.TryAddDeviceConnection(5, this, LinkedToken);
 
-        // Revoked while the lifetime was being set up, when there was no open socket to close.
+        // The hub was revoked while its lifetime was being set up. There was no open socket to close then.
         if (authority.IsRevoked) return AuthResultError.TokenInvalid;
 
         switch (hubLifetimeResult)

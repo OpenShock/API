@@ -3,22 +3,30 @@ using System.Collections.Concurrent;
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Gets a change in authority into the <see cref="IAuthorityChangeLog"/>, now or as soon as the log can be
-/// reached again.
+/// Writes changes to the <see cref="IAuthorityChangeLog"/>. If Redis cannot be reached, it keeps the change in
+/// memory and retries until the write succeeds.
 /// </summary>
 /// <remarks>
-/// The change itself is already saved when it is announced, so the caller is never made to fail or wait for
-/// this. A change that cannot be logged is kept here and tried again until it can. The order they end up in does
-/// not matter: a change only names what to look at again.
 /// <para>
-/// What is kept is tried once more when the service shuts down, and is lost if that fails too or the process
-/// just ends. The connections it affects then find out at their next periodic check, see
+/// The caller has already saved the change to the database, so announcing must not make its request fail or
+/// wait. <see cref="AnnounceAsync"/> therefore never throws.
+/// </para>
+/// <para>
+/// Retried changes can end up in the log in a different order. That is harmless, because a change only says
+/// which connections to check again.
+/// </para>
+/// <para>
+/// Changes still waiting at shutdown get one more attempt. If that fails, or the process is killed, they are
+/// lost. The affected connections are then caught by the periodic check, see
 /// <see cref="ConnectionAuthorityOptions.Interval"/>.
 /// </para>
 /// </remarks>
 public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
 {
-    /// <summary>More than this waiting means Redis has been gone for long; newer ones are left to the periodic check.</summary>
+    /// <summary>
+    /// The most changes kept in memory. When this many are waiting, Redis has been down for a long time, and further
+    /// changes are dropped and left to the periodic check.
+    /// </summary>
     private const int MaxWaiting = 10_000;
 
     private readonly IAuthorityChangeLog _log;
@@ -28,8 +36,8 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
     private int _retrying;
 
     /// <summary>
-    /// Held by whoever takes changes out of <see cref="_waiting"/>. Anyone may add to it at any time, but with
-    /// two taking from it at once, one would remove a change the other had not logged yet.
+    /// Allows one caller at a time to write the waiting changes. With two writers, one could remove a change from
+    /// <see cref="_waiting"/> that the other had not written yet. Adding to the queue does not need this.
     /// </summary>
     private readonly SemaphoreSlim _logging = new(1, 1);
 
@@ -39,16 +47,18 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
         _logger = logger;
     }
 
-    /// <summary>How long to wait between attempts to log what is waiting.</summary>
+    /// <summary>The wait between attempts to write the waiting changes.</summary>
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(2);
 
-    /// <summary>How many changes are waiting to be logged.</summary>
+    /// <summary>The number of changes waiting to be written.</summary>
     internal int Waiting => _waiting.Count;
 
-    /// <summary>Whether something is running that tries what is waiting again.</summary>
+    /// <summary>True while the background retry loop is running.</summary>
     internal bool IsRetrying => Volatile.Read(ref _retrying) != 0;
 
-    /// <summary>Never throws.</summary>
+    /// <summary>
+    /// Writes the change to the log. On failure, queues it and starts the retry loop if it is not running. Never throws.
+    /// </summary>
     public async Task AnnounceAsync(AuthorityChange change)
     {
         try
@@ -86,22 +96,24 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
                 continue;
             }
 
-            // One may have been added between the last look and here; whoever added it saw this still running.
+            // A change may have been queued after the last write. Its caller saw _retrying still set and did not start
+            // a loop, so check the queue once more after clearing the flag.
             Volatile.Write(ref _retrying, 0);
             if (_waiting.IsEmpty || Interlocked.CompareExchange(ref _retrying, 1, 0) != 0) return;
         }
     }
 
     /// <summary>
-    /// Logs what is waiting, oldest first, until nothing is or one cannot be. A change leaves the queue only
-    /// after it was logged, so one that could not be is still there for the next attempt.
+    /// Writes the waiting changes, oldest first, until the queue is empty or a write throws. A change is removed
+    /// from the queue only after it was written, so a failed one stays for the next attempt.
     /// </summary>
     private async Task LogWaitingAsync()
     {
         await _logging.WaitAsync();
         try
         {
-            // Only the holder removes, and additions go to the other end, so what is removed is what was logged.
+            // Peek, write, then dequeue. Only this method dequeues and new changes are added at the other end, so the
+            // change dequeued is the one that was just written.
             while (_waiting.TryPeek(out var change))
             {
                 await _log.AppendAsync(change);
@@ -115,8 +127,8 @@ public sealed class AuthorityChangeAnnouncer : IAsyncDisposable
     }
 
     /// <summary>
-    /// A last attempt at what is still waiting, when the service shuts down. Waits for the retry if that is in
-    /// the middle of an attempt, and then tries whatever it left.
+    /// Makes a last attempt to write the waiting changes at shutdown. If the retry loop is in the middle of an
+    /// attempt, this waits for it first.
     /// </summary>
     public async ValueTask DisposeAsync()
     {

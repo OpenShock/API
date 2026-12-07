@@ -51,14 +51,14 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     private ControlLogSender _logSender = null!;
 
     /// <summary>
-    /// What the connection authenticated with: the API token or the session.
+    /// What the connection authenticated with: an API token or a session.
     /// </summary>
     private ConnectionCredential? _credential;
 
     /// <summary>
-    /// This connection in the <see cref="ConnectionAuthorityRegistry"/>, which keeps what it may do current: the
-    /// token's pause state and limits and the shockers it may control. It also closes the connection once the
-    /// session, token or account it depends on may no longer control. Set before the socket is accepted.
+    /// This connection's handle in the <see cref="ConnectionAuthorityRegistry"/>. It holds the current grant: the
+    /// token's pause state and limits, and the shockers the connection may control. The registry closes the
+    /// connection when its session, token or account is revoked. Set before the socket is accepted.
     /// </summary>
     private ConnectionHandle? _authority;
 
@@ -151,8 +151,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             return WebsocketError.WebsocketLiveControlHubNotFound;
         }
 
-        // From here on a change to the session, token, account or shares reaches this connection. Registering also
-        // reads what it may do for the first time, which covers a change made since it authenticated.
+        // Register with the connection authority. From here on, a change to the session, token, account or shares
+        // reaches this connection. Registering also reads the grant for the first time, which catches a change
+        // made since the connection authenticated.
         if (_credential is null) return AuthResultError.UnknownError;
 
         var (authority, authorityResult) = await _authorityRegistry.RegisterAsync(
@@ -162,8 +163,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         switch (authorityResult)
         {
             case RefreshResult.Revoked:
-                // The hub and the caller's access to it were just read above, so what did not hold up is what
-                // the caller authenticated with.
+                // The hub exists and the caller has access to it (both checked above), so a rejection here means the
+                // token or session is no longer valid.
                 return _credential is ApiTokenCredential ? AuthResultError.TokenInvalid : AuthResultError.SessionInvalid;
             case RefreshResult.Failed:
                 return ExceptionError.Exception;
@@ -238,8 +239,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
     }
 
     /// <summary>
-    /// The session, token or account this connection depends on may no longer control. The registry has already
-    /// marked it revoked, which drops every frame; this closes the socket.
+    /// Closes the socket after the registry revoked the connection. The registry has already marked it revoked,
+    /// so frames are being dropped by the time this runs.
     /// </summary>
     Task IAuthorizedConnection.CloseAsync() => CloseRevoked(AuthorityRevokedDescription);
 
@@ -261,7 +262,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         Logger.LogDebug("Starting ping timer...");
         _pingTimer.Start();
 
-        // Revoked after the precondition but before the socket was accepted, when there was nothing to close.
+        // The connection was revoked between the precondition check and the socket being accepted. There was no
+        // open socket for the registry to close then, so close it here.
         if (Authority.IsRevoked)
         {
             await CloseRevoked(AuthorityRevokedDescription);
@@ -445,17 +447,18 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
     private async Task ProcessFrameInternal(ClientLiveFrame frame)
     {
-        // The socket is being closed because what it depends on was revoked.
+        // Drop the frame: the connection was revoked and the socket is closing.
         var authority = Authority;
         if (authority.IsRevoked) return;
 
-        // Read once: everything below is decided from this one grant even if it is replaced meanwhile. There is
-        // none while a change announced for this connection has not been checked yet, so a pause or a lost share
-        // stops control even when it cannot be looked up right now.
+        // Read the grant once and use that one value for everything below, even if a check replaces it meanwhile.
+        // It is null while the grant is stale (a change arrived and its check has not finished). Frames are
+        // dropped during that time, so a pause or a removed share takes effect before the new grant is read.
         var grant = authority.Grant;
         if (grant is null) return;
 
-        // An expired token may not control, even though nothing announces the expiry. Looking again closes the socket.
+        // The grant expired (the token or session reached its expiry). No change is announced for that, so
+        // request a check here. The check finds the expiry and closes the socket.
         if (grant.IsExpired(DateTime.UtcNow))
         {
             authority.RequestRefresh();

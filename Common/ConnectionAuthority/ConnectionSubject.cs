@@ -1,28 +1,31 @@
 namespace OpenShock.Common.ConnectionAuthority;
 
 /// <summary>
-/// Everything an open connection's authority depends on, by what kind of connection it is. A change to any of
-/// the things named here is a reason to check the connection again, see <see cref="AuthorityChange"/>.
+/// What an open connection depends on: the credential it authenticated with and the hub or public share it
+/// uses. There is one subclass per kind of connection. A change to anything named here makes the connection's
+/// grant stale, see <see cref="AuthorityChange"/>.
 /// </summary>
 public closed record ConnectionSubject
 {
-    /// <summary>Whether a change to the thing named by <paramref name="change"/> can affect this connection.</summary>
+    /// <summary>True when <paramref name="change"/> is about something this connection depends on.</summary>
     public abstract bool IsAffectedBy(AuthorityChange change);
 
-    /// <summary>The connection in words for a log, without the credentials it holds.</summary>
+    /// <summary>A description of the connection for log messages. It must not contain credentials.</summary>
     protected abstract string Describe();
 
     /// <summary>
-    /// Sealed, so no case gets a generated one that would put a session or hub token into a log.
+    /// Sealed so that subclasses cannot get a compiler-generated ToString, which would write session and hub tokens
+    /// to the log.
     /// </summary>
     public sealed override string ToString() => Describe();
 }
 
 /// <summary>
-/// A SignalR hub connection: someone signed in, a guest on a public share, or someone signed in on a public share.
+/// A SignalR hub connection. It can be a signed-in user, a guest on a public share, or a signed-in user on a
+/// public share.
 /// </summary>
-/// <param name="Credential">What the connection authenticated with, null for a guest.</param>
-/// <param name="PublicShare">The public share the connection controls, if it is on one.</param>
+/// <param name="Credential">What the connection authenticated with. Null for a guest.</param>
+/// <param name="PublicShare">The public share the connection controls. Null when it is not on one.</param>
 public sealed record SignalRSubject(ConnectionCredential? Credential, PublicShareAccess? PublicShare = null) : ConnectionSubject
 {
     public override bool IsAffectedBy(AuthorityChange change) =>
@@ -37,7 +40,10 @@ public sealed record SignalRSubject(ConnectionCredential? Credential, PublicShar
     };
 }
 
-/// <summary>A live control socket on a gateway. Needs shockers.use and the shockers it may control.</summary>
+/// <summary>
+/// A live control WebSocket on a gateway. Its grant requires the shockers.use permission and lists the shockers
+/// it may control.
+/// </summary>
 /// <param name="Credential">What the connection authenticated with. Live control is never anonymous.</param>
 /// <param name="DeviceId">The hub the socket controls.</param>
 /// <param name="DeviceOwnerId">The owner of <paramref name="DeviceId"/>.</param>
@@ -53,7 +59,7 @@ public sealed record LiveControlSubject(ConnectionCredential Credential, Guid De
     protected override string Describe() => $"live control connection ({Credential}, hub [{DeviceId}])";
 }
 
-/// <summary>The socket of a hub (the device itself) on a gateway.</summary>
+/// <summary>The WebSocket of a hub (the physical device) on a gateway.</summary>
 /// <param name="DeviceId">The hub the socket belongs to.</param>
 /// <param name="DeviceOwnerId">The owner of <paramref name="DeviceId"/>.</param>
 /// <param name="HubToken">The token the hub authenticated with.</param>
@@ -69,7 +75,7 @@ public sealed record HubSocketSubject(Guid DeviceId, Guid DeviceOwnerId, string 
     protected override string Describe() => $"hub socket (hub [{DeviceId}])";
 }
 
-/// <summary>What a connection authenticated with.</summary>
+/// <summary>What a connection authenticated with: a login session or an API token.</summary>
 /// <param name="UserId">The user the connection acts as.</param>
 public closed record ConnectionCredential(Guid UserId)
 {
@@ -86,10 +92,10 @@ public closed record ConnectionCredential(Guid UserId)
 /// <param name="SessionToken">The session token the connection authenticated with.</param>
 public sealed record SessionCredential(Guid UserId, string SessionToken) : ConnectionCredential(UserId)
 {
-    /// <summary>The id the session is stored under, which is what a session change names.</summary>
+    /// <summary>The id the session is stored under in Redis. A <see cref="SessionChanged"/> carries this id.</summary>
     public string SessionId { get; } = SessionIds.FromToken(SessionToken);
 
-    /// <summary>Written out by hand to keep the session token and the id derived from it out of a log.</summary>
+    /// <summary>Overridden so the session token and session id are never written to a log.</summary>
     public override string ToString() => $"session of user [{UserId}]";
 }
 
@@ -100,10 +106,13 @@ public sealed record ApiTokenCredential(Guid UserId, Guid TokenId) : ConnectionC
     public override string ToString() => $"API token [{TokenId}] of user [{UserId}]";
 }
 
-/// <summary>A public share as a connection got onto it.</summary>
+/// <summary>A public share, as it was when the connection was let onto it.</summary>
 /// <param name="PublicShareId">The public share the connection controls.</param>
-/// <param name="OwnerId">The share's owner, whose deactivation ends the connection too.</param>
-/// <param name="PasswordStamp">The share's password stamp when the connection was let in, null when it had no password.</param>
+/// <param name="OwnerId">The share's owner. The connection is closed when the owner is deactivated.</param>
+/// <param name="PasswordStamp">
+/// The share's password stamp when the connection was let in. Null when the share had no password. The stamp
+/// changes when a password is set or changed, which closes the connection.
+/// </param>
 public sealed record PublicShareAccess(Guid PublicShareId, Guid OwnerId, Guid? PasswordStamp)
 {
     public bool IsAffectedBy(AuthorityChange change) => change switch
