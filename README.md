@@ -51,7 +51,7 @@ Preferred way is a .env file.
 | `OPENSHOCK__REDIS__CONN`                  | x        |               | `redis-server-host:6379`                                                                                 |
 | `OPENSHOCK__MAIL__SENDER__EMAIL`          | x        |               | `system@my-openshock-instance.net`                                                                       |
 | `OPENSHOCK__MAIL__SENDER__NAME`           | x        |               | `MyOpenShockInstance System`                                                                             |
-| `OPENSHOCK__MAIL__TYPE`                   | x        |               | `MAILJET`, `SMTP`                                                                                        |
+| `OPENSHOCK__MAIL__TYPE`                   | x        |               | `MAILJET`, `SMTP`, `AMAZONSES`, `NONE`                                                                  |
 | `OPENSHOCK__TURNSTILE__ENABLE`            | x        |               | `true`, `false`                                                                                          | |
 
 Refer to the [Npgsql Connection String](https://www.npgsql.org/doc/connection-string-parameters.html) documentation page
@@ -78,6 +78,19 @@ You need these environment variables to use [Mailjet](https://www.mailjet.com/):
 |------------------------------------|----------|---------------|-------------------------|
 | `OPENSHOCK__MAIL__MAILJET__KEY`    | x        |               |                         |
 | `OPENSHOCK__MAIL__MAILJET__SECRET` | x        |               |                         |
+
+### Amazon SES
+
+You need these environment variables to use [Amazon SES](https://aws.amazon.com/ses/) (sent through the SES v2 API).
+The sender address or its domain must be a verified SES identity. Leave both keys empty to use the default AWS
+credential chain (`AWS_*` environment variables, shared profile, IAM role).
+
+| Variable                                       | Required | Default value | Allowed / Example value |
+|------------------------------------------------|----------|---------------|-------------------------|
+| `OPENSHOCK__MAIL__AMAZONSES__REGION`           | x        |               | `eu-central-1`          |
+| `OPENSHOCK__MAIL__AMAZONSES__ACCESSKEYID`      |          |               | `AKIA...`               |
+| `OPENSHOCK__MAIL__AMAZONSES__SECRETACCESSKEY`  |          |               |                         |
+| `OPENSHOCK__MAIL__AMAZONSES__CONFIGURATIONSET` |          |               | `openshock-transactional` |
 
 ### SMTP
 

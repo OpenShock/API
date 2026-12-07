@@ -40,7 +40,7 @@ x-openshock-env: &openshock-env
   OPENSHOCK__ACCOUNT__REGISTRATIONENABLED: ${OPENSHOCK_REGISTRATION_ENABLED:-true}
 
   # E-mail (delivered by the Cron service). TYPE is required by the app; leave it
-  # as None to run without outbound mail, or set MAIL_TYPE=Smtp / Mailjet in .env
+  # as None to run without outbound mail, or set MAIL_TYPE=Smtp / Mailjet / AmazonSes in .env
   # and fill in the matching block below.
   OPENSHOCK__MAIL__TYPE: ${MAIL_TYPE:-None}
   OPENSHOCK__MAIL__SENDER__NAME: ${MAIL_SENDER_NAME:-OpenShock}
@@ -55,6 +55,11 @@ x-openshock-env: &openshock-env
   # Mailjet (used when MAIL_TYPE=Mailjet)
   OPENSHOCK__MAIL__MAILJET__KEY: ${MAILJET_KEY:-}
   OPENSHOCK__MAIL__MAILJET__SECRET: ${MAILJET_SECRET:-}
+  # Amazon SES (used when MAIL_TYPE=AmazonSes); leave the keys empty to use the default AWS credential chain
+  OPENSHOCK__MAIL__AMAZONSES__REGION: ${AMAZONSES_REGION:-}
+  OPENSHOCK__MAIL__AMAZONSES__ACCESSKEYID: ${AMAZONSES_ACCESSKEYID:-}
+  OPENSHOCK__MAIL__AMAZONSES__SECRETACCESSKEY: ${AMAZONSES_SECRETACCESSKEY:-}
+  OPENSHOCK__MAIL__AMAZONSES__CONFIGURATIONSET: ${AMAZONSES_CONFIGURATIONSET:-}
 
 # Common scaffolding shared by the OpenShock app services.
 x-openshock-svc: &openshock-svc

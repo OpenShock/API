@@ -21,6 +21,7 @@ public sealed class MailOptions
     {
         Mailjet = 0,
         Smtp = 1,
-        None = 2
+        None = 2,
+        AmazonSes = 3
     }
 }
