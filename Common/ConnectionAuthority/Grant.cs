@@ -34,8 +34,11 @@ public sealed record Grant
     public bool IsExpired(DateTime now) => ExpiresAt is { } expiresAt && expiresAt < now;
 }
 
-/// <summary>The parts of an API token that affect a connection: pause state, permissions and control limits.</summary>
-public sealed record TokenGrant
+/// <summary>
+/// The parts of an API token that affect a connection: pause state, permissions and control limits. Immutable.
+/// Compare two with <see cref="GrantsTheSameAs"/>.
+/// </summary>
+public sealed class TokenGrant
 {
     public required bool Paused { get; init; }
     public required IReadOnlyList<PermissionType> Permissions { get; init; }
