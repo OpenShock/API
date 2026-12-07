@@ -102,8 +102,19 @@ You need these environment variables to use SMTP:
 | `OPENSHOCK__MAIL__SMTP__PORT`              |          | `587`         | `587`                              |
 | `OPENSHOCK__MAIL__SMTP__USERNAME`          | x        |               | `system@my-openshock-instance.net` |
 | `OPENSHOCK__MAIL__SMTP__PASSWORD`          | x        |               | `superSecurePassword`              |
-| `OPENSHOCK__MAIL__SMTP__ENABLESSL`         |          | `true`        | `true` or `false`                  |
+| `OPENSHOCK__MAIL__SMTP__SECURITY`          |          | `Auto`        | see below                          |
 | `OPENSHOCK__MAIL__SMTP__VERIFYCERTIFICATE` |          | `true`        | `true` or `false`                  |
+
+`SECURITY` controls how the connection is encrypted:
+
+- `Auto`: implicit TLS on port 465, required STARTTLS on any other port (e.g. 587)
+- `SslOnConnect`: implicit TLS
+- `StartTls`: required STARTTLS, fails if the server does not offer it
+- `StartTlsWhenAvailable`: STARTTLS if offered, otherwise plaintext
+- `None`: no encryption (local test servers only)
+
+The older `OPENSHOCK__MAIL__SMTP__ENABLESSL` is still honoured when `SECURITY` is unset: `true` behaves like `Auto`,
+`false` like `StartTlsWhenAvailable`.
 
 ## security.txt
 
