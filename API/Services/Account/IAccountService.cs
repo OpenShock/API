@@ -29,6 +29,16 @@ public interface IAccountService
     public Task<Union4<Success, CannotDeletePrivilegedAccount, Unauthorized, NotFound>> DeleteAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Deletes an automation token and every account it created, and closes the connections those accounts had
+    /// open. Refused while any of those accounts has a privileged role. This method does not check who is calling;
+    /// the caller must.
+    /// </summary>
+    /// <param name="executingUserId">The admin deleting the token. Recorded in the audit log.</param>
+    /// <param name="automationTokenId"></param>
+    /// <param name="cancellationToken"></param>
+    public Task<Union3<Success, CannotDeletePrivilegedAccount, NotFound>> DeleteAutomationTokenWithAccountsAsync(Guid executingUserId, Guid automationTokenId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Get a user by credentials
     /// </summary>
     /// <param name="usernameOrEmail"></param>

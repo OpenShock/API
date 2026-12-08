@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http;
 using OpenShock.API.IntegrationTests.HttpMessageHandlers;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.Services.Geo;
 using OpenShock.IntegrationTests.Shared;
@@ -26,8 +27,13 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     [ClassDataSource<RedisFixture>(Shared = SharedType.PerTestSession)]
     public required RedisFixture Redis { get; init; }
 
-    /// <summary>How long an open hub connection can go on after its session or API token was revoked, in tests.</summary>
-    public static readonly TimeSpan HubRevalidationInterval = TimeSpan.FromSeconds(1);
+    /// <summary>
+    /// The interval of the periodic connection check on this host. It is much longer than any test waits for a
+    /// connection to close. A test that expects an announced change to close a connection therefore cannot pass
+    /// because of the periodic check. Tests of the periodic check itself use
+    /// <see cref="FrequentConnectionCheckWebApplicationFactory"/>.
+    /// </summary>
+    public virtual TimeSpan ConnectionCheckInterval => TimeSpan.FromMinutes(15);
 
     protected override void ConfigureClient(HttpClient client)
     {
@@ -110,9 +116,12 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IIpEnrichmentService>();
             services.AddSingleton<IIpEnrichmentService, HeaderIpEnrichmentService>();
 
-            // Hub connections re-check their session or API token at most once per interval. Kept short so
-            // the tests that revoke one do not have to wait out the production interval.
-            services.Configure<HubRevalidationOptions>(options => options.Interval = HubRevalidationInterval);
+            // Set the interval of the periodic connection check, see ConnectionCheckInterval.
+            services.Configure<ConnectionAuthorityOptions>(options =>
+            {
+                options.Interval = ConnectionCheckInterval;
+                options.LiveControlInterval = ConnectionCheckInterval;
+            });
         });
     }
 }

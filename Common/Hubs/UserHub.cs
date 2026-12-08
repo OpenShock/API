@@ -95,13 +95,17 @@ public sealed class UserHub : Hub<IUserHub>
             CustomName = customName
         }).FirstAsync(Context.ConnectionAborted);
 
+        // Read the token's pause state and limits from the connection's grant. A token connection always has a
+        // grant here, because the hub filter checks the connection before every call.
         ApiTokenControlLimits? tokenLimits = null;
-        if (Context.GetHttpContext()?.GetItemByType<ApiToken>() is { } apiToken)
+        if (TokenPermissions is not null)
         {
-            // A paused token may not control shockers.
-            if (apiToken.ShockerControlPaused) return;
+            if (HubConnectionAuthority.Get(Context)?.Grant?.Token is not { } tokenGrant) return;
 
-            tokenLimits = ApiTokenControlLimits.FromToken(apiToken);
+            // A paused token may not control shockers.
+            if (tokenGrant.Paused) return;
+
+            tokenLimits = tokenGrant.Limits;
         }
 
         await _controlSender.ControlByUser(shocks, sender, Clients, tokenLimits, Context.ConnectionAborted);

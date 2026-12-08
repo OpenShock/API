@@ -1,7 +1,9 @@
-﻿using System.Net.Mime;
+﻿using System.Diagnostics;
+using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Requests;
+using OpenShock.API.Services.PublicShares;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Constants;
@@ -42,14 +44,22 @@ public sealed partial class ShareLinksController
         var activeShares = await _db.PublicShares.CountAsync(x => x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
         if (activeShares >= ApiHardLimits.MaxPublicSharesPerUser) return Problem(PublicShareError.TooManyPublicShares);
 
-        var (slug, slugProblem) = await PrepareSlug(body.Slug, null, cancellationToken);
-        if (slugProblem is not null) return Problem(slugProblem);
+        var slugResult = await _publicShares.PrepareSlugAsync(CurrentUser.Id, body.Slug, null, cancellationToken);
+        if (slugResult is not PreparedSlug slug)
+        {
+            return Problem(slugResult switch
+            {
+                SlugInvalid => PublicShareError.SlugInvalid,
+                SlugTaken => PublicShareError.SlugTaken,
+                PreparedSlug => throw new UnreachableException()
+            });
+        }
 
         var entity = new PublicShare
         {
             OwnerId = CurrentUser.Id,
             Name = body.Name,
-            Slug = slug,
+            Slug = slug.Value,
             PasswordHash = body.Password is null ? null : HashingUtils.HashPassword(body.Password),
             PasswordStamp = body.Password is null ? null : Guid.CreateVersion7(),
             ExpiresAt = body.ExpiresOn is null ? null : DateTime.SpecifyKind(body.ExpiresOn.Value, DateTimeKind.Utc)

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Errors;
 using OpenShock.API.Models.Requests;
+using OpenShock.API.Services.Token;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.OpenShockDb;
@@ -26,6 +27,7 @@ public sealed partial class TokensController
     /// <param name="turnstileService"></param>
     /// <param name="automationTokens"></param>
     /// <param name="webhookService"></param>
+    /// <param name="tokenService">Deletes the tokens and closes the connections open with them.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The tokens were deleted if found</response>
     [HttpPost("report")]
@@ -38,6 +40,7 @@ public sealed partial class TokensController
         [FromServices] ICloudflareTurnstileService turnstileService,
         [FromServices] IAutomationTokenService automationTokens,
         [FromServices] IWebhookService webhookService,
+        [FromServices] IApiTokenService tokenService,
         CancellationToken cancellationToken)
     {
         var remoteIP = HttpContext.GetRemoteIP();
@@ -60,15 +63,7 @@ public sealed partial class TokensController
         int nAffected = 0;
         try
         {
-            var hashes = new string[body.Secrets.Length];
-            for (int i = 0; i < body.Secrets.Length; i++)
-            {
-                hashes[i] = HashingUtils.HashToken(body.Secrets[i]);
-            }
-            
-            nAffected = await _db.ApiTokens
-                .Where(x => hashes.Contains(x.TokenHash))
-                .ExecuteDeleteAsync();
+            nAffected = await tokenService.DeleteTokensBySecrets(body.Secrets);
         }
         catch (Exception e)
         {

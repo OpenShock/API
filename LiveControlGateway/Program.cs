@@ -10,7 +10,6 @@ using OpenShock.LiveControlGateway;
 using OpenShock.LiveControlGateway.LifetimeManager;
 using OpenShock.LiveControlGateway.Metrics;
 using OpenShock.LiveControlGateway.Options;
-using OpenShock.LiveControlGateway.PubSub;
 
 var builder = OpenShockApplication.CreateDefaultBuilder<Program>(args);
 
@@ -60,7 +59,6 @@ builder.Services.Configure<ResourceMonitoringOptions>(options =>
 });
 #pragma warning restore EXTEXP0008
 builder.Services.AddSingleton<GatewayLoadSampler>();
-builder.Services.AddSingleton<ApiTokenUpdateSubscriber>();
 
 var app = builder.Build();
 

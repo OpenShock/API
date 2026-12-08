@@ -1,14 +1,11 @@
 ﻿using OpenShock.API.Services.DeviceUpdate;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
-using OpenShock.Common.Extensions;
-using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Services.RedisPubSub;
+using OpenShock.Common.Models;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Shares.Links;
@@ -20,7 +17,6 @@ public sealed partial class ShareLinksController
     /// </summary>
     /// <param name="publicShareId"></param>
     /// <param name="deviceUpdateService"></param>
-    /// <param name="redisPubService"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Deleted public share</response>
     /// <response code="404">Public share not found or does not belong to you</response>
@@ -29,17 +25,13 @@ public sealed partial class ShareLinksController
     [TokenPermission(PermissionType.Publicshares_Edit)]
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PublicShareNotFound
-    public async Task<IActionResult> DeletePublicShare([FromRoute] Guid publicShareId, [FromServices] IDeviceUpdateService deviceUpdateService, [FromServices] IRedisPubService redisPubService, CancellationToken cancellationToken)
+    public async Task<IActionResult> DeletePublicShare([FromRoute] Guid publicShareId, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
-        var result = await _db.PublicShares
-            .Where(x => x.Id == publicShareId && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow))
-            .WhereIsUserOrPrivileged(x => x.Owner, CurrentUser)
-            .ExecuteDeleteAsync(cancellationToken);
-
-        if (result <= 0) return Problem(PublicShareError.PublicShareNotFound);
+        // The service announces the change before the push below. The push can fail, announcing cannot.
+        var deleted = await _publicShares.DeleteAsync(publicShareId, CurrentUser, cancellationToken);
+        if (!deleted) return Problem(PublicShareError.PublicShareNotFound);
 
         await deviceUpdateService.UpdatePublicShare(publicShareId);
-        await redisPubService.SendPublicShareAccessRevoked(publicShareId);
         return LegacyEmptyOk("Deleted public share");
     }
 }

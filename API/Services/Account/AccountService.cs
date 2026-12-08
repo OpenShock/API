@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OpenShock.API.Services.Signup;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
@@ -53,23 +54,6 @@ public sealed class AccountService : IAccountService
     /// </summary>
     private static string SeedTokenHash()
         => HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength));
-
-    /// <summary>
-    /// Tells every instance the account may no longer be used, so its open connections are closed. Swallows
-    /// failures: the change is already committed, the steps after it must still run, and a connection that
-    /// misses the message is caught by its next periodic check.
-    /// </summary>
-    private async Task NotifyUserAuthRevokedAsync(Guid userId)
-    {
-        try
-        {
-            await _redisPubService.SendUserAuthRevoked(userId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to announce revoked access for user ID: [{Id}]; open connections close on their next check", userId);
-        }
-    }
 
     private async Task<bool> IsPrivilegedAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -129,12 +113,10 @@ public sealed class AccountService : IAccountService
             await transaction.CommitAsync();
         }
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
 
         // Remove all login sessions
         await _sessionService.DeleteSessionsByUserIdAsync(userId);
-
-        await RefreshOwnedDevicesAsync(userId, cancellationToken);
 
         return new Success();
     }
@@ -174,20 +156,12 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        await RefreshOwnedDevicesAsync(userId, cancellationToken);
-
         return new Success();
     }
 
     /// <inheritdoc />
     public Task<bool> IsSecurityStampCurrentAsync(Guid userId, Guid securityStamp, CancellationToken cancellationToken = default)
         => _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == securityStamp, cancellationToken);
-
-    private async Task RefreshOwnedDevicesAsync(Guid userId, CancellationToken cancellationToken)
-    {
-        var deviceIds = await _db.Devices.Where(x => x.OwnerId == userId).Select(x => x.Id).ToArrayAsync(cancellationToken);
-        await Task.WhenAll(deviceIds.Select(_redisPubService.SendDeviceUpdate));
-    }
 
     /// <inheritdoc />
     public async Task<Union4<Success, CannotDeletePrivilegedAccount, Unauthorized, NotFound>> DeleteAccountAsync(Guid executingUserId, Guid userId, string? reason = null, CancellationToken cancellationToken = default)
@@ -219,7 +193,72 @@ public sealed class AccountService : IAccountService
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
-        await NotifyUserAuthRevokedAsync(userId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
+
+        return new Success();
+    }
+
+    /// <inheritdoc />
+    public async Task<Union3<Success, CannotDeletePrivilegedAccount, NotFound>> DeleteAutomationTokenWithAccountsAsync(Guid executingUserId, Guid automationTokenId, CancellationToken cancellationToken = default)
+    {
+        var token = await _db.AutomationTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == automationTokenId, cancellationToken);
+        if (token is null) return new NotFound();
+
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var createdUsers = await _db.Users
+            .Where(u => u.CreatedByAutomationTokenId == automationTokenId)
+            .Select(u => new { u.Id, u.Roles })
+            .ToListAsync(cancellationToken);
+
+        if (createdUsers.Any(u => PrivilegedRoles.Any(u.Roles))) return new CannotDeletePrivilegedAccount();
+
+        var userIds = createdUsers.Select(u => u.Id).ToArray();
+
+        // The DELETE checks the roles again, so an account that became privileged after it was read above is kept.
+        await _db.Database.ExecuteSqlAsync(
+            $"DELETE FROM users WHERE id = ANY({userIds}) AND NOT (roles && {PrivilegedRoles.All})", cancellationToken);
+
+        // The foreign key is RESTRICT, so this delete fails while any account still references the token. That
+        // is an account that is privileged, or one created or promoted since the read above. When it succeeds,
+        // the accounts deleted with the token are exactly userIds.
+        try
+        {
+            await _db.AutomationTokens.Where(t => t.Id == automationTokenId).ExecuteDeleteAsync();
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            return new CannotDeletePrivilegedAccount();
+        }
+
+        await _auditService.LogAsync(
+            executingUserId,
+            action: AuditAction.AutomationTokenDeleted,
+            actorId: executingUserId,
+            metadata: new AutomationTokenDeletedMetadata(token.Id, token.Name, userIds.Length));
+
+        await transaction.CommitAsync();
+
+        // A deleted account's audit log is deleted with it, so this log line is the only lasting record.
+        foreach (var userId in userIds)
+        {
+            _logger.LogInformation(
+                "Deleted account {UserId} together with automation token {AutomationTokenId}",
+                userId, token.Id);
+
+            // Close the connections the account still had open.
+            await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
+
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(userId);
+            }
+            catch (Exception e)
+            {
+                // Not fatal. The account is gone, so its sessions cannot be used. They stay in Redis until they expire.
+                _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
+        }
 
         return new Success();
     }

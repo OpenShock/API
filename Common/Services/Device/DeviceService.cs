@@ -1,19 +1,25 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Services.RedisPubSub;
+using OpenShock.Internal.Common.Utils;
 
 namespace OpenShock.Common.Services.Device;
 
 public sealed class DeviceService : IDeviceService
 {
     private readonly OpenShockContext _db;
+    private readonly IRedisPubService _redisPubService;
 
     /// <summary>
     /// DI Constructor
     /// </summary>
     /// <param name="db"></param>
-    public DeviceService(OpenShockContext db)
+    /// <param name="redisPubService"></param>
+    public DeviceService(OpenShockContext db, IRedisPubService redisPubService)
     {
         _db = db;
+        _redisPubService = redisPubService;
     }
 
     /// <inheritdoc />
@@ -31,5 +37,21 @@ public sealed class DeviceService : IDeviceService
             .Select(x => x.PublicShareId)
             .Distinct()
             .ToListAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<string?> RegenerateTokenAsync(Guid ownerId, Guid deviceId, CancellationToken cancellationToken = default)
+    {
+        var token = CryptoUtils.RandomString(256);
+
+        var affected = await _db.Devices
+            .Where(x => x.OwnerId == ownerId && x.Id == deviceId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Token, token), cancellationToken);
+        if (affected <= 0) return null;
+
+        // The gateway closes a hub that is still connected with the old token.
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.Device(deviceId));
+
+        return token;
     }
 }

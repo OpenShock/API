@@ -9,6 +9,7 @@ using OpenShock.API.Services.Account;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.API.Services.LCGNodeProvisioner;
 using OpenShock.API.Services.OAuthConnection;
+using OpenShock.API.Services.PublicShares;
 using OpenShock.API.Services.Token;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.API.Services.UserService;
@@ -152,6 +153,7 @@ builder.Services.AddScoped<IAccountService, AccountService>();
 builder.Services.AddScoped<IOAuthConnectionService, OAuthConnectionService>();
 builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IApiTokenService, ApiTokenService>();
+builder.Services.AddScoped<IPublicShareService, PublicShareService>();
 builder.Services.AddScoped<ILCGNodeProvisioner, LCGNodeProvisioner>();
 
 builder.AddCloudflareTurnstileService();

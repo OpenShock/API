@@ -13,6 +13,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Redis;
 using OpenShock.Common.Results;
+using OpenShock.Common.Services.Device;
 using OpenShock.Internal.Common.Constants;
 using OpenShock.Internal.Common.Problems;
 using OpenShock.Internal.Common.Utils;
@@ -104,26 +105,21 @@ public sealed partial class DevicesController
     /// Regenerate a device token
     /// </summary>
     /// <param name="deviceId">The id of the device to regenerate the token for</param>
+    /// <param name="deviceService">Saves the new token and closes a hub connected with the old one.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully regenerated device token</response>
     /// <response code="404">Device does not exist</response>
-    /// <response code="500">Failed to save regenerated token</response>
     [HttpPut("{deviceId}")]
     [ApiVersion(1)]
     [TokenPermission(PermissionType.Devices_Auth)]
     [ProducesResponseType<string>(StatusCodes.Status200OK, MediaTypeNames.Text.Plain)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // DeviceNotFound
-    public async Task<IActionResult> RegenerateDeviceToken([FromRoute] Guid deviceId, CancellationToken cancellationToken)
+    public async Task<IActionResult> RegenerateDeviceToken([FromRoute] Guid deviceId, [FromServices] IDeviceService deviceService, CancellationToken cancellationToken)
     {
-        var device = await _db.Devices.FirstOrDefaultAsync(x => x.OwnerId == CurrentUser.Id && x.Id == deviceId, cancellationToken);
-        if (device is null) return Problem(HubError.HubNotFound);
+        var token = await deviceService.RegenerateTokenAsync(CurrentUser.Id, deviceId, cancellationToken);
+        if (token is null) return Problem(HubError.HubNotFound);
 
-        device.Token = CryptoUtils.RandomString(256);
-
-        var affected = await _db.SaveChangesAsync(cancellationToken);
-        if (affected <= 0) throw new Exception("Failed to save regenerated token");
-
-        return Ok(device.Token);
+        return Ok(token);
     }
 
     /// <summary>

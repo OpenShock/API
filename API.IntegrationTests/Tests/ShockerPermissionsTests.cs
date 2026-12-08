@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.API.Services.Account;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.ControlLogHelper;
@@ -176,6 +177,45 @@ public sealed class ShockerPermissionsTests
         var response = await Control(recipientClient, shockerId, 50, 1000);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That(await LogCount(shockerId)).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SharedControl_OwnerDeactivated_IsNotSent()
+    {
+        var owner = await CreateUser("deactshowner");
+        var recipient = await CreateUser("deactshrecip");
+        var shockerId = await CreateShocker(WebApplicationFactory, owner.Id, "Shared");
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+            db.UserShares.Add(new UserShare
+            {
+                SharedWithUserId = recipient.Id,
+                ShockerId = shockerId,
+                AllowShock = true,
+                AllowVibrate = true,
+                AllowSound = true,
+                AllowLiveControl = true,
+                IsPaused = false
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var recipientClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, recipient.SessionToken);
+        var before = await Control(recipientClient, shockerId, 10, 1000);
+        await Assert.That(before.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await LogCount(shockerId)).IsEqualTo(1);
+
+        await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IAccountService>()
+                .DeactivateAccountAsync(owner.Id, owner.Id, deleteLater: false);
+        }
+
+        var after = await Control(recipientClient, shockerId, 10, 1000);
+        await Assert.That(after.StatusCode).IsNotEqualTo(HttpStatusCode.OK);
+        await Assert.That(await LogCount(shockerId)).IsEqualTo(1);
     }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>

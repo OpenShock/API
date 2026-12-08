@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Constants;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
@@ -206,7 +207,7 @@ public sealed class ApiTokenService : IApiTokenService
         token.Permissions = body.Permissions.Distinct().ToList();
         await _db.SaveChangesAsync();
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
     }
@@ -222,7 +223,7 @@ public sealed class ApiTokenService : IApiTokenService
         body.ShockerControl.ApplyTo(token);
         await _db.SaveChangesAsync();
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
     }
@@ -235,7 +236,7 @@ public sealed class ApiTokenService : IApiTokenService
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ShockerControlPaused, paused));
         if (nUpdated <= 0) return null;
 
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return paused;
     }
@@ -267,8 +268,33 @@ public sealed class ApiTokenService : IApiTokenService
         }
 
         // Revoked tokens must stop controlling any open live control connection.
-        await _redisPubService.SendApiTokenUpdate(tokenId);
+        await _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId));
 
         return true;
+    }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteTokensBySecrets(IReadOnlyList<string> secrets, CancellationToken cancellationToken = default)
+    {
+        var hashes = new string[secrets.Count];
+        for (var i = 0; i < secrets.Count; i++)
+        {
+            hashes[i] = HashingUtils.HashToken(secrets[i]);
+        }
+
+        var tokenIds = await _db.ApiTokens
+            .Where(x => hashes.Contains(x.TokenHash))
+            .Select(x => x.Id)
+            .ToArrayAsync(cancellationToken);
+
+        var nDeleted = await _db.ApiTokens
+            .Where(x => tokenIds.Contains(x.Id))
+            .ExecuteDeleteAsync(cancellationToken);
+
+        // Close the connections that are open with the leaked tokens. Announced together and not one after the
+        // other: when Redis is down each announcement waits for a timeout, and those waits must not add up.
+        await Task.WhenAll(tokenIds.Select(tokenId => _redisPubService.SendAuthorityChanged(AuthorityChange.ApiToken(tokenId))));
+
+        return nDeleted;
     }
 }

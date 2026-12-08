@@ -18,7 +18,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
     private readonly IHubContext<UserHub, IUserHub> _userHub;
     private readonly ISessionService _sessionService;
     private readonly IControlSender _controlSender;
-    private readonly HubConnectionTracker _connectionTracker;
+    private readonly HubConnectionAuthority _connectionAuthority;
     private readonly IPublicShareAccessService _publicShareAccess;
     private readonly ILogger<PublicShareHub> _logger;
     /// <summary>
@@ -33,9 +33,9 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
     public const string UnlockTokenQueryName = "unlockToken";
 
     public PublicShareHub(OpenShockContext db, IHubContext<UserHub, IUserHub> userHub, ISessionService sessionService, IControlSender controlSender,
-        HubConnectionTracker connectionTracker, IPublicShareAccessService publicShareAccess, ILogger<PublicShareHub> logger)
+        HubConnectionAuthority connectionAuthority, IPublicShareAccessService publicShareAccess, ILogger<PublicShareHub> logger)
     {
-        _connectionTracker = connectionTracker;
+        _connectionAuthority = connectionAuthority;
         _publicShareAccess = publicShareAccess;
         _db = db;
         _userHub = userHub;
@@ -68,7 +68,8 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         }
 
         var share = await _db.PublicShares
-            .Where(x => x.Id == id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow) && x.Owner.UserDeactivation == null)
+            .Where(x => x.Id == id)
+            .OpenToVisitors(DateTime.UtcNow)
             .Select(x => new { x.OwnerId, HasPassword = x.PasswordHash != null, x.PasswordStamp })
             .FirstOrDefaultAsync();
         if (share is null)
@@ -139,7 +140,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         };
         // Closed when the share's password is set or changed, the share is deleted or its owner deactivated. Left unvalidated so the
         // first call checks the share again, covering a change made since it was read above.
-        _connectionTracker.TrackPublicShare(Context, id, share.OwnerId, share.PasswordStamp);
+        _connectionAuthority.AttachPublicShare(Context, id, share.OwnerId, share.PasswordStamp);
 
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(id));
         await Clients.Caller.Welcome(user is null ? AuthType.Guest : AuthType.Authenticated);

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.IntegrationTests.Shared;
 
@@ -304,6 +305,34 @@ public sealed class TokensTests
     }
 
     // --- Helpers ---
+
+    [Test]
+    public async Task ReportTokens_DeletesTheLeakedTokenAndAnnouncesIt()
+    {
+        var owner = await CreateUser("tokreportowner");
+        var reporter = await CreateUser("tokreporter");
+        var (tokenId, rawToken) = await TestHelper.CreateApiTokenInDb(WebApplicationFactory, owner.Id, "Leaked");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, reporter.SessionToken);
+
+        var log = WebApplicationFactory.Services.GetRequiredService<IAuthorityChangeLog>();
+        var before = await log.MarkAsync();
+
+        var response = await client.PostAsync("/1/tokens/report", TestHelper.JsonContent(new
+        {
+            turnstileResponse = "valid-token",
+            secrets = new[] { rawToken, "not-a-token-anyone-has" }
+        }));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That(await db.ApiTokens.AnyAsync(t => t.Id == tokenId)).IsFalse();
+
+        // The deleted token's change was announced, which closes connections that are open with the leaked token.
+        var announced = (await log.ReadAfterAsync(before, 10_000)).Select(entry => entry.Change).ToArray();
+        await Assert.That(announced).Contains(AuthorityChange.ApiToken(tokenId));
+    }
 
     private Task<AuthenticatedUser> CreateUser(string prefix) =>
         TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix), UniqueNames.Email(prefix), Password);
