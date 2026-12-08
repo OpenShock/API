@@ -5,6 +5,7 @@
 
   <!-- NuGet packages -->
   <ItemGroup>
+    <PackageReference Include="AWSSDK.SimpleEmailV2" />
     <PackageReference Include="Fluid.Core" />
     <!-- Referenced directly so its XML-comment source generator runs here, where AddOpenApi is called -->
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />

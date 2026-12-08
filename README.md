@@ -51,7 +51,7 @@ Preferred way is a .env file.
 | `OPENSHOCK__REDIS__CONN`                  | x        |               | `redis-server-host:6379`                                                                                 |
 | `OPENSHOCK__MAIL__SENDER__EMAIL`          | x        |               | `system@my-openshock-instance.net`                                                                       |
 | `OPENSHOCK__MAIL__SENDER__NAME`           | x        |               | `MyOpenShockInstance System`                                                                             |
-| `OPENSHOCK__MAIL__TYPE`                   | x        |               | `MAILJET`, `SMTP`                                                                                        |
+| `OPENSHOCK__MAIL__TYPE`                   | x        |               | `MAILJET`, `SMTP`, `AMAZONSES`, `NONE`                                                                  |
 | `OPENSHOCK__TURNSTILE__ENABLE`            | x        |               | `true`, `false`                                                                                          | |
 
 Refer to the [Npgsql Connection String](https://www.npgsql.org/doc/connection-string-parameters.html) documentation page
@@ -79,6 +79,19 @@ You need these environment variables to use [Mailjet](https://www.mailjet.com/):
 | `OPENSHOCK__MAIL__MAILJET__KEY`    | x        |               |                         |
 | `OPENSHOCK__MAIL__MAILJET__SECRET` | x        |               |                         |
 
+### Amazon SES
+
+You need these environment variables to use [Amazon SES](https://aws.amazon.com/ses/) (sent through the SES v2 API).
+The sender address or its domain must be a verified SES identity. Leave both keys empty to use the default AWS
+credential chain (`AWS_*` environment variables, shared profile, IAM role).
+
+| Variable                                       | Required | Default value | Allowed / Example value |
+|------------------------------------------------|----------|---------------|-------------------------|
+| `OPENSHOCK__MAIL__AMAZONSES__REGION`           | x        |               | `eu-central-1`          |
+| `OPENSHOCK__MAIL__AMAZONSES__ACCESSKEYID`      |          |               | `AKIA...`               |
+| `OPENSHOCK__MAIL__AMAZONSES__SECRETACCESSKEY`  |          |               |                         |
+| `OPENSHOCK__MAIL__AMAZONSES__CONFIGURATIONSET` |          |               | `openshock-transactional` |
+
 ### SMTP
 
 You need these environment variables to use SMTP:
@@ -89,8 +102,19 @@ You need these environment variables to use SMTP:
 | `OPENSHOCK__MAIL__SMTP__PORT`              |          | `587`         | `587`                              |
 | `OPENSHOCK__MAIL__SMTP__USERNAME`          | x        |               | `system@my-openshock-instance.net` |
 | `OPENSHOCK__MAIL__SMTP__PASSWORD`          | x        |               | `superSecurePassword`              |
-| `OPENSHOCK__MAIL__SMTP__ENABLESSL`         |          | `true`        | `true` or `false`                  |
+| `OPENSHOCK__MAIL__SMTP__SECURITY`          |          | `Auto`        | see below                          |
 | `OPENSHOCK__MAIL__SMTP__VERIFYCERTIFICATE` |          | `true`        | `true` or `false`                  |
+
+`SECURITY` controls how the connection is encrypted:
+
+- `Auto`: implicit TLS on port 465, required STARTTLS on any other port (e.g. 587)
+- `SslOnConnect`: implicit TLS
+- `StartTls`: required STARTTLS, fails if the server does not offer it
+- `StartTlsWhenAvailable`: STARTTLS if offered, otherwise plaintext
+- `None`: no encryption (local test servers only)
+
+The older `OPENSHOCK__MAIL__SMTP__ENABLESSL` is still honoured when `SECURITY` is unset: `true` behaves like `Auto`,
+`false` like `StartTlsWhenAvailable`.
 
 ## security.txt
 
