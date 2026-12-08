@@ -98,7 +98,8 @@ public sealed partial class OAuthController
         var isEmailTrusted = StringUtils.IsTruthy(isVerifiedString) && string.Equals(externalAccountEmail, email, StringComparison.InvariantCultureIgnoreCase);
 
         // Do not allow creation if this external is already linked anywhere.
-        if (await connectionService.ConnectionExistsAsync(provider, auth.ExternalAccountId, cancellationToken))
+        var alreadyLinked = await connectionService.ConnectionExistsAsync(provider, auth.ExternalAccountId, cancellationToken);
+        if (alreadyLinked)
         {
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
             return Problem(OAuthError.ExternalAlreadyLinked);

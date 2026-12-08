@@ -74,11 +74,14 @@ public sealed partial class OAuthController
                     // at the provider, and answering for it would tell anyone which emails are registered.
                     var externalEmail = auth.Principal.FindFirst(ClaimTypes.Email)?.Value;
                     if (!string.IsNullOrWhiteSpace(externalEmail) &&
-                        StringUtils.IsTruthy(auth.Principal.FindFirst(OAuthConstants.ClaimEmailVerified)?.Value) &&
-                        await _accountService.IsEmailRegisteredAsync(externalEmail, cancellationToken))
+                        StringUtils.IsTruthy(auth.Principal.FindFirst(OAuthConstants.ClaimEmailVerified)?.Value))
                     {
-                        await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-                        return RedirectFrontendError("emailAlreadyRegistered");
+                        var emailRegistered = await _accountService.IsEmailRegisteredAsync(externalEmail, cancellationToken);
+                        if (emailRegistered)
+                        {
+                            await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+                            return RedirectFrontendError("emailAlreadyRegistered");
+                        }
                     }
 
                     // The identity started a signup that was never completed. The caller just proved they hold

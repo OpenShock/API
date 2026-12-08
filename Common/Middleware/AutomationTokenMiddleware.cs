@@ -42,7 +42,8 @@ public sealed class AutomationTokenMiddleware
         // An automation token never applies to a privileged account, so it is dropped for one, rate limits
         // and Turnstile included. Flows that pick the account from the request body (login, password reset)
         // check the same rule.
-        if (await IsPrivilegedCallerAsync(context, automationTokens))
+        var isPrivileged = await IsPrivilegedCallerAsync(context, automationTokens);
+        if (isPrivileged)
         {
             logger.LogWarning(
                 "Automation token {AutomationTokenName} ({AutomationTokenId}) refused for a privileged account on {Method} {Path}",

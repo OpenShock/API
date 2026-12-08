@@ -52,11 +52,13 @@ public sealed class SignupService : ISignupService
     {
         email = email.ToLowerInvariant();
 
-        if (await IsBlacklistedAsync(email, username, cancellationToken))
+        var blacklisted = await IsBlacklistedAsync(email, username, cancellationToken);
+        if (blacklisted)
             return Refuse("blacklisted");
 
         // Before the password is hashed, which is the expensive part. Checked again once the name is locked.
-        if (await IsEmailOrUsernameTakenAsync(email, username, cancellationToken))
+        var taken = await IsEmailOrUsernameTakenAsync(email, username, cancellationToken);
+        if (taken)
             return Refuse("an account has the address or the username");
 
         var passwordHash = HashingUtils.HashPassword(password);
@@ -91,7 +93,8 @@ public sealed class SignupService : ISignupService
             return user;
         }
 
-        if (await IsActivationEmailCapReachedAsync(email, cancellationToken))
+        var capReached = await IsActivationEmailCapReachedAsync(email, cancellationToken);
+        if (capReached)
             return new TooManyActivationEmails();
 
         var pending = AddPendingSignup(email, username, passwordHash, _automationTokens.Current?.Id);
@@ -118,7 +121,8 @@ public sealed class SignupService : ISignupService
         provider = provider.ToLowerInvariant();
         providerAccountName = providerAccountName?.Truncate(ApiHardLimits.OAuthDisplayNameMaxLength);
 
-        if (await IsBlacklistedAsync(email, username, cancellationToken))
+        var blacklisted = await IsBlacklistedAsync(email, username, cancellationToken);
+        if (blacklisted)
             return Refuse("blacklisted");
 
         // With mail disabled no code can reach the user, so an address the provider did not verify cannot
@@ -144,7 +148,8 @@ public sealed class SignupService : ISignupService
             // something a token drives.
             if (!createAccountNow)
             {
-                if (await IsActivationEmailCapReachedAsync(email, cancellationToken))
+                var capReached = await IsActivationEmailCapReachedAsync(email, cancellationToken);
+                if (capReached)
                     return new TooManyActivationEmails();
 
                 var pending = AddPendingSignup(email, username, passwordHash: null, createdByAutomationTokenId: null, provider, providerAccountId, providerAccountName);
@@ -239,7 +244,8 @@ public sealed class SignupService : ISignupService
 
         // A pending signup reserves nothing, so someone else may have taken the address or the username
         // since. Nothing about the signup can be completed any more, so it goes.
-        if (await IsEmailOrUsernameTakenAsync(pending.Email, pending.Username, cancellationToken))
+        var taken = await IsEmailOrUsernameTakenAsync(pending.Email, pending.Username, cancellationToken);
+        if (taken)
         {
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -327,7 +333,8 @@ public sealed class SignupService : ISignupService
         if (recent.Count >= SignupConstants.MaxActivationEmailsPerWindow || recent.Any(createdAt => createdAt >= DateTime.UtcNow - Duration.ActivationResendCooldown))
             return new TooManyActivationEmails();
 
-        if (await IsActivationEmailCapReachedAsync(pending.Email, cancellationToken))
+        var capReached = await IsActivationEmailCapReachedAsync(pending.Email, cancellationToken);
+        if (capReached)
             return new TooManyActivationEmails();
 
         _db.EmailOutbox.Add(EmailOutboxMessage.ForAccountActivation(pending.Id, pending.Email, pending.Username));
@@ -363,10 +370,12 @@ public sealed class SignupService : ISignupService
         if (!usernameLocked)
             return "the username is being taken right now";
 
-        if (await IsUsernameReservedAsync(username, cancellationToken))
+        var reserved = await IsUsernameReservedAsync(username, cancellationToken);
+        if (reserved)
             return "a recent signup has the username";
 
-        if (await IsEmailOrUsernameTakenAsync(email, username, cancellationToken))
+        var taken = await IsEmailOrUsernameTakenAsync(email, username, cancellationToken);
+        if (taken)
             return "an account has the address or the username";
 
         return null;
@@ -383,8 +392,12 @@ public sealed class SignupService : ISignupService
     }
 
     private async Task<bool> IsBlacklistedAsync(string email, string username, CancellationToken cancellationToken)
-        => await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken)
-           || await _db.EmailProviderBlacklists.IsBlacklistedAsync(email, cancellationToken);
+    {
+        var usernameBlacklisted = await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken);
+        if (usernameBlacklisted) return true;
+
+        return await _db.EmailProviderBlacklists.IsBlacklistedAsync(email, cancellationToken);
+    }
 
     private Task<bool> IsEmailOrUsernameTakenAsync(string email, string username, CancellationToken cancellationToken)
         => _db.Users.AnyAsync(u => u.Email == email || u.Name == username, cancellationToken);

@@ -38,7 +38,8 @@ public sealed partial class ShareLinksController
             await _db.Shockers.AnyAsync(x => x.Id == shockerId && x.Device.OwnerId == CurrentUser.Id, cancellationToken);
         if (!ownShocker) return Problem(ShockerError.ShockerNotFound);
 
-        if (await _db.PublicShareShockerMappings.AnyAsync(x => x.PublicShareId == publicShareId && x.ShockerId == shockerId, cancellationToken))
+        var alreadyInShare = await _db.PublicShareShockerMappings.AnyAsync(x => x.PublicShareId == publicShareId && x.ShockerId == shockerId, cancellationToken);
+        if (alreadyInShare)
             return Problem(PublicShareError.ShockerAlreadyInPublicShare);
 
         _db.PublicShareShockerMappings.Add(new PublicShareShocker

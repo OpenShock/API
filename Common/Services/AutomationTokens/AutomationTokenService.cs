@@ -93,7 +93,8 @@ public sealed class AutomationTokenService : IAutomationTokenService
         var automationToken = Current;
         if (automationToken is null) return true;
 
-        if (await IsUserPrivilegedAsync(userId, ct)) return false;
+        var isPrivileged = await IsUserPrivilegedAsync(userId, ct);
+        if (isPrivileged) return false;
 
         await AuditUseAsync(automationToken.Id, automationToken.Name, userId, flow);
 
