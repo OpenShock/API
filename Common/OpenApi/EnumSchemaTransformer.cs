@@ -115,7 +115,11 @@ public sealed class EnumSchemaTransformer : IOpenApiDocumentTransformer
 
     private static bool DescribesSameEnum(IOpenApiSchema existing, OpenApiSchema candidate)
     {
-        if (existing is not OpenApiSchema { Enum: { } values } || candidate.Enum is not { } wanted) return false;
+        if (existing is not OpenApiSchema existingSchema) return false;
+
+        var values = existingSchema.Enum;
+        var wanted = candidate.Enum;
+        if (values is null || wanted is null) return false;
 
         return values.Select(v => v?.ToJsonString()).SequenceEqual(wanted.Select(v => v?.ToJsonString()));
     }

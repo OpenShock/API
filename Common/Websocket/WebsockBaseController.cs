@@ -304,7 +304,8 @@ public abstract class WebsocketBaseController<T> : OpenShockControllerBase, IAsy
                     return;
                 }
 
-                if (!await HandleReceive(linkedReceiverToken.Token))
+                var keepReceiving = await HandleReceive(linkedReceiverToken.Token);
+                if (!keepReceiving)
                 {
                     // HandleReceive returned false, we will close the connection after this
                     Logger.LogDebug("HandleReceive returned false, closing connection");

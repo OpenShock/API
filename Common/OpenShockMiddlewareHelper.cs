@@ -236,7 +236,8 @@ public static class OpenShockMiddlewareHelper
         migrationContext.Database.SetCommandTimeout(0); // no timeout
 
         var databaseCreator = migrationContext.GetService<IRelationalDatabaseCreator>();
-        if (!await databaseCreator.ExistsAsync())
+        var databaseExists = await databaseCreator.ExistsAsync();
+        if (!databaseExists)
         {
             await databaseCreator.CreateAsync();
         }
@@ -368,7 +369,7 @@ public static class OpenShockMiddlewareHelper
         logger.LogInformation("Waiting for database schema to be up to date (migrations owned by another host)...");
 
         // No deadline by default, a migration may legitimately take long, e.g. when run as a separate step
-        DateTime? deadline = timeout is { } t ? DateTime.UtcNow + t : null;
+        DateTime? deadline = timeout is TimeSpan waitFor ? DateTime.UtcNow + waitFor : null;
         var delay = TimeSpan.FromSeconds(1);
         var maxDelay = TimeSpan.FromSeconds(15);
 
@@ -393,7 +394,7 @@ public static class OpenShockMiddlewareHelper
                 logger.LogWarning(ex, "Could not determine migration state; will retry");
             }
 
-            if (deadline is { } d && DateTime.UtcNow >= d)
+            if (deadline is DateTime waitUntil && DateTime.UtcNow >= waitUntil)
                 throw new TimeoutException(
                     "Timed out waiting for the database schema to be brought up to date by the migrator. " +
                     "Ensure the API host (the sole migrator) is running and reachable.");

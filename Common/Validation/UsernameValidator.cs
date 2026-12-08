@@ -37,7 +37,7 @@ public static class UsernameValidator
     }
 }
 
-public readonly struct UsernameError
+public sealed class UsernameError
 {
     [SetsRequiredMembers]
     public UsernameError(UsernameErrorType type, string message)

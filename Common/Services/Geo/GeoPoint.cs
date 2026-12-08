@@ -17,7 +17,7 @@ public readonly record struct GeoPoint(double Latitude, double Longitude)
     /// config or lookup values don't each have to repeat the "both or neither" check.
     /// </summary>
     public static GeoPoint? From(double? latitude, double? longitude) =>
-        latitude is { } lat && longitude is { } lon && IsValid(lat, lon) ? new GeoPoint(lat, lon) : null;
+        latitude is double lat && longitude is double lon && IsValid(lat, lon) ? new GeoPoint(lat, lon) : null;
 
     /// <summary>
     /// Great-circle distance in kilometres. Single precision is far finer than the GeoIP data it is fed.

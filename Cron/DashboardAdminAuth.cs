@@ -17,7 +17,8 @@ public sealed class DashboardAdminAuth : IDashboardAsyncAuthorizationFilter
 
         if (httpContext.TryGetUserSessionToken(out var userSessionCookie))
         {
-            if (await SessionAuthAdmin(userSessionCookie, sessionService, db, httpContext.RequestAborted))
+            var isAdmin = await SessionAuthAdmin(userSessionCookie, sessionService, db, httpContext.RequestAborted);
+            if (isAdmin)
             {
                 return true;
             }

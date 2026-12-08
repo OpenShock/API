@@ -39,7 +39,7 @@ public enum ConfigGetOutcome : byte
 /// Result of reading a typed configuration value: the value, or why it couldn't be read.
 /// Stores the payload directly (tag + typed field) instead of boxing through <c>object?</c>
 /// </summary>
-public readonly record struct ConfigGetResult<T>
+public readonly struct ConfigGetResult<T>
 {
     public ConfigGetOutcome Outcome { get; }
     public T Value { get; }

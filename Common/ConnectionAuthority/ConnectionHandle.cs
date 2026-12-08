@@ -156,8 +156,8 @@ public sealed class ConnectionHandle : IDisposable
             var fresh = _lastChecked != 0
                         && _version == _checkedVersion
                         && TimeProvider.System.GetElapsedTime(_lastChecked) < maxAge
-                        && _grant is { } grant
-                        && !grant.IsExpired(DateTime.UtcNow);
+                        && _grant is not null
+                        && !_grant.IsExpired(DateTime.UtcNow);
             if (fresh) return Task.FromResult(RefreshResult.Valid);
         }
 

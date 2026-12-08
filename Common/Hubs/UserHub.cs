@@ -100,7 +100,8 @@ public sealed class UserHub : Hub<IUserHub>
         ApiTokenControlLimits? tokenLimits = null;
         if (TokenPermissions is not null)
         {
-            if (HubConnectionAuthority.Get(Context)?.Grant?.Token is not { } tokenGrant) return;
+            var tokenGrant = HubConnectionAuthority.Get(Context)?.Grant?.Token;
+            if (tokenGrant is null) return;
 
             // A paused token may not control shockers.
             if (tokenGrant.Paused) return;

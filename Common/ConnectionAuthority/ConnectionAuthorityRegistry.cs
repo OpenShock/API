@@ -151,7 +151,8 @@ public sealed class ConnectionAuthorityRegistry
         var liveControlInterval = LiveControlInterval;
         foreach (var handle in _handles.Keys)
         {
-            var expired = handle.Grant is { } grant && grant.IsExpired(now);
+            var grant = handle.Grant;
+            var expired = grant is not null && grant.IsExpired(now);
             var maxAge = handle.Subject is LiveControlSubject ? liveControlInterval : interval;
 
             if (expired || !handle.WasCheckedWithin(maxAge)) handle.RequestRefreshIfIdle();

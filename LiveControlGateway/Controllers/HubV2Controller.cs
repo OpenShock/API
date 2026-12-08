@@ -97,7 +97,8 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
                 
                 _latencyMs = (ushort)Math.Min(Stopwatch.GetElapsedTime(_pingTimestamp).TotalMilliseconds, ushort.MaxValue); // If someone has a ping higher than 65 seconds, they are messing with us. Cap it to 65 seconds
                 _pingTimestamp = 0;
-                if (!await SelfOnline(payload.Pong.Uptime, _latencyMs, payload.Pong.Rssi))
+                var markedOnline = await SelfOnline(payload.Pong.Uptime, _latencyMs, payload.Pong.Rssi);
+                if (!markedOnline)
                 {
                     return false;
                 }

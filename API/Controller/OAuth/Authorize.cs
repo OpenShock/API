@@ -25,7 +25,8 @@ public sealed partial class OAuthController
     [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> OAuthAuthorize([FromRoute] string provider, [FromQuery(Name="flow"), Required] OAuthFlow flow)
     {
-        if (!await _schemeProvider.IsSupportedOAuthScheme(provider))
+        var isSupported = await _schemeProvider.IsSupportedOAuthScheme(provider);
+        if (!isSupported)
             return Problem(OAuthError.UnsupportedProvider);
 
         switch (flow)

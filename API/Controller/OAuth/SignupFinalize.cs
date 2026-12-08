@@ -1,4 +1,5 @@
-﻿using System.Security.Claims;
+﻿using System.Diagnostics;
+using System.Security.Claims;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.API.Services.Signup;
 using Microsoft.AspNetCore.Authentication;
@@ -62,12 +63,12 @@ public sealed partial class OAuthController
         var result = await ValidateOAuthFlowAsync();
         if (result is not ValidatedFlowContext auth)
         {
-            var error = (OAuthValidationError)result.Value!;
-            return error switch
+            return result switch
             {
-                OAuthValidationError.FlowStateMissing => Problem(OAuthError.FlowNotFound),
-                OAuthValidationError.FlowDataMissingOrInvalid => Problem(OAuthError.InternalError),
-                _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
+                OAuthFlowStateMissing => Problem(OAuthError.FlowNotFound),
+                OAuthFlowDataInvalid => Problem(OAuthError.InternalError),
+                // The compiler treats a union that was just tested against a type as possibly empty.
+                ValidatedFlowContext or null => throw new UnreachableException()
             };
         }
         
@@ -97,7 +98,8 @@ public sealed partial class OAuthController
         var isEmailTrusted = StringUtils.IsTruthy(isVerifiedString) && string.Equals(externalAccountEmail, email, StringComparison.InvariantCultureIgnoreCase);
 
         // Do not allow creation if this external is already linked anywhere.
-        if (await connectionService.ConnectionExistsAsync(provider, auth.ExternalAccountId, cancellationToken))
+        var alreadyLinked = await connectionService.ConnectionExistsAsync(provider, auth.ExternalAccountId, cancellationToken);
+        if (alreadyLinked)
         {
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
             return Problem(OAuthError.ExternalAlreadyLinked);

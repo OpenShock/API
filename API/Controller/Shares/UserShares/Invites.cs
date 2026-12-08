@@ -187,7 +187,8 @@ public sealed partial class UserSharesController
         
         _db.UserShareInvites.Remove(shareRequest);
         
-        if (await _db.SaveChangesAsync(cancellationToken) < 1) throw new Exception("Error while linking share code to your account");
+        var savedRows = await _db.SaveChangesAsync(cancellationToken);
+        if (savedRows < 1) throw new Exception("Error while linking share code to your account");
         await tx.CommitAsync(cancellationToken);
 
         var affectedHubs = shareRequest.ShockerMappings.Select(x => x.Shocker.DeviceId).Distinct();

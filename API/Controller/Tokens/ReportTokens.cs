@@ -55,7 +55,8 @@ public sealed partial class TokensController
         }
 
         // The middleware already refused the token for a privileged session; this audits the use.
-        if (!await automationTokens.TryRecordUseAsync(CurrentUser.Id, AutomationTokenFlow.ReportTokens, cancellationToken))
+        var useRecorded = await automationTokens.TryRecordUseAsync(CurrentUser.Id, AutomationTokenFlow.ReportTokens, cancellationToken);
+        if (!useRecorded)
             return Problem(AutomationTokenError.NotAllowedForAccount);
 
         // Nothing below may be cancelled by the client disconnecting: once tokens start being deleted the

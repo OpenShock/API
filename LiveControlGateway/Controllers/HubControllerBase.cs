@@ -100,7 +100,7 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
     /// point there was no open socket for the registry to close.
     /// </summary>
     protected override Task SendInitialData() =>
-        _authority?.RevokeReason is { } reason ? CloseRevoked(reason, AuthorityRevokedDescription) : Task.CompletedTask;
+        _authority?.RevokeReason is RevokeReason reason ? CloseRevoked(reason, AuthorityRevokedDescription) : Task.CompletedTask;
 
     /// <summary>
     /// Authentication context
@@ -194,7 +194,7 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         var hubLifetimeResult = await _hubLifetimeManager.TryAddDeviceConnection(5, this, LinkedToken);
 
         // The hub was revoked while its lifetime was being set up. There was no open socket to close then.
-        if (authority.RevokeReason is { } revokeReason) return revokeReason == RevokeReason.AccessLost ? AuthResultError.TokenInvalid : ExceptionError.Exception;
+        if (authority.RevokeReason is RevokeReason revokeReason) return revokeReason == RevokeReason.AccessLost ? AuthResultError.TokenInvalid : ExceptionError.Exception;
 
         switch (hubLifetimeResult)
         {

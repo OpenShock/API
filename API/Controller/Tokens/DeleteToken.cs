@@ -47,7 +47,8 @@ public sealed class TokenDeleteController : AuthenticatedSessionControllerBase
         // If a token tries to delete itself, let it
         if (User.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var currentApiTokenId) && currentApiTokenId == tokenId)
         {
-            if (await _tokenService.DeleteToken(tokenId, actorId: CurrentUser.Id, cancellationToken: cancellationToken))
+            var deletedSelf = await _tokenService.DeleteToken(tokenId, actorId: CurrentUser.Id, cancellationToken: cancellationToken);
+            if (deletedSelf)
                 return Ok();
 
             _logger.LogWarning("Token {TokenId} attempted self-deletion but no record was found (possible race-condition).", tokenId);
@@ -60,7 +61,8 @@ public sealed class TokenDeleteController : AuthenticatedSessionControllerBase
         // If a privileged user is trying to delete the token, let them (any owner)
         if (userIdentity.IsAdminOrSystem())
         {
-            if (await _tokenService.DeleteToken(tokenId, actorId: CurrentUser.Id, cancellationToken: cancellationToken))
+            var deletedAsAdmin = await _tokenService.DeleteToken(tokenId, actorId: CurrentUser.Id, cancellationToken: cancellationToken);
+            if (deletedAsAdmin)
                 return Ok();
 
             return Problem(ApiTokenError.ApiTokenNotFound);
@@ -68,7 +70,8 @@ public sealed class TokenDeleteController : AuthenticatedSessionControllerBase
 
         // A normal user is trying to delete the token, delete it if they own it
         var userId = userIdentity.GetClaimValueAsGuid(ClaimTypes.NameIdentifier);
-        if (await _tokenService.DeleteToken(tokenId, actorId: userId, ownerId: userId, cancellationToken: cancellationToken))
+        var deleted = await _tokenService.DeleteToken(tokenId, actorId: userId, ownerId: userId, cancellationToken: cancellationToken);
+        if (deleted)
             return Ok();
 
         return Problem(ApiTokenError.ApiTokenNotFound);

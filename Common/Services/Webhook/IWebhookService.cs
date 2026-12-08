@@ -13,5 +13,5 @@ public interface IWebhookService
     public Task<Union4<Success, NotFound, Error, WebhookTimeout>> SendWebhookAsync(string webhookName, string title, string content, Color color, CancellationToken cancellationToken = default);
 }
 
-public struct UnsupportedWebhookUrl;
-public struct WebhookTimeout;
+public sealed class UnsupportedWebhookUrl;
+public sealed class WebhookTimeout;

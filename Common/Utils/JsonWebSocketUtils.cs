@@ -41,7 +41,7 @@ public static class JsonWebSocketUtils
             }
             catch (Exception e)
             {
-                return new DeserializeFailed { Exception = e };
+                return new DeserializeFailed(e);
             }
         }
         finally
@@ -71,4 +71,4 @@ public static class JsonWebSocketUtils
 /// <summary>
 /// When json deserialization fails
 /// </summary>
-public readonly record struct DeserializeFailed(Exception Exception);
+public sealed record DeserializeFailed(Exception Exception);

@@ -116,7 +116,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             return;
 
         if (_hubLifetime is null) return;
-        if (!await _hubLifetime.RemoveLiveControlClient(this))
+        var removed = await _hubLifetime.RemoveLiveControlClient(this);
+        if (!removed)
         {
             _logger.LogError("Failed to remove live control client from hub lifetime {HubId} {CurrentUserId}", HubId,
                 _currentUser.Id);
@@ -230,7 +231,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         // When authenticated via an API token, the token may scope/pause shocker control.
         // Session auth carries no such limits.
-        if (GetOptionalItem<ApiToken>() is { } apiToken)
+        var apiToken = GetOptionalItem<ApiToken>();
+        if (apiToken is not null)
         {
             _credential = new ApiTokenCredential(_currentUser.Id, apiToken.Id);
         }
@@ -266,7 +268,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         // The connection was revoked between the precondition check and the socket being accepted. There was no
         // open socket for the registry to close then, so close it here.
-        if (Authority.RevokeReason is { } revokeReason)
+        if (Authority.RevokeReason is RevokeReason revokeReason)
         {
             await CloseRevoked(revokeReason, AuthorityRevokedDescription);
             return;
