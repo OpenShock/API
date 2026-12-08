@@ -36,6 +36,32 @@ public sealed class OpenShockReadContextTests
     }
 
     [Test]
+    public async Task BuildConnectionString_ReadWriteTarget_BecomesPrimary()
+    {
+        // read-write demands default_transaction_read_only=off, which the read context turns on
+        var options = new DatabaseOptions { Conn = "Host=a,b;Database=openshock;Username=u;Target Session Attributes=read-write" };
+
+        var builder = new NpgsqlConnectionStringBuilder(OpenShockReadContext.BuildConnectionString(options));
+
+        await Assert.That(builder.TargetSessionAttributes).IsEqualTo("primary");
+        await Assert.That(builder.Options).IsEqualTo("-c default_transaction_read_only=on");
+    }
+
+    [Test]
+    public async Task BuildConnectionString_OtherTarget_IsKept()
+    {
+        var options = new DatabaseOptions
+        {
+            Conn = Write,
+            ReadConn = "Host=a,b;Database=openshock;Username=u;Target Session Attributes=prefer-standby"
+        };
+
+        var builder = new NpgsqlConnectionStringBuilder(OpenShockReadContext.BuildConnectionString(options));
+
+        await Assert.That(builder.TargetSessionAttributes).IsEqualTo("prefer-standby");
+    }
+
+    [Test]
     public async Task EffectiveMigrationConn_FallsBackToConn()
     {
         await Assert.That(new DatabaseOptions { Conn = Write }.EffectiveMigrationConn).IsEqualTo(Write);

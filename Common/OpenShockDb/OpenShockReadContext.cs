@@ -42,6 +42,11 @@ public sealed class OpenShockReadContext : OpenShockContext
         if (string.IsNullOrEmpty(builder.ApplicationName) || builder.ApplicationName == writeApplicationName)
             builder.ApplicationName = string.IsNullOrEmpty(writeApplicationName) ? "read" : $"{writeApplicationName}-read";
 
+        // read-write only accepts a host whose default_transaction_read_only is off, which is what gets turned on
+        // below, so no host would ever qualify. primary is the same host selection without that condition.
+        if (builder.TargetSessionAttributes == "read-write")
+            builder.TargetSessionAttributes = "primary";
+
         builder.Options = string.IsNullOrWhiteSpace(builder.Options)
             ? ReadOnlyOption
             : $"{builder.Options} {ReadOnlyOption}";

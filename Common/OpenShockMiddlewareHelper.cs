@@ -271,12 +271,18 @@ public static class OpenShockMiddlewareHelper
             // distinct from the throwaway migration context above, it can hold a catalog from before the
             // migration ran and fail reading the new type with "DataTypeName '-.-'". Reload it now that the
             // new types exist so this process does not need a restart to see them.
-            await ReloadRuntimeTypeCatalogAsync(scope.ServiceProvider, logger, pendingMigrations[^1]);
+            await ReloadTypeCatalogAsync<OpenShockContext>(scope.ServiceProvider, logger, null);
         }
         else
         {
             logger.LogInformation("No pending migrations found, proceeding with startup");
         }
+
+        // The read path can be an async replica, which replays a migration some time after the primary applied
+        // it, whether that was just now or by an earlier start. So this runs on every start, not only after
+        // migrating here.
+        if (migrationContext.Database.GetMigrations().LastOrDefault() is string lastMigration)
+            await ReloadTypeCatalogAsync<OpenShockReadContext>(scope.ServiceProvider, logger, lastMigration);
 
         return app;
     }
@@ -317,17 +323,12 @@ public static class OpenShockMiddlewareHelper
     }
 
     /// <summary>
-    /// Forces the Npgsql data sources of the runtime pooled contexts (<see cref="OpenShockContext"/> and <see cref="OpenShockReadContext"/>) to reload their Postgres
-    /// type catalog. Called after migrations are applied so newly-added types (enums) are visible without a
-    /// process restart. Best-effort: a failure here is logged but not fatal, since a restart also clears it.
+    /// Forces the Npgsql data source of a runtime pooled context (<see cref="OpenShockContext"/> or
+    /// <see cref="OpenShockReadContext"/>) to reload its Postgres type catalog, so types (enums) added by a
+    /// migration are visible without a process restart. Replication is async, so the read path may not have them
+    /// yet: pass <paramref name="waitForMigration"/> to wait for it first. Best-effort: a failure here is logged
+    /// but not fatal, since a restart also clears it.
     /// </summary>
-    private static async Task ReloadRuntimeTypeCatalogAsync(IServiceProvider services, ILogger logger, string lastMigration)
-    {
-        await ReloadTypeCatalogAsync<OpenShockContext>(services, logger, null);
-        // Replication is async, so the read path may not have the new types yet when this runs
-        await ReloadTypeCatalogAsync<OpenShockReadContext>(services, logger, lastMigration);
-    }
-
     private static async Task ReloadTypeCatalogAsync<TContext>(IServiceProvider services, ILogger logger, string? waitForMigration)
         where TContext : OpenShockContext
     {
@@ -347,7 +348,7 @@ public static class OpenShockMiddlewareHelper
                 await WaitForMigrationAsync(connection, waitForMigration, logger);
 
             await connection.ReloadTypesAsync();
-            logger.LogInformation("Reloaded Npgsql type catalog of {Context} after applying migrations", typeof(TContext).Name);
+            logger.LogInformation("Reloaded Npgsql type catalog of {Context}", typeof(TContext).Name);
         }
         catch (Exception ex)
         {
