@@ -114,10 +114,10 @@ public sealed class ControlSender : IControlSender
             }
 
             // The token may scope intensity/duration into its own range.
-            if (tokenLimits.HasValue)
+            if (tokenLimits is ApiTokenControlLimits limits)
             {
-                control.Intensity = tokenLimits.Value.ApplyIntensity(control.Intensity);
-                control.Duration = tokenLimits.Value.ApplyDuration(control.Duration);
+                control.Intensity = limits.ApplyIntensity(control.Intensity);
+                control.Duration = limits.ApplyDuration(control.Duration);
             }
 
             Clamp(control, permsAndLimits);

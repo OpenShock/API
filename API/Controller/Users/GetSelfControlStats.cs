@@ -106,7 +106,7 @@ public sealed partial class UsersController
 
         // Deleted shockers are combined into one entry
         received = received
-            .Select(x => x.Key.ShockerId.HasValue && !shockerNames.ContainsKey(x.Key.ShockerId.Value)
+            .Select(x => x.Key.ShockerId is Guid shockerId && !shockerNames.ContainsKey(shockerId)
                 ? x with { Key = x.Key with { ShockerId = null } }
                 : x)
             .ToArray();
@@ -139,7 +139,7 @@ public sealed partial class UsersController
                     .Select(g => new ShockerControlStats
                     {
                         ShockerId = g.Key,
-                        ShockerName = g.Key.HasValue ? shockerNames.GetValueOrDefault(g.Key.Value) : null,
+                        ShockerName = g.Key is Guid shockerId ? shockerNames.GetValueOrDefault(shockerId) : null,
                         Stats = Totals(g)
                     })
                     .ToArray(),
@@ -148,7 +148,7 @@ public sealed partial class UsersController
                     .Select(g => new UserControlStats
                     {
                         UserId = g.Key,
-                        User = g.Key.HasValue ? users.GetValueOrDefault(g.Key.Value) : null,
+                        User = g.Key is Guid userId ? users.GetValueOrDefault(userId) : null,
                         Stats = Totals(g)
                     })
                     .ToArray(),

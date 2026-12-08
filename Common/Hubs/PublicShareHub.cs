@@ -83,9 +83,9 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         {
             var unlockToken = httpContext.Request.Query[UnlockTokenQueryName].FirstOrDefault();
             var unlocked = false;
-            if (share.PasswordStamp.HasValue)
+            if (share.PasswordStamp is Guid stamp)
             {
-                unlocked = await _publicShareAccess.IsTokenValidAsync(id, share.PasswordStamp.Value, unlockToken);
+                unlocked = await _publicShareAccess.IsTokenValidAsync(id, stamp, unlockToken);
             }
 
             if (!unlocked)

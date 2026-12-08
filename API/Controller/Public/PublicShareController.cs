@@ -151,9 +151,9 @@ public sealed partial class PublicController
         var userId = User.TryGetOpenShockUserIdentity()?.GetClaimValueAsGuid(ClaimTypes.NameIdentifier);
         if (userId == ownerId) return true;
 
-        if (!passwordStamp.HasValue) return false;
+        if (passwordStamp is not Guid stamp) return false;
 
         return await HttpContext.RequestServices.GetRequiredService<IPublicShareAccessService>()
-            .IsTokenValidAsync(publicShareId, passwordStamp.Value, unlockToken);
+            .IsTokenValidAsync(publicShareId, stamp, unlockToken);
     }
 }

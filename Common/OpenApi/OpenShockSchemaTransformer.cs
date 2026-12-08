@@ -28,7 +28,7 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
             ReplaceWith(schema, OpenApiSchemas.IpAddressSchema);
 
             // The exporter has no type to derive nullability from, the converter owns the schema
-            if (context.JsonPropertyInfo?.IsGetNullable == true && schema.Type.HasValue) schema.Type = schema.Type.Value | JsonSchemaType.Null;
+            if (context.JsonPropertyInfo?.IsGetNullable == true && schema.Type is JsonSchemaType ipType) schema.Type = ipType | JsonSchemaType.Null;
 
             return Task.CompletedTask;
         }
@@ -40,9 +40,9 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
         }
 
         // OpenShockProblem.message is always populated (it mirrors the title), even though the shared type annotates it as nullable
-        if (context.JsonPropertyInfo is { Name: "message", DeclaringType: var declaringType } && declaringType == typeof(OpenShockProblem) && schema.Type.HasValue)
+        if (context.JsonPropertyInfo is { Name: "message", DeclaringType: var declaringType } && declaringType == typeof(OpenShockProblem) && schema.Type is JsonSchemaType messageType)
         {
-            schema.Type = schema.Type.Value & ~JsonSchemaType.Null;
+            schema.Type = messageType & ~JsonSchemaType.Null;
         }
 
         StripValueTypeNullability(schema, context);
@@ -68,9 +68,9 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
         if (Nullable.GetUnderlyingType(context.JsonTypeInfo.Type) is null) return;
 
         // Only enums and objects become shared components; a nullable primitive (int?, DateTime?) must keep its own nullability
-        if (schema.Enum is null && (!schema.Type.HasValue || (schema.Type.Value & ~JsonSchemaType.Null) != JsonSchemaType.Object)) return;
+        if (schema.Enum is null && (schema.Type is not JsonSchemaType objectType || (objectType & ~JsonSchemaType.Null) != JsonSchemaType.Object)) return;
 
-        if (schema.Type.HasValue) schema.Type = schema.Type.Value & ~JsonSchemaType.Null;
+        if (schema.Type is JsonSchemaType type) schema.Type = type & ~JsonSchemaType.Null;
         if (schema.Enum is not null) schema.Enum = schema.Enum.Where(v => (JsonNode?)v is not null).ToList();
     }
 
@@ -87,9 +87,7 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
     /// </summary>
     private static void NormalizeNumbers(OpenApiSchema schema)
     {
-        if (!schema.Type.HasValue) return;
-
-        var type = schema.Type.Value;
+        if (schema.Type is not JsonSchemaType type) return;
 
         if ((type & (JsonSchemaType.Integer | JsonSchemaType.Number)) != 0 && type.HasFlag(JsonSchemaType.String))
         {
@@ -122,12 +120,12 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
     /// </summary>
     private static void NormalizeObject(OpenApiSchema schema, OpenApiSchemaTransformerContext context)
     {
-        if (!schema.Type.HasValue || (schema.Type.Value & ~JsonSchemaType.Null) != JsonSchemaType.Object) return;
+        if (schema.Type is not JsonSchemaType type || (type & ~JsonSchemaType.Null) != JsonSchemaType.Object) return;
         if (context.JsonTypeInfo.Kind != JsonTypeInfoKind.Object) return;
 
         foreach (var (name, property) in schema.Properties ?? new Dictionary<string, IOpenApiSchema>())
         {
-            if (property is not OpenApiSchema { Default: not null, Type: not null } propertySchema || propertySchema.Type.Value.HasFlag(JsonSchemaType.Null)) continue;
+            if (property is not OpenApiSchema { Default: not null, Type: JsonSchemaType propertyType } || propertyType.HasFlag(JsonSchemaType.Null)) continue;
 
             (schema.Required ??= new HashSet<string>()).Add(name);
         }
@@ -142,7 +140,7 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
         if (property is null) return;
 
         // The exporter drops the item schema of collections whose element uses a custom converter (e.g. PermissionType)
-        if (schema.Items is null && schema.Type.HasValue && schema.Type.Value.HasFlag(JsonSchemaType.Array) &&
+        if (schema.Items is null && schema.Type is JsonSchemaType collectionType && collectionType.HasFlag(JsonSchemaType.Array) &&
             EnumSchemaTransformer.TryGetEnumElementType(property.PropertyType, out var enumType))
         {
             schema.Items = EnumSchemaTransformer.CreateItemsSchema(enumType);
@@ -152,7 +150,7 @@ public sealed class OpenShockSchemaTransformer : IOpenApiSchemaTransformer
 
         if (attributes.OfType<ObsoleteAttribute>().Any()) schema.Deprecated = true;
 
-        if (schema.Type.HasValue && schema.Type.Value.HasFlag(JsonSchemaType.String) && schema.MinLength is null &&
+        if (schema.Type is JsonSchemaType type && type.HasFlag(JsonSchemaType.String) && schema.MinLength is null &&
             attributes.OfType<RequiredAttribute>().Any(a => !a.AllowEmptyStrings))
         {
             schema.MinLength = 1;

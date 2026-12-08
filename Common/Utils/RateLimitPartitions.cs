@@ -30,8 +30,7 @@ public static class RateLimitPartitions
     /// </summary>
     public static RateLimitPartition<string> Global(HttpContext context)
     {
-        var bypassPartition = TryBypass(context);
-        if (bypassPartition.HasValue) return bypassPartition.Value;
+        if (TryBypass(context) is RateLimitPartition<string> bypassPartition) return bypassPartition;
 
         var user = context.User;
         var userId = user.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -70,8 +69,7 @@ public static class RateLimitPartitions
     /// <summary>Authentication endpoints limiter: a small fixed window per IP.</summary>
     public static RateLimitPartition<string> Auth(HttpContext context)
     {
-        var bypassPartition = TryBypass(context);
-        if (bypassPartition.HasValue) return bypassPartition.Value;
+        if (TryBypass(context) is RateLimitPartition<string> bypassPartition) return bypassPartition;
 
         var ip = context.GetRemoteIP().ToString();
         return RateLimitPartition.GetFixedWindowLimiter(ip, _ => new FixedWindowRateLimiterOptions

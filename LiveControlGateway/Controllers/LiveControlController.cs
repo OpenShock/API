@@ -268,10 +268,9 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
 
         // The connection was revoked between the precondition check and the socket being accepted. There was no
         // open socket for the registry to close then, so close it here.
-        var revokeReason = Authority.RevokeReason;
-        if (revokeReason.HasValue)
+        if (Authority.RevokeReason is RevokeReason revokeReason)
         {
-            await CloseRevoked(revokeReason.Value, AuthorityRevokedDescription);
+            await CloseRevoked(revokeReason, AuthorityRevokedDescription);
             return;
         }
 

@@ -369,7 +369,7 @@ public static class OpenShockMiddlewareHelper
         logger.LogInformation("Waiting for database schema to be up to date (migrations owned by another host)...");
 
         // No deadline by default, a migration may legitimately take long, e.g. when run as a separate step
-        DateTime? deadline = timeout.HasValue ? DateTime.UtcNow + timeout.Value : null;
+        DateTime? deadline = timeout is TimeSpan waitFor ? DateTime.UtcNow + waitFor : null;
         var delay = TimeSpan.FromSeconds(1);
         var maxDelay = TimeSpan.FromSeconds(15);
 
@@ -394,7 +394,7 @@ public static class OpenShockMiddlewareHelper
                 logger.LogWarning(ex, "Could not determine migration state; will retry");
             }
 
-            if (deadline.HasValue && DateTime.UtcNow >= deadline.Value)
+            if (deadline is DateTime waitUntil && DateTime.UtcNow >= waitUntil)
                 throw new TimeoutException(
                     "Timed out waiting for the database schema to be brought up to date by the migrator. " +
                     "Ensure the API host (the sole migrator) is running and reachable.");

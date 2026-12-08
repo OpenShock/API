@@ -284,8 +284,8 @@ public sealed class SignupService : ISignupService
         // An account an automation token creates must never exist without the audit entry for that use,
         // so the two commit together. The token is the one the signup was started with, which this
         // request need not carry.
-        if (pending.CreatedByAutomationTokenId.HasValue)
-            await _automationTokens.RecordSignupAsync(user.Id, pending.CreatedByAutomationTokenId.Value, cancellationToken);
+        if (pending.CreatedByAutomationTokenId is Guid automationTokenId)
+            await _automationTokens.RecordSignupAsync(user.Id, automationTokenId, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
 

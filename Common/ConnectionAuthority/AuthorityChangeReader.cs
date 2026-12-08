@@ -81,7 +81,7 @@ public sealed class AuthorityChangeReader
             // Check for trimming after every read, not before: the log can be trimmed at any moment. If the entry at
             // our position is still in the log, the entries we just read are everything that was added after it.
             var oldest = await _log.OldestAsync();
-            if (!oldest.HasValue || oldest.Value.CompareTo(_position) > 0)
+            if (oldest is not LogPosition oldestPosition || oldestPosition.CompareTo(_position) > 0)
             {
                 _logger.LogWarning("The authority change log no longer reaches back to where this instance read to, checking {Count} open connection(s)", _registry.Count);
 

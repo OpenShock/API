@@ -112,8 +112,8 @@ public sealed class GrantResolver : IGrantResolver
         var token = await _db.ApiTokens
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == credential.TokenId && x.User.UserDeactivation == null, cancellationToken);
-        if (token is null || (token.ValidUntil.HasValue && token.ValidUntil.Value < now)) return null;
-        if (requiredPermission.HasValue && !token.Permissions.IsAllowed(requiredPermission.Value)) return null;
+        if (token is null || (token.ValidUntil is DateTime validUntil && validUntil < now)) return null;
+        if (requiredPermission is PermissionType permission && !token.Permissions.IsAllowed(permission)) return null;
 
         return new Grant { Token = TokenGrant.From(token), ExpiresAt = token.ValidUntil };
     }
@@ -132,9 +132,7 @@ public sealed class GrantResolver : IGrantResolver
 
         // The grant expires when the session does, because nothing announces a session expiry. The session can
         // also expire during the account lookup above, in which case there is no access left.
-        if (!session.Expires.HasValue) return Grant.Empty;
-
-        var expiresAt = session.Expires.Value.UtcDateTime;
+        if (session.Expires?.UtcDateTime is not DateTime expiresAt) return Grant.Empty;
         return expiresAt > DateTime.UtcNow ? new Grant { ExpiresAt = expiresAt } : null;
     }
 
