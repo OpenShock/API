@@ -11,6 +11,11 @@ public static class HealthCheckTags
     /// de-onlining gateways.
     /// </summary>
     public const string Ready = "ready";
+
+    /// <summary>
+    /// Shown on the health endpoint, but never gates readiness or the LCG's self-onlining.
+    /// </summary>
+    public const string Informational = "informational";
 }
 
 /// <summary>
@@ -24,6 +29,9 @@ public static class HealthCheckNames
 
     /// <summary>Redis reachability.</summary>
     public const string Redis = "redis";
+
+    /// <summary>Reachability of the read-only Postgres path (<c>OpenShock:DB:ReadConn</c>), when configured.</summary>
+    public const string ReadDatabase = "database-read";
 }
 
 /// <summary>
@@ -34,6 +42,7 @@ public static class HealthCheckPaths
     /// <summary>
     /// Runs every <see cref="HealthCheckTags.Ready"/> check and reports the breakdown. This is the
     /// same set the LCG gates its self-onlining on, so a probe sees exactly what the gateway acts on.
+    /// <see cref="HealthCheckTags.Informational"/> checks are listed too, they can only degrade it.
     /// </summary>
     public const string Health = "/1/health";
 }

@@ -49,6 +49,14 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
         : base(options)
     {
     }
+
+    /// <summary>
+    /// For subclasses registered with their own options, such as <see cref="OpenShockReadContext"/>.
+    /// </summary>
+    protected OpenShockContext(DbContextOptions options)
+        : base(options)
+    {
+    }
     
     public static void ConfigureOptionsBuilder(DbContextOptionsBuilder optionsBuilder, string connectionString,
         bool debug)

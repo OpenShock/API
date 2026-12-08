@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.OpenApi;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.OpenApi;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
@@ -103,14 +104,33 @@ public static class OpenShockServiceHelper
             OpenShockContext.ConfigureOptionsBuilder(builder, options.Conn, options.Debug));
         services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<OpenShockContext>>().CreateDbContext());
 
+        // The same again for lag-tolerant reads, on ReadConn (or Conn when unset), see OpenShockReadContext.
+        services.AddPooledDbContextFactory<OpenShockReadContext>(builder =>
+            OpenShockReadContext.ConfigureReadOptionsBuilder(builder, options));
+        services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<OpenShockReadContext>>().CreateDbContext());
+
         // Readiness for the database we just registered. Deliberately its own connection rather than
         // the pooled EF context: this must answer "is Postgres up", not "is EF's pool warm".
-        services.AddHealthChecks()
+        var healthChecks = services.AddHealthChecks()
             .AddNpgSql(
                 options.Conn,
                 name: HealthCheckNames.Database,
                 tags: [HealthCheckTags.Ready],
                 timeout: HealthCheckTimeout);
+
+        // The read path only backs a few history and stats endpoints. Losing it should not take the host out
+        // of readiness (or the LCG out of rotation): every pod shares the same read pooler, so that would turn
+        // a few failing endpoints into a full outage. It is reported as Degraded instead, which the health
+        // endpoint shows but still answers 200 for. Without a ReadConn it is the database check again.
+        if (!string.IsNullOrEmpty(options.ReadConn))
+        {
+            healthChecks.AddNpgSql(
+                OpenShockReadContext.BuildConnectionString(options),
+                name: HealthCheckNames.ReadDatabase,
+                failureStatus: HealthStatus.Degraded,
+                tags: [HealthCheckTags.Informational],
+                timeout: HealthCheckTimeout);
+        }
 
         return services;
     }

@@ -43,6 +43,7 @@ public sealed partial class ShockerController
     /// <param name="shockerId"></param>
     /// <param name="offset"></param>
     /// <param name="limit"></param>
+    /// <param name="readDb"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The logs</response>
     /// <response code="404">Shocker does not exist</response>
@@ -53,19 +54,21 @@ public sealed partial class ShockerController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound
     public async Task<IActionResult> GetShockerLogs([FromRoute] Guid shockerId, [FromQuery(Name = "offset")] uint offset = 0,
         [FromQuery, Range(1, 500)] uint limit = 100,
+        [FromServices] OpenShockReadContext readDb = null!,
         CancellationToken cancellationToken = default)
     {
-        var exists = await _db.Shockers.AnyAsync(x => x.Device.OwnerId == CurrentUser.Id && x.Id == shockerId, cancellationToken);
+        // Log history, read from the replica. Shockers never change owner, so the ownership check is safe there too.
+        var exists = await readDb.Shockers.AnyAsync(x => x.Device.OwnerId == CurrentUser.Id && x.Id == shockerId, cancellationToken);
         if (!exists) return Problem(ShockerError.ShockerNotFound);
 
-        var page = _db.ShockerControlLogs
+        var page = readDb.ShockerControlLogs
             .Where(x => x.ShockerId == shockerId)
             .OrderByDescending(x => x.CreatedAt)
             .Skip((int)offset)
             .Take((int)limit);
 
         var logs = (from x in page
-                join u in _db.Users on x.ControlledByUserId equals (Guid?)u.Id into controllers
+                join u in readDb.Users on x.ControlledByUserId equals (Guid?)u.Id into controllers
                 from u in controllers.DefaultIfEmpty()
                 orderby x.CreatedAt descending
                 select new LogEntry
@@ -111,6 +114,7 @@ public sealed partial class ShockerController
     /// </summary>
     /// <param name="pagination">Page, sort, and search parameters. Supported sort keys: createdOn (default), intensity, duration, type, hubName, shockerName.</param>
     /// <param name="shockerIds">Optional shocker ID filter. When omitted or empty, logs for all of the caller's shockers are returned.</param>
+    /// <param name="readDb"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">A page of logs.</response>
     [HttpGet("logs")]
@@ -120,16 +124,17 @@ public sealed partial class ShockerController
     public async Task<PagedResult<LogEntryWithHub>> GetAllShockerLogs(
         [FromQuery] PaginationQuery pagination,
         [FromQuery(Name = "shockerIds")] Guid[]? shockerIds,
+        [FromServices] OpenShockReadContext readDb,
         CancellationToken cancellationToken)
     {
-        var logs = _db.ShockerControlLogs.Where(x => x.OwnerUserId == CurrentUser.Id);
+        var logs = readDb.ShockerControlLogs.Where(x => x.OwnerUserId == CurrentUser.Id);
 
         if (shockerIds is { Length: > 0 })
             logs = logs.Where(x => ((IEnumerable<Guid>)shockerIds).Contains(x.ShockerId));
 
         var query = from x in logs
-            join s in _db.Shockers on x.ShockerId equals s.Id
-            join u in _db.Users on x.ControlledByUserId equals (Guid?)u.Id into controllers
+            join s in readDb.Shockers on x.ShockerId equals s.Id
+            join u in readDb.Users on x.ControlledByUserId equals (Guid?)u.Id into controllers
             from u in controllers.DefaultIfEmpty()
             select new LogRow { Log = x, Shocker = s, Controller = u };
 

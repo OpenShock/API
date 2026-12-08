@@ -30,12 +30,14 @@ public sealed partial class IntegrationsController
     [EnableRateLimiting("control-stats")]
     [ProducesResponseType<ControlStatChangesResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status403Forbidden, MediaTypeNames.Application.ProblemJson)] // MissingCapability
-    public async Task<IActionResult> GetControlStatChanges(ControlStatChangesRequest body, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetControlStatChanges(ControlStatChangesRequest body,
+        [FromServices] OpenShockReadContext readDb, CancellationToken cancellationToken)
     {
         if (!HttpContext.IsBypassed(AutomationTokenType.ControlStatsRead))
             return Problem(ControlStatsError.MissingCapability);
 
-        // Taken before querying, so anything written while we read is picked up by the next call
+        // Taken before querying, so anything written while we read is picked up by the next call. Read from the
+        // replica: anything it has not replayed yet is well inside ChangeOverlap, so the next call still reports it.
         var cursor = DateTime.UtcNow;
         var userIds = body.UserIds.Distinct().ToArray();
 
@@ -53,7 +55,7 @@ public sealed partial class IntegrationsController
             var createdFrom = from - DateTime.MinValue > LateWriteWindow
                 ? from - LateWriteWindow
                 : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
-            var recent = _db.ShockerControlLogs.Where(x => x.InsertedAt >= from && x.CreatedAt >= createdFrom);
+            var recent = readDb.ShockerControlLogs.Where(x => x.InsertedAt >= from && x.CreatedAt >= createdFrom);
 
             var owners = await recent
                 .Where(x => userIds.Contains(x.OwnerUserId))
@@ -77,7 +79,7 @@ public sealed partial class IntegrationsController
         if (changed.Length == 0)
             return Ok(new ControlStatChangesResponse { Cursor = cursor, Users = [] });
 
-        var received = await _db.ControlStats
+        var received = await readDb.ControlStats
             .Where(x => changed.Contains(x.OwnerUserId))
             .GroupBy(x => new { UserId = x.OwnerUserId, x.Type, x.Live })
             .Select(g => new TotalsRow(g.Key.UserId, g.Key.Type, g.Key.Live, g.Sum(x => x.Count),
@@ -85,9 +87,9 @@ public sealed partial class IntegrationsController
             .ToArrayAsync(cancellationToken);
 
         // Materialized stats outlive the logs of deleted owners
-        var given = await _db.ControlStats
+        var given = await readDb.ControlStats
             .Where(x => x.ControllerUserId != null && changed.Contains(x.ControllerUserId.Value))
-            .Where(x => _db.Users.Any(u => u.Id == x.OwnerUserId))
+            .Where(x => readDb.Users.Any(u => u.Id == x.OwnerUserId))
             .GroupBy(x => new { UserId = x.ControllerUserId!.Value, x.Type, x.Live })
             .Select(g => new TotalsRow(g.Key.UserId, g.Key.Type, g.Key.Live, g.Sum(x => x.Count),
                 g.Sum(x => x.DurationMs), g.Sum(x => x.IntensityMs), g.Max(x => x.MaxIntensity)))

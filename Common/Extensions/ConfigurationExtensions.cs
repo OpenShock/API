@@ -29,20 +29,29 @@ public static class ConfigurationExtensions
         // Npgsql names its connection pool after the Application Name, falling back to the connection string
         // with only Password stripped. That name is exported as a metric label, so make sure it is never the
         // connection string (which may hold an SSL Password). It also labels our sessions in pg_stat_activity.
-        var connBuilder = new NpgsqlConnectionStringBuilder(options.Conn);
-        if (string.IsNullOrEmpty(connBuilder.ApplicationName))
+        var applicationName = builder.Environment.ApplicationName;
+        options = new DatabaseOptions
         {
-            connBuilder.ApplicationName = builder.Environment.ApplicationName;
-            options = new DatabaseOptions
-            {
-                Conn = connBuilder.ConnectionString,
-                SkipMigration = options.SkipMigration,
-                Debug = options.Debug
-            };
-        }
+            Conn = WithApplicationName(options.Conn, applicationName)!,
+            ReadConn = WithApplicationName(options.ReadConn, applicationName),
+            MigrationConn = WithApplicationName(options.MigrationConn, applicationName),
+            SkipMigration = options.SkipMigration,
+            Debug = options.Debug
+        };
 
         builder.Services.AddSingleton(options);
         return options;
+    }
+
+    private static string? WithApplicationName(string? connectionString, string applicationName)
+    {
+        if (string.IsNullOrEmpty(connectionString)) return connectionString;
+
+        var connBuilder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!string.IsNullOrEmpty(connBuilder.ApplicationName)) return connectionString;
+
+        connBuilder.ApplicationName = applicationName;
+        return connBuilder.ConnectionString;
     }
 
     public static ConfigurationOptions RegisterRedisOptions(this WebApplicationBuilder builder)

@@ -22,6 +22,7 @@ public sealed partial class UsersController
     /// <param name="tz">IANA time zone the daily breakdown and the date range are in, e.g. <c>Europe/Berlin</c>, defaults to UTC.</param>
     /// <param name="from">First day to include (inclusive), defaults to all time.</param>
     /// <param name="to">Last day to include (inclusive), defaults to today.</param>
+    /// <param name="readDb"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">The statistics.</response>
     /// <response code="400">Unknown time zone or invalid range.</response>
@@ -34,8 +35,10 @@ public sealed partial class UsersController
         [FromQuery, MaxLength(64)] string? tz,
         [FromQuery] DateOnly? from,
         [FromQuery] DateOnly? to,
+        [FromServices] OpenShockReadContext readDb,
         CancellationToken cancellationToken)
     {
+        // Aggregates over the whole history, served from the replica
         tz ??= "UTC";
         if (from > to) return Problem(ControlStatsError.InvalidRange);
 
@@ -45,7 +48,7 @@ public sealed partial class UsersController
         TimeZoneRange range;
         try
         {
-            range = await _db.Database.SqlQuery<TimeZoneRange>(
+            range = await readDb.Database.SqlQuery<TimeZoneRange>(
                 $"""
                  SELECT now() AT TIME ZONE {tz} IS NOT NULL AS "Valid",
                         {from}::date::timestamp AT TIME ZONE {tz} AS "FromUtc",
@@ -57,7 +60,7 @@ public sealed partial class UsersController
             return Problem(ControlStatsError.InvalidTimeZone);
         }
 
-        var stats = _db.ControlStats.AsQueryable();
+        var stats = readDb.ControlStats.AsQueryable();
         if (range.FromUtc is not null) stats = stats.Where(x => x.Bucket >= range.FromUtc.Value);
         if (range.ToUtcExclusive is not null) stats = stats.Where(x => x.Bucket < range.ToUtcExclusive.Value);
 
@@ -99,7 +102,7 @@ public sealed partial class UsersController
             .ToArrayAsync(cancellationToken);
 
         var shockerIds = received.Select(x => x.Key.ShockerId).OfType<Guid>().Distinct().ToArray();
-        var shockerNames = await _db.Shockers
+        var shockerNames = await readDb.Shockers
             .Where(x => x.Device.OwnerId == CurrentUser.Id && shockerIds.Contains(x.Id))
             .Select(x => new { x.Id, x.Name })
             .ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
@@ -115,7 +118,7 @@ public sealed partial class UsersController
             .Concat(given.Select(x => x.Key.OwnerUserId))
             .Distinct()
             .ToArray();
-        var users = (await _db.Users
+        var users = (await readDb.Users
                 .Where(x => userIds.Contains(x.Id))
                 .Select(x => new { x.Id, x.Name, x.Email })
                 .ToArrayAsync(cancellationToken))
