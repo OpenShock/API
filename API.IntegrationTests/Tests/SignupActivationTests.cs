@@ -842,7 +842,7 @@ public sealed class SignupActivationTests
         var email = UniqueNames.Email("origin-" + endpoint);
         var username = UniqueNames.Username("origin" + endpoint);
         Guid? pendingId = endpoint == "signup" ? null : await CreateInDbAsync(WebApplicationFactory, email, username);
-        var code = pendingId is { } mailedTo ? await MailCodeAsync(WebApplicationFactory, mailedTo) : null;
+        var code = pendingId.HasValue ? await MailCodeAsync(WebApplicationFactory, pendingId.Value) : null;
 
         using var request = endpoint switch
         {

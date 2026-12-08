@@ -34,7 +34,10 @@ public sealed class HubConnectionAuthority
 
     /// <summary>True when the connection authenticated with a session or an API token.</summary>
     public static bool IsAuthenticated(HubCallerContext context)
-        => context.User is { } user && (user.HasOpenShockApiTokenIdentity() || user.TryGetOpenShockUserIdentity() is not null);
+    {
+        var user = context.User;
+        return user is not null && (user.HasOpenShockApiTokenIdentity() || user.TryGetOpenShockUserIdentity() is not null);
+    }
 
     /// <summary>
     /// Starts tracking a connection, using the session or API token it authenticated with as its subject. Anonymous
@@ -58,7 +61,8 @@ public sealed class HubConnectionAuthority
         {
             if (!user.TryGetClaimValueAsGuid(OpenShockAuthClaims.ApiTokenId, out var tokenId)) return null;
 
-            if (httpContext?.GetItemByType<ApiToken>() is { } token) connectedWith = TokenGrant.From(token);
+            var token = httpContext?.GetItemByType<ApiToken>();
+            if (token is not null) connectedWith = TokenGrant.From(token);
             credential = new ApiTokenCredential(userId, tokenId);
         }
         else if (user.TryGetOpenShockUserIdentity() is not null
@@ -131,7 +135,7 @@ public sealed class HubConnectionAuthority
         public bool TryApplyGrant(Grant grant)
         {
             if (!_usesToken) return true;
-            return _connectedWith is not null && grant.Token is { } current && current.GrantsTheSameAs(_connectedWith);
+            return _connectedWith is not null && grant.Token is not null && grant.Token.GrantsTheSameAs(_connectedWith);
         }
 
         /// <summary>Aborts the connection. This also discards the hub calls it still had queued.</summary>

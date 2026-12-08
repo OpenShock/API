@@ -29,7 +29,8 @@ public static class QueryableExtensions
         IReadOnlyDictionary<string, SortFunc<T>> sorters,
         string defaultSort)
     {
-        var key = pagination.Sort is { } requested && sorters.ContainsKey(requested)
+        var requested = pagination.Sort;
+        var key = requested is not null && sorters.ContainsKey(requested)
             ? requested
             : defaultSort;
         var descending = pagination.SortDir == SortDirection.Desc;

@@ -43,7 +43,7 @@ public sealed class HeaderIpEnrichmentService : IIpEnrichmentService
     public static HttpClient Place(HttpClient client, string? countryCode = null, GeoPoint? location = null)
     {
         if (countryCode is not null) client.DefaultRequestHeaders.Add(CountryHeader, countryCode);
-        if (location is { } point) client.DefaultRequestHeaders.Add(LocationHeader, Format(point));
+        if (location.HasValue) client.DefaultRequestHeaders.Add(LocationHeader, Format(location.Value));
         return client;
     }
 
@@ -51,7 +51,7 @@ public sealed class HeaderIpEnrichmentService : IIpEnrichmentService
     public static HttpRequestMessage Place(HttpRequestMessage request, string? countryCode = null, GeoPoint? location = null)
     {
         if (countryCode is not null) request.Headers.Add(CountryHeader, countryCode);
-        if (location is { } point) request.Headers.Add(LocationHeader, Format(point));
+        if (location.HasValue) request.Headers.Add(LocationHeader, Format(location.Value));
         return request;
     }
 

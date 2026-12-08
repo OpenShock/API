@@ -91,8 +91,9 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
             .Include(r => r.User)
             .FirstOrDefaultAsync(r => r.Id == resetId, ct);
         if (reset is null) return EmailDispatchResult.Skip("Password reset no longer exists");
-        if (ValidatePending("Password reset", reset.UsedAt, reset.CreatedAt, Duration.PasswordResetRequestLifetime,
-                reset.SecurityStampAtCreate, reset.User.SecurityStamp) is { } resetSkip) return resetSkip;
+        var resetSkip = ValidatePending("Password reset", reset.UsedAt, reset.CreatedAt, Duration.PasswordResetRequestLifetime,
+            reset.SecurityStampAtCreate, reset.User.SecurityStamp);
+        if (resetSkip.HasValue) return resetSkip.Value;
 
         var token = await MintTokenAsync(db, h => reset.TokenHash = h, ct);
         var link = new Uri(_frontendOptions.BaseUrl, $"/#/account/password/recover/{reset.Id}/{token}");
@@ -108,8 +109,9 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
             .Include(c => c.User)
             .FirstOrDefaultAsync(c => c.Id == changeId, ct);
         if (change is null) return EmailDispatchResult.Skip("Email change no longer exists");
-        if (ValidatePending("Email change", change.UsedAt, change.CreatedAt, Duration.EmailChangeRequestLifetime,
-                change.SecurityStampAtCreate, change.User.SecurityStamp) is { } changeSkip) return changeSkip;
+        var changeSkip = ValidatePending("Email change", change.UsedAt, change.CreatedAt, Duration.EmailChangeRequestLifetime,
+            change.SecurityStampAtCreate, change.User.SecurityStamp);
+        if (changeSkip.HasValue) return changeSkip.Value;
 
         var token = await MintTokenAsync(db, h => change.TokenHash = h, ct);
         var link = new Uri(_frontendOptions.BaseUrl, $"/verify-email?token={token}");

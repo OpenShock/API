@@ -426,7 +426,8 @@ public sealed class HubLifetime : IAsyncDisposable
         foreach (var (state, frame) in emittingFrames)
         {
             // Each sent tick is one tick interval of activity, a new type or controller starts a new burst
-            if (state.Burst is not { } burst || burst.Type != frame.Type || burst.Controller.Id != frame.Controller.Id)
+            var burst = state.Burst;
+            if (burst is null || burst.Type != frame.Type || burst.Controller.Id != frame.Controller.Id)
             {
                 EndBurst(state);
                 burst = state.Burst = new LiveBurst(frame.Type, frame.Controller, now.UtcDateTime);
@@ -438,7 +439,8 @@ public sealed class HubLifetime : IAsyncDisposable
 
     private void EndBurst(ShockerState state)
     {
-        if (state.Burst is not { } burst) return;
+        var burst = state.Burst;
+        if (burst is null) return;
         state.Burst = null;
 
         if (burst.Type == ControlType.Stop) return;

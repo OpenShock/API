@@ -82,7 +82,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         if (share.HasPassword && user?.Id != share.OwnerId)
         {
             var unlockToken = httpContext.Request.Query[UnlockTokenQueryName].FirstOrDefault();
-            var unlocked = share.PasswordStamp is { } stamp && await _publicShareAccess.IsTokenValidAsync(id, stamp, unlockToken);
+            var unlocked = share.PasswordStamp.HasValue && await _publicShareAccess.IsTokenValidAsync(id, share.PasswordStamp.Value, unlockToken);
             if (!unlocked)
             {
                 _logger.LogDebug("Aborting connection... public share is password protected and was not unlocked");

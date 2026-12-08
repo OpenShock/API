@@ -80,7 +80,8 @@ public static class OpenApiAudiences
     public static OpenApiAudience Classify(IList<object> metadata, string endpoint)
     {
         if (metadata.OfType<TrustedOriginAttribute>().Any()) return OpenApiAudience.Frontend;
-        if (metadata.OfType<OpenApiAudienceAttribute>().LastOrDefault() is { } marked) return marked.Audience;
+        var marked = metadata.OfType<OpenApiAudienceAttribute>().LastOrDefault();
+        if (marked is not null) return marked.Audience;
 
         var authorize = metadata.OfType<IAuthorizeData>().ToArray();
         // ASP.NET Core honors [AllowAnonymous] regardless of its order relative to [Authorize].

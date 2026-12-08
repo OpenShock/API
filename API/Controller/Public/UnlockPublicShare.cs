@@ -44,9 +44,11 @@ public sealed partial class PublicController
             .Select(x => new { x.PasswordHash, x.PasswordStamp })
             .FirstOrDefaultAsync(cancellationToken);
         if (share is null) return Problem(PublicShareError.PublicShareNotFound);
-        if (share.PasswordHash is null || share.PasswordStamp is not { } stamp) return Problem(PublicShareError.NotPasswordProtected);
+        if (share.PasswordHash is null || !share.PasswordStamp.HasValue) return Problem(PublicShareError.NotPasswordProtected);
+        var stamp = share.PasswordStamp.Value;
 
-        if (await publicShareAccess.TryReserveAttemptAsync(publicShareId) is not { } reservation) return Problem(PublicShareError.TooManyPasswordAttempts);
+        var reservation = await publicShareAccess.TryReserveAttemptAsync(publicShareId);
+        if (reservation is null) return Problem(PublicShareError.TooManyPasswordAttempts);
 
         if (!HashingUtils.VerifyPassword(body.Password, share.PasswordHash).Verified) return Problem(PublicShareError.PasswordIncorrect);
 

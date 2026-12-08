@@ -35,7 +35,7 @@ public sealed class CreateAutomationTokenDto : IValidatableObject
                 $"{nameof(AutoCleanupAfter)} is required when {nameof(AutoCleanupUsers)} is true.",
                 [nameof(AutoCleanupAfter)]);
 
-        if (AutoCleanupAfter is { } d && d <= TimeSpan.Zero)
+        if (AutoCleanupAfter.HasValue && AutoCleanupAfter.Value <= TimeSpan.Zero)
             yield return new ValidationResult(
                 $"{nameof(AutoCleanupAfter)} must be positive.",
                 [nameof(AutoCleanupAfter)]);
@@ -62,7 +62,7 @@ public sealed class PatchAutomationTokenDto : IValidatableObject
                 $"{nameof(Name)} must not be blank.",
                 [nameof(Name)]);
 
-        if (AutoCleanupAfter is { } d && d <= TimeSpan.Zero)
+        if (AutoCleanupAfter.HasValue && AutoCleanupAfter.Value <= TimeSpan.Zero)
             yield return new ValidationResult(
                 $"{nameof(AutoCleanupAfter)} must be positive.",
                 [nameof(AutoCleanupAfter)]);

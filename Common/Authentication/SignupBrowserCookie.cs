@@ -77,8 +77,8 @@ public static class SignupBrowserCookie
 
             // Only a known mismatch counts: unknown on either side says nothing.
             var signupCountry = payload[(separator + 1)..];
-            if (!signupCountry.IsEmpty
-                && GetCountryCode(context) is { } currentCountry
+            var currentCountry = signupCountry.IsEmpty ? null : GetCountryCode(context);
+            if (currentCountry is not null
                 && !signupCountry.Equals(currentCountry, StringComparison.OrdinalIgnoreCase))
             {
                 return false;

@@ -84,7 +84,7 @@ public sealed class ApiTokenService : IApiTokenService
         // Mirror the expiry check in ApiTokenAuthentication (valid while ValidUntil >= now) so a token
         // is hidden here exactly when it can no longer authenticate.
         var query = _db.ApiTokens.Where(x => x.ValidUntil == null || x.ValidUntil >= DateTime.UtcNow);
-        return ownerId is { } owner ? query.Where(x => x.UserId == owner) : query;
+        return ownerId.HasValue ? query.Where(x => x.UserId == ownerId.Value) : query;
     }
 
     /// <inheritdoc />

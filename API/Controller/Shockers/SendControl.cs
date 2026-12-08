@@ -46,7 +46,8 @@ public sealed partial class ShockerController
         };
 
         ApiTokenControlLimits? tokenLimits = null;
-        if (GetOptionalItem<ApiToken>() is { } apiToken)
+        var apiToken = GetOptionalItem<ApiToken>();
+        if (apiToken is not null)
         {
             // A paused token may not control shockers.
             if (apiToken.ShockerControlPaused) return Problem(ApiTokenError.ApiTokenPaused);

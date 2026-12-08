@@ -43,8 +43,9 @@ public sealed partial class AuthenticatedAccountController
     {
         if (!body.Socials.All(SocialValidator.IsValid)) return Problem(UserProfileError.SocialInvalid);
 
-        if (body.DefaultPublicShareId is { } defaultPublicShareId)
+        if (body.DefaultPublicShareId.HasValue)
         {
+            var defaultPublicShareId = body.DefaultPublicShareId.Value;
             var owned = await db.PublicShares.AnyAsync(x => x.Id == defaultPublicShareId && x.OwnerId == CurrentUser.Id && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow), cancellationToken);
             if (!owned) return Problem(UserProfileError.DefaultPublicShareNotFound);
         }

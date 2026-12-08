@@ -63,7 +63,8 @@ public sealed class SignupService : ISignupService
 
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
 
-        if (await FindConflictAsync(email, username, cancellationToken) is { } conflict)
+        var conflict = await FindConflictAsync(email, username, cancellationToken);
+        if (conflict is not null)
             return Refuse(conflict);
 
         // With mail disabled no code can reach the user, so the address cannot be verified by any means:
@@ -135,7 +136,8 @@ public sealed class SignupService : ISignupService
                 .Where(p => p.OAuthProviderKey == provider && p.OAuthExternalId == providerAccountId)
                 .ExecuteDeleteAsync(cancellationToken);
 
-            if (await FindConflictAsync(email, username, cancellationToken) is { } conflict)
+            var conflict = await FindConflictAsync(email, username, cancellationToken);
+            if (conflict is not null)
                 return Refuse(conflict);
 
             // An OAuth signup is never linked to an automation token: the provider round trip is not
@@ -276,8 +278,8 @@ public sealed class SignupService : ISignupService
         // An account an automation token creates must never exist without the audit entry for that use,
         // so the two commit together. The token is the one the signup was started with, which this
         // request need not carry.
-        if (pending.CreatedByAutomationTokenId is { } automationTokenId)
-            await _automationTokens.RecordSignupAsync(user.Id, automationTokenId, cancellationToken);
+        if (pending.CreatedByAutomationTokenId.HasValue)
+            await _automationTokens.RecordSignupAsync(user.Id, pending.CreatedByAutomationTokenId.Value, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
 

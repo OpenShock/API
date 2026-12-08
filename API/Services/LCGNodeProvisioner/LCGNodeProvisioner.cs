@@ -93,9 +93,9 @@ public sealed class LCGNodeProvisioner : ILCGNodeProvisioner
         // 2) Narrow that region by coordinates. This only ever refines the country pick, never overrides
         //    it, because coordinate and country-table distances don't compare: a node without
         //    coordinates would score 0 km for a same-country client and beat every node that has them.
-        if (clientLocation is { } client)
+        if (clientLocation.HasValue)
         {
-            closestRegionNodes = NarrowByCoordinates(closestRegionNodes, client);
+            closestRegionNodes = NarrowByCoordinates(closestRegionNodes, clientLocation.Value);
         }
 
         // 3) Among those, randomly pick one of the least loaded
@@ -129,8 +129,9 @@ public sealed class LCGNodeProvisioner : ILCGNodeProvisioner
         var withDistances = new (LcgNode Node, double Distance)[nodes.Length];
         for (var i = 0; i < nodes.Length; i++)
         {
-            if (GeoPoint.From(nodes[i].Latitude, nodes[i].Longitude) is not { } location) return nodes;
-            withDistances[i] = (nodes[i], client.DistanceToKm(location));
+            var location = GeoPoint.From(nodes[i].Latitude, nodes[i].Longitude);
+            if (!location.HasValue) return nodes;
+            withDistances[i] = (nodes[i], client.DistanceToKm(location.Value));
         }
 
         var minDistance = withDistances.Min(x => x.Distance);

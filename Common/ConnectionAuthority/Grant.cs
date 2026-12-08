@@ -31,7 +31,7 @@ public sealed record Grant
     /// </summary>
     public DateTime? ExpiresAt { get; init; }
 
-    public bool IsExpired(DateTime now) => ExpiresAt is { } expiresAt && expiresAt < now;
+    public bool IsExpired(DateTime now) => ExpiresAt.HasValue && ExpiresAt.Value < now;
 }
 
 /// <summary>
