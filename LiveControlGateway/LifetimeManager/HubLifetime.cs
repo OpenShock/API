@@ -419,7 +419,8 @@ public sealed class HubLifetime : IAsyncDisposable
         if (commandList.Count == 0) return;
 
         // Only log what actually got written to the hub, a tick lost to a closing connection is not activity
-        if (!await HubController.SendControl(commandList)) return;
+        var controlSent = await HubController.SendControl(commandList);
+        if (!controlSent) return;
 
         var tickMs = (long)_waitBetweenTicks.TotalMilliseconds;
         foreach (var (state, frame) in emittingFrames)
@@ -495,10 +496,7 @@ public sealed class HubLifetime : IAsyncDisposable
     {
         if (!_shockerStates.TryGetValue(shocker, out var state)) return new NotFound();
         if (state.ExclusiveUntil > DateTimeOffset.UtcNow)
-            return new ShockerExclusive
-            {
-                Until = state.ExclusiveUntil
-            };
+            return new ShockerExclusive(state.ExclusiveUntil);
 
         state.LastFrame = new LiveFrame(type, intensity, controller, CalculateActiveUntil(tps));
         return new Success();

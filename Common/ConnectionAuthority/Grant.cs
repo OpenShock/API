@@ -55,7 +55,7 @@ public sealed class TokenGrant
     public bool GrantsTheSameAs(TokenGrant other) =>
         Paused == other.Paused &&
         Permissions.SequenceEqual(other.Permissions) &&
-        Limits.Equals(other.Limits);
+        Limits == other.Limits;
 }
 
 /// <summary>

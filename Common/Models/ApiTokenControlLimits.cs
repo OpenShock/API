@@ -6,7 +6,7 @@ namespace OpenShock.Common.Models;
 /// <summary>
 /// The shocker-control scoping carried by an API token, resolved at control time.
 /// </summary>
-public readonly struct ApiTokenControlLimits
+public readonly struct ApiTokenControlLimits : IEquatable<ApiTokenControlLimits>
 {
     public required byte IntensityMin { get; init; }
     public required byte IntensityMax { get; init; }
@@ -25,6 +25,22 @@ public readonly struct ApiTokenControlLimits
         DurationMax = token.ShockerControlDurationMax,
         DurationMode = token.ShockerControlDurationMode
     };
+
+    public bool Equals(ApiTokenControlLimits other) =>
+        IntensityMin == other.IntensityMin &&
+        IntensityMax == other.IntensityMax &&
+        IntensityMode == other.IntensityMode &&
+        DurationMin == other.DurationMin &&
+        DurationMax == other.DurationMax &&
+        DurationMode == other.DurationMode;
+
+    public override bool Equals(object? obj) => obj is ApiTokenControlLimits other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(IntensityMin, IntensityMax, IntensityMode, DurationMin, DurationMax, DurationMode);
+
+    public static bool operator ==(ApiTokenControlLimits left, ApiTokenControlLimits right) => left.Equals(right);
+
+    public static bool operator !=(ApiTokenControlLimits left, ApiTokenControlLimits right) => !left.Equals(right);
 
     /// <summary>
     /// Applies the token's intensity scoping to an incoming control intensity (input range 0-100).

@@ -109,7 +109,12 @@ public sealed partial class PublicController
 
         if (publicShare is null) return Problem(PublicShareError.PublicShareNotFound);
 
-        var passwordRequired = publicShare.HasPassword && !await IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
+        var passwordRequired = false;
+        if (publicShare.HasPassword)
+        {
+            var unlocked = await IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
+            passwordRequired = !unlocked;
+        }
 
         var final = new PublicShareResponse
         {

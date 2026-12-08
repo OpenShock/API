@@ -184,7 +184,8 @@ public sealed class HubLifetimeManager
         else
         {
             _logger.LogTrace("Initializing hub lifetime [{HubId}]", hubController.Id);
-            if (!await hubLifetime.InitAsync(cancellationToken))
+            var initialized = await hubLifetime.InitAsync(cancellationToken);
+            if (!initialized)
             {
                 // If we fail to initialize, the hub must be removed
                 await RemoveDeviceConnection(hubController); // Here be dragons?
@@ -398,7 +399,7 @@ public sealed class HubLifetimeManager
 /// <summary>
 /// Union case
 /// </summary>
-public readonly record struct ShockerExclusive(DateTimeOffset Until);
+public sealed record ShockerExclusive(DateTimeOffset Until);
 
 /// <summary>
 /// This hub is too outdated to use this command

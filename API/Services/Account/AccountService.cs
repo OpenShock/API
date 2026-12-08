@@ -285,7 +285,8 @@ public sealed class AccountService : IAccountService
             return new AccountIsOAuthOnly();
         }
 
-        if (!await CheckPassword(password, user))
+        var passwordMatches = await CheckPassword(password, user);
+        if (!passwordMatches)
         {
             return new NotFound();
         }
@@ -496,7 +497,8 @@ public sealed class AccountService : IAccountService
 
         // The availability check above ran without the name locked, so a signup may have taken it since.
         // With it locked the answer holds until this transaction ends, and a signup cannot slip in between.
-        if (!await _signups.TryLockUsernameAsync(username, cancellationToken)
+        var usernameLocked = await _signups.TryLockUsernameAsync(username, cancellationToken);
+        if (!usernameLocked
             || await _signups.IsUsernameReservedAsync(username, cancellationToken))
         {
             return new UsernameTaken();

@@ -357,7 +357,8 @@ public sealed class SignupService : ISignupService
     /// </summary>
     private async Task<string?> FindConflictAsync(string email, string username, CancellationToken cancellationToken)
     {
-        if (!await TryLockUsernameAsync(username, cancellationToken))
+        var usernameLocked = await TryLockUsernameAsync(username, cancellationToken);
+        if (!usernameLocked)
             return "the username is being taken right now";
 
         if (await IsUsernameReservedAsync(username, cancellationToken))
@@ -422,7 +423,8 @@ public sealed class SignupService : ISignupService
     /// <param name="cancellationToken"></param>
     private async Task<bool> IsActivationEmailCapReachedAsync(string email, CancellationToken cancellationToken)
     {
-        if (!await _db.Database.TryLockForTransactionAsync(ActivationEmailLockName(email), cancellationToken))
+        var locked = await _db.Database.TryLockForTransactionAsync(ActivationEmailLockName(email), cancellationToken);
+        if (!locked)
             return true;
 
         return await CountActivationEmailsToAddressAsync(email, cancellationToken) >= SignupConstants.MaxActivationEmailsPerWindow;

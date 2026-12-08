@@ -116,7 +116,8 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             return;
 
         if (_hubLifetime is null) return;
-        if (!await _hubLifetime.RemoveLiveControlClient(this))
+        var removed = await _hubLifetime.RemoveLiveControlClient(this);
+        if (!removed)
         {
             _logger.LogError("Failed to remove live control client from hub lifetime {HubId} {CurrentUserId}", HubId,
                 _currentUser.Id);

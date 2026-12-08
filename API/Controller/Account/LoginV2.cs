@@ -45,7 +45,8 @@ public sealed partial class AccountController
 
         // Checked before the password is: with Turnstile and rate limits lifted, an automation token must not
         // be usable to guess passwords of privileged accounts.
-        if (!await automationTokens.CanUseForLoginAsync(body.UsernameOrEmail, cancellationToken))
+        var allowedForLogin = await automationTokens.CanUseForLoginAsync(body.UsernameOrEmail, cancellationToken);
+        if (!allowedForLogin)
             return Problem(AutomationTokenError.NotAllowedForAccount);
 
         var getAccountResult = await _accountService.GetAccountByCredentialsAsync(body.UsernameOrEmail, body.Password, cancellationToken);
@@ -61,7 +62,8 @@ public sealed partial class AccountController
 
         async Task<IActionResult> CompleteLoginAsync(User account, string domain)
         {
-            if (!await automationTokens.TryRecordUseAsync(account.Id, AutomationTokenFlow.Login, cancellationToken))
+            var useRecorded = await automationTokens.TryRecordUseAsync(account.Id, AutomationTokenFlow.Login, cancellationToken);
+            if (!useRecorded)
                 return Problem(AutomationTokenError.NotAllowedForAccount);
 
             // The password was checked against the account as it was read; if it was replaced since, this
