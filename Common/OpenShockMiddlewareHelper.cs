@@ -336,26 +336,29 @@ public static class OpenShockMiddlewareHelper
         // Hosts built without AddOpenShockDB (the test database fixture) have no runtime contexts to reload
         if (services.GetService<IDbContextFactory<TContext>>() is null) return;
 
-        var startupWait = TimeSpan.FromSeconds(30);
-        var waitStart = Stopwatch.GetTimestamp();
+        // Bounds the whole startup attempt, queries included: a stalled replica (e.g. Command Timeout=0) must not
+        // block startup, it falls through to the background retry like any other replica that has not caught up
         Exception? lastError = null;
-        while (true)
+        using (var startupBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
         {
-            try
+            while (true)
             {
-                if (await TryReloadTypeCatalogAsync<TContext>(services, waitForMigration, CancellationToken.None))
+                try
                 {
-                    logger.LogInformation("Reloaded Npgsql type catalog of {Context}", typeof(TContext).Name);
-                    return;
+                    if (await TryReloadTypeCatalogAsync<TContext>(services, waitForMigration, startupBudget.Token))
+                    {
+                        logger.LogInformation("Reloaded Npgsql type catalog of {Context}", typeof(TContext).Name);
+                        return;
+                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                lastError = ex;
-            }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
 
-            if (Stopwatch.GetElapsedTime(waitStart) >= startupWait) break;
-            await Task.Delay(TimeSpan.FromMilliseconds(250));
+                if (startupBudget.IsCancellationRequested) break;
+                await Task.Delay(TimeSpan.FromMilliseconds(250));
+            }
         }
 
         logger.LogWarning(lastError,
