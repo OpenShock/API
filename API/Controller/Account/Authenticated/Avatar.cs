@@ -25,8 +25,8 @@ public sealed partial class AuthenticatedAccountController
     private const int AvatarUploadMultipartOverhead = 64 * 1024;
 
     /// <summary>
-    /// Upload an image to be shown as the current user's avatar, in place of the OpenShock icon, their
-    /// Gravatar or the avatar they had
+    /// Upload an image to be shown as the current user's avatar, in place of their Gravatar, the
+    /// OpenShock icon or the avatar they had
     /// </summary>
     /// <remarks>
     /// Takes a PNG, JPEG, GIF or WebP image. It is cropped to a centered square, scaled down to at most
@@ -89,8 +89,8 @@ public sealed partial class AuthenticatedAccountController
     }
 
     /// <summary>
-    /// Remove the current user's avatar, which shows the OpenShock icon again, or their Gravatar if they
-    /// turned that on
+    /// Remove the current user's avatar, which shows their Gravatar again, or the OpenShock icon if they
+    /// turned Gravatar off
     /// </summary>
     /// <param name="avatarService"></param>
     /// <param name="cancellationToken"></param>
@@ -112,7 +112,7 @@ public sealed partial class AuthenticatedAccountController
 
     /// <summary>
     /// Choose whether the current user's Gravatar is shown while they have no avatar of their own, instead
-    /// of the OpenShock icon. It is not unless they turn it on
+    /// of the OpenShock icon. It is unless they turn it off
     /// </summary>
     /// <remarks>
     /// The choice is kept on an instance that has Gravatar turned off, where it has no effect.
@@ -122,6 +122,7 @@ public sealed partial class AuthenticatedAccountController
     /// <param name="cancellationToken"></param>
     /// <response code="200">The choice was saved</response>
     [HttpPut("gravatar")]
+    [TrustedOrigin]
     [ApiVersion(1)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<AvatarResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]

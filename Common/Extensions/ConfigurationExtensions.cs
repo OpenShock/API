@@ -147,11 +147,20 @@ public static class ConfigurationExtensions
         {
             if (!publicBaseUrl.IsAbsoluteUri || (publicBaseUrl.Scheme != Uri.UriSchemeHttp && publicBaseUrl.Scheme != Uri.UriSchemeHttps))
                 throw new InvalidOperationException($"Avatars PublicBaseUrl must be an absolute http or https URL ({AvatarOptions.SectionName}:PublicBaseUrl).");
+
+            // Object keys are appended to its path, which a query or fragment would swallow.
+            if (publicBaseUrl.Query.Length > 0 || publicBaseUrl.Fragment.Length > 0)
+                throw new InvalidOperationException($"Avatars PublicBaseUrl must not have a query string or fragment ({AvatarOptions.SectionName}:PublicBaseUrl).");
         }
 
         // The prefix is the start of an object key and of a URL path: "avatars/", or empty for the bucket's root.
         if (options.KeyPrefix.StartsWith('/') || (options.KeyPrefix.Length > 0 && !options.KeyPrefix.EndsWith('/')))
             throw new InvalidOperationException($"Avatars KeyPrefix must be empty or end with a slash, and must not start with one ({AvatarOptions.SectionName}:KeyPrefix).");
+
+        // It goes into URLs as it is. S3 would take more, but "#" or "?" would end the path there, and the
+        // link would no longer be to the object.
+        if (options.KeyPrefix.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')))
+            throw new InvalidOperationException($"Avatars KeyPrefix can only contain letters, digits, '-', '_', '.' and '/' ({AvatarOptions.SectionName}:KeyPrefix).");
 
         if (options.S3 is AvatarS3Options s3)
         {

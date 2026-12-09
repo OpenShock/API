@@ -73,8 +73,7 @@ public sealed class AvatarService : IAvatarService
         }
         catch
         {
-            // Nothing points at the object that was just written.
-            await DeleteObjectAsync(userId, avatarId);
+            await DeleteUnlessUserPointsAtItAsync(userId, avatarId);
             throw;
         }
 
@@ -130,6 +129,27 @@ public sealed class AvatarService : IAvatarService
         await transaction.CommitAsync(cancellationToken);
 
         return new Swapped(current.AvatarId);
+    }
+
+    /// <summary>
+    /// Cleans up the object written for an upload whose database change threw. A commit that throws may
+    /// still have gone through, so the object is deleted only when the user is seen not to point at it.
+    /// When even that cannot be told it stays: the weekly cleanup deletes it if nothing points at it.
+    /// </summary>
+    private async Task DeleteUnlessUserPointsAtItAsync(Guid userId, Guid avatarId)
+    {
+        bool isPointedAt;
+        try
+        {
+            isPointedAt = await _db.Users.AsNoTracking().AnyAsync(x => x.Id == userId && x.AvatarId == avatarId, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Could not tell whether user [{UserId}] points at avatar [{AvatarId}] after a failed upload. The image stays in the bucket until the next cleanup", userId, avatarId);
+            return;
+        }
+
+        if (!isPointedAt) await DeleteObjectAsync(userId, avatarId);
     }
 
     /// <summary>

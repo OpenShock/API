@@ -1,8 +1,8 @@
 namespace OpenShock.Common.Utils;
 
 /// <summary>
-/// The URL of the image shown for a user: the avatar they uploaded, or while they have none the OpenShock
-/// icon, or their Gravatar if they asked for that and the instance allows it.
+/// The URL of the image shown for a user: the avatar they uploaded, or while they have none their
+/// Gravatar, or the OpenShock icon if they or the instance turned Gravatar off.
 /// </summary>
 /// <remarks>
 /// Where avatars are served from, and whether Gravatar is used, is the same for a whole process and is set once while the host starts
@@ -18,7 +18,7 @@ public static class UserImageUrls
     /// <summary>
     /// Sets where avatars are served from and whether Gravatar is used at all. A host that never calls this
     /// links to no avatars, as does one that calls it with <paramref name="publicBaseUrl"/> null: every user
-    /// is then shown the OpenShock icon, or their Gravatar if they asked for that.
+    /// is then shown their Gravatar, or the OpenShock icon if they turned Gravatar off.
     /// </summary>
     public static void Configure(Uri? publicBaseUrl, string keyPrefix, bool gravatarEnabled = true)
     {

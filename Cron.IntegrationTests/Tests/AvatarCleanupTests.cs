@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Options;
 using OpenShock.Cron.IntegrationTests.Helpers;
 using OpenShock.Cron.Jobs;
 
@@ -63,6 +64,23 @@ public sealed class AvatarCleanupTests
 
         await Assert.That(deleted).IsEqualTo(0);
         await Assert.That(storage.Keys.Count).IsEqualTo(30);
+    }
+
+    [Test]
+    public async Task DeleteOrphanedAvatars_WhenMostOfTheBucketIsOrphaned_AndThatIsAllowed_DeletesThem()
+    {
+        // A backlog an operator checked to be real, and one avatar that is in use
+        var storage = new FakeAvatarStorage();
+        var user = await CreateUser(avatarId: Guid.CreateVersion7());
+        var current = storage.Add(user.Id, user.AvatarId!.Value, Old);
+        for (var i = 0; i < 30; i++) storage.Add(Guid.CreateVersion7(), Guid.CreateVersion7(), Old);
+
+        await using var scope = Factory.Services.CreateAsyncScope();
+        var job = ActivatorUtilities.CreateInstance<DeleteOrphanedAvatarsJob>(scope.ServiceProvider, storage, new AvatarOptions { AllowMassOrphanDeletion = true });
+        var deleted = await job.Execute();
+
+        await Assert.That(deleted).IsEqualTo(30);
+        await Assert.That(storage.Keys).IsEquivalentTo([current]);
     }
 
     [Test]

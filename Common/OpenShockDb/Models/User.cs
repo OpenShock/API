@@ -33,16 +33,16 @@ public sealed class User
 
     /// <summary>
     /// Names the image the user uploaded as their avatar, null while they have none and the OpenShock
-    /// icon or their Gravatar is shown. Every upload gets a new id, so the image behind a URL never changes and can be cached forever.
+    /// icon or their Gravatar is shown instead. Every upload gets a new id, so the image behind a URL never changes and can be cached forever.
     /// See <see cref="OpenShock.Common.Utils.UserImageUrls"/>.
     /// </summary>
     public Guid? AvatarId { get; set; }
 
     /// <summary>
-    /// Whether the user's Gravatar is shown while they have no avatar of their own, which they have to ask
-    /// for. When not, or when the instance has Gravatar turned off, they are shown the OpenShock icon.
+    /// Whether the user's Gravatar is shown while they have no avatar of their own, which it is until they
+    /// turn it off. When not, or when the instance has Gravatar turned off, they are shown the OpenShock icon.
     /// </summary>
-    public bool UseGravatar { get; set; }
+    public bool UseGravatar { get; set; } = true;
 
     // Navigations
     public UserDeactivation? UserDeactivation { get; set; }

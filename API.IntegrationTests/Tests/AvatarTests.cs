@@ -43,7 +43,7 @@ public sealed class AvatarTests
 
         var before = await GetSelf(client);
         await Assert.That(before.GetProperty("hasAvatar").GetBoolean()).IsFalse();
-        await Assert.That(before.GetProperty("image").GetString()).IsEqualTo(OpenShockIcon);
+        await Assert.That(before.GetProperty("image").GetString()).StartsWith(GravatarPrefix);
 
         var response = await Upload(client, TestImages.Png(600, 300));
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -262,7 +262,7 @@ public sealed class AvatarTests
     }
 
     [Test]
-    public async Task Remove_ShowsTheIconAgain_AndDeletesTheObject()
+    public async Task Remove_ShowsTheGravatarAgain_AndDeletesTheObject()
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("avrem"), UniqueNames.Email("avrem"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
@@ -271,42 +271,42 @@ public sealed class AvatarTests
         var response = await client.DeleteAsync("/1/account/avatar");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That((await ReadImage(response)).AbsoluteUri).IsEqualTo(OpenShockIcon);
+        await Assert.That((await ReadImage(response)).AbsoluteUri).StartsWith(GravatarPrefix);
         await Assert.That(Storage.Get(image)).IsNull();
 
         var self = await GetSelf(client);
         await Assert.That(self.GetProperty("hasAvatar").GetBoolean()).IsFalse();
-        await Assert.That(self.GetProperty("image").GetString()).IsEqualTo(OpenShockIcon);
+        await Assert.That(self.GetProperty("image").GetString()).StartsWith(GravatarPrefix);
 
         // Removing what is not there is fine
         await Assert.That((await client.DeleteAsync("/1/account/avatar")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]
-    public async Task Gravatar_IsOffUntilTheUserTurnsItOn_AndAnAvatarStillWins()
+    public async Task Gravatar_IsOnUntilTheUserTurnsItOff_AndAnAvatarStillWins()
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("avgrav"), UniqueNames.Email("avgrav"), Password);
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
 
         var before = await GetSelf(client);
-        await Assert.That(before.GetProperty("useGravatar").GetBoolean()).IsFalse();
-        await Assert.That(before.GetProperty("image").GetString()).IsEqualTo(OpenShockIcon);
-
-        var on = await client.PutAsync("/1/account/gravatar", TestHelper.JsonContent(new { enabled = true }));
-        await Assert.That((await ReadImage(on)).AbsoluteUri).StartsWith(GravatarPrefix);
-
-        var self = await GetSelf(client);
-        await Assert.That(self.GetProperty("useGravatar").GetBoolean()).IsTrue();
-        await Assert.That(self.GetProperty("image").GetString()).StartsWith(GravatarPrefix);
-
-        // An uploaded avatar is shown either way, and removing it shows the Gravatar again
-        var avatar = await ReadImage(await Upload(client, TestImages.Png(64, 64)));
-        await Assert.That((await GetSelf(client)).GetProperty("image").GetString()).IsEqualTo(avatar.AbsoluteUri);
-        await Assert.That((await ReadImage(await client.DeleteAsync("/1/account/avatar"))).AbsoluteUri).StartsWith(GravatarPrefix);
+        await Assert.That(before.GetProperty("useGravatar").GetBoolean()).IsTrue();
+        await Assert.That(before.GetProperty("image").GetString()).StartsWith(GravatarPrefix);
 
         var off = await client.PutAsync("/1/account/gravatar", TestHelper.JsonContent(new { enabled = false }));
         await Assert.That((await ReadImage(off)).AbsoluteUri).IsEqualTo(OpenShockIcon);
-        await Assert.That((await GetSelf(client)).GetProperty("useGravatar").GetBoolean()).IsFalse();
+
+        var self = await GetSelf(client);
+        await Assert.That(self.GetProperty("useGravatar").GetBoolean()).IsFalse();
+        await Assert.That(self.GetProperty("image").GetString()).IsEqualTo(OpenShockIcon);
+
+        // An uploaded avatar is shown either way, and removing it shows the icon again
+        var avatar = await ReadImage(await Upload(client, TestImages.Png(64, 64)));
+        await Assert.That((await GetSelf(client)).GetProperty("image").GetString()).IsEqualTo(avatar.AbsoluteUri);
+        await Assert.That((await ReadImage(await client.DeleteAsync("/1/account/avatar"))).AbsoluteUri).IsEqualTo(OpenShockIcon);
+
+        var on = await client.PutAsync("/1/account/gravatar", TestHelper.JsonContent(new { enabled = true }));
+        await Assert.That((await ReadImage(on)).AbsoluteUri).StartsWith(GravatarPrefix);
+        await Assert.That((await GetSelf(client)).GetProperty("useGravatar").GetBoolean()).IsTrue();
     }
 
     [Test]

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Options;
 using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Utils;
 using OpenShock.Cron.Attributes;
@@ -20,12 +21,15 @@ public sealed class DeleteOrphanedAvatarsJob
 
     /// <summary>
     /// With at least this many avatars in the bucket, finding more than half of them orphaned is taken as
-    /// this host being pointed at the wrong bucket or the wrong database, and nothing is deleted.
+    /// this host being pointed at the wrong bucket or the wrong database, and nothing is deleted. A backlog
+    /// that large can also be real, after deletions failed for a while: once that is checked,
+    /// <see cref="AvatarOptions.AllowMassOrphanDeletion"/> lets a run through.
     /// </summary>
     private const int MassDeletionGuardMinimum = 20;
 
     private readonly OpenShockContext _db;
     private readonly IAvatarStorage _avatarStorage;
+    private readonly AvatarOptions _options;
     private readonly IHostApplicationLifetime _lifetime;
     private readonly ILogger<DeleteOrphanedAvatarsJob> _logger;
 
@@ -34,12 +38,14 @@ public sealed class DeleteOrphanedAvatarsJob
     /// </summary>
     /// <param name="db"/>
     /// <param name="avatarStorage"/>
+    /// <param name="options"/>
     /// <param name="lifetime">Its stopping token cancels the job when the server shuts down.</param>
     /// <param name="logger"/>
-    public DeleteOrphanedAvatarsJob(OpenShockContext db, IAvatarStorage avatarStorage, IHostApplicationLifetime lifetime, ILogger<DeleteOrphanedAvatarsJob> logger)
+    public DeleteOrphanedAvatarsJob(OpenShockContext db, IAvatarStorage avatarStorage, AvatarOptions options, IHostApplicationLifetime lifetime, ILogger<DeleteOrphanedAvatarsJob> logger)
     {
         _db = db;
         _avatarStorage = avatarStorage;
+        _options = options;
         _lifetime = lifetime;
         _logger = logger;
     }
@@ -77,10 +83,17 @@ public sealed class DeleteOrphanedAvatarsJob
 
         if (avatarCount >= MassDeletionGuardMinimum && orphans.Count > avatarCount / 2)
         {
-            _logger.LogError(
-                "{orphanCount} of the {avatarCount} avatars in the bucket belong to no user. That many is more likely this host pointing at the wrong bucket or database than leftovers, so none were deleted",
-                orphans.Count, avatarCount);
-            return 0;
+            if (!_options.AllowMassOrphanDeletion)
+            {
+                _logger.LogError(
+                    "{orphanCount} of the {avatarCount} avatars in the bucket belong to no user. That many is more likely this host pointing at the wrong bucket or database than leftovers, so none were deleted. If the bucket and the database are the right ones, set {section}:AllowMassOrphanDeletion to true until they are gone",
+                    orphans.Count, avatarCount, AvatarOptions.SectionName);
+                return 0;
+            }
+
+            _logger.LogWarning(
+                "{orphanCount} of the {avatarCount} avatars in the bucket belong to no user, and are deleted because {section}:AllowMassOrphanDeletion is set. Turn it off again afterwards",
+                orphans.Count, avatarCount, AvatarOptions.SectionName);
         }
 
         foreach (var orphan in orphans)

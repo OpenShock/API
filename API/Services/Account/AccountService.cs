@@ -186,13 +186,6 @@ public sealed class AccountService : IAccountService
 
         // TODO: Do more checks?
 
-        // The avatar goes first: once the account is gone nothing says which object was its own. If it
-        // cannot be deleted this throws with the account still there, and the deletion can be repeated.
-        if (user.AvatarId is Guid avatarId)
-        {
-            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId, cancellationToken);
-        }
-
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         _db.Users.Remove(user);
@@ -200,6 +193,12 @@ public sealed class AccountService : IAccountService
         await _db.SaveChangesAsync();
 
         await transaction.CommitAsync();
+
+        // Only once the account is certainly gone: an account that survives a failed deletion keeps its image.
+        if (user.AvatarId is Guid avatarId)
+        {
+            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId);
+        }
 
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
@@ -209,18 +208,30 @@ public sealed class AccountService : IAccountService
         return new Success();
     }
 
-    private async Task DeleteAvatarOfDeletedAccountAsync(Guid userId, Guid avatarId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Deletes the image of an account that no longer exists. The account is gone either way, so not being
+    /// able to is only logged: the weekly cleanup of avatars no user points at deletes it later.
+    /// </summary>
+    private async Task DeleteAvatarOfDeletedAccountAsync(Guid userId, Guid avatarId)
     {
         if (!_avatarStorage.IsConfigured)
         {
             // Avatars were turned off after this one was uploaded. Nothing here can reach the bucket.
             _logger.LogError(
-                "Account [{UserId}] is being deleted and has an avatar, but no avatar storage is configured (OpenShock:Avatars:S3). Its image [{AvatarId}] stays in the bucket",
+                "Account [{UserId}] was deleted and had an avatar, but no avatar storage is configured (OpenShock:Avatars:S3). Its image [{AvatarId}] stays in the bucket",
                 userId, avatarId);
             return;
         }
 
-        await _avatarStorage.DeleteAsync(userId, avatarId, cancellationToken);
+        try
+        {
+            // Not cancelled with the request: the caller leaving must not leave the object behind.
+            await _avatarStorage.DeleteAsync(userId, avatarId, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Failed to delete avatar [{AvatarId}] of deleted account [{UserId}]. The image stays in the bucket until the next cleanup", avatarId, userId);
+        }
     }
 
     /// <inheritdoc />
@@ -256,16 +267,6 @@ public sealed class AccountService : IAccountService
             return new CannotDeletePrivilegedAccount();
         }
 
-        // Past the last point this can be refused at, so only now. Should the commit fail after this, the
-        // accounts are still there, without an avatar until they upload again.
-        foreach (var createdUser in createdUsers)
-        {
-            if (createdUser.AvatarId is Guid avatarId)
-            {
-                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId, cancellationToken);
-            }
-        }
-
         await _auditService.LogAsync(
             executingUserId,
             action: AuditAction.AutomationTokenDeleted,
@@ -273,6 +274,15 @@ public sealed class AccountService : IAccountService
             metadata: new AutomationTokenDeletedMetadata(token.Id, token.Name, userIds.Length));
 
         await transaction.CommitAsync();
+
+        // Only once the accounts are certainly gone: accounts that survive a failed deletion keep their images.
+        foreach (var createdUser in createdUsers)
+        {
+            if (createdUser.AvatarId is Guid avatarId)
+            {
+                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId);
+            }
+        }
 
         // A deleted account's audit log is deleted with it, so this log line is the only lasting record.
         foreach (var userId in userIds)

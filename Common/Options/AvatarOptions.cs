@@ -2,8 +2,8 @@ namespace OpenShock.Common.Options;
 
 /// <summary>
 /// Where the images users upload as their avatar are kept and served from, and what is shown for users
-/// who have none. Optional: without it nobody can upload one, and every user is shown the OpenShock icon,
-/// or their Gravatar if they asked for that.
+/// who have none. Optional: without it nobody can upload one, and every user is shown their Gravatar,
+/// or the OpenShock icon if they turned Gravatar off.
 /// </summary>
 /// <remarks>
 /// Each host reads the part it needs. The API needs all of it. The gateway only builds links, so it needs
@@ -33,11 +33,18 @@ public sealed class AvatarOptions
     public string? ProcessorPath { get; init; }
 
     /// <summary>
-    /// Whether users without an avatar of their own can have their Gravatar shown, which each of them has
-    /// to turn on for themselves. When false nobody's is, and no image is ever loaded from Gravatar: such
+    /// Whether users without an avatar of their own are shown their Gravatar, which each of them can
+    /// turn off for themselves. When false nobody's is, and no image is ever loaded from Gravatar: such
     /// users are shown the OpenShock icon.
     /// </summary>
     public bool GravatarEnabled { get; init; } = true;
+
+    /// <summary>
+    /// Lets the weekly cleanup delete avatars no user points at even when they are more than half of the
+    /// bucket, which it otherwise takes for a wrong bucket or database and refuses. For Cron, and only for
+    /// as long as it takes to clear a backlog that was checked to be real.
+    /// </summary>
+    public bool AllowMassOrphanDeletion { get; init; }
 
     /// <summary>Whether avatars can be linked to, which is all the gateway needs.</summary>
     public bool CanServe => PublicBaseUrl is not null;

@@ -40,30 +40,41 @@ public sealed class DeleteDeactivatedAccounts
         var expired = _db.Users
             .Where(x => x.UserDeactivation != null && x.UserDeactivation.DeleteLater && x.UserDeactivation.CreatedAt <= earliestCreatedAtUtc);
 
-        // The avatars go first: once the account is gone nothing says which objects were its own. If one
-        // cannot be deleted the job fails with the accounts still there, and the next run starts over. A
-        // deactivated account cannot sign in, so none of them gets a new avatar in between.
+        // Noted before the accounts go, as afterwards nothing says which objects were theirs.
         var avatars = await expired
             .Where(x => x.AvatarId != null)
             .Select(x => new { x.Id, AvatarId = x.AvatarId!.Value })
             .ToArrayAsync(cancellationToken);
 
+        // Run the delete query
+        int nDeleted = await expired.ExecuteDeleteAsync(cancellationToken);
+
+        // An account reactivated since the list above was read is still there, and keeps its image.
+        var avatarOwnerIds = avatars.Select(x => x.Id).ToArray();
+        var stillThere = await _db.Users.Where(x => avatarOwnerIds.Contains(x.Id)).Select(x => x.Id).ToArrayAsync(cancellationToken);
+        avatars = avatars.Where(x => !stillThere.Contains(x.Id)).ToArray();
+
         if (avatars.Length > 0 && !_avatarStorage.IsConfigured)
         {
             _logger.LogError(
-                "{avatarCount} of the accounts being deleted have an avatar, but this host has no avatar storage configured (OpenShock:Avatars:S3). Their images stay in the bucket",
+                "{avatarCount} of the deleted accounts had an avatar, but this host has no avatar storage configured (OpenShock:Avatars:S3). Their images stay in the bucket",
                 avatars.Length);
         }
         else
         {
             foreach (var avatar in avatars)
             {
-                await _avatarStorage.DeleteAsync(avatar.Id, avatar.AvatarId, cancellationToken);
+                try
+                {
+                    await _avatarStorage.DeleteAsync(avatar.Id, avatar.AvatarId, cancellationToken);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // The account is gone either way. The weekly cleanup of orphaned avatars deletes it later.
+                    _logger.LogError(e, "Failed to delete avatar {avatarId} of deleted account {userId}", avatar.AvatarId, avatar.Id);
+                }
             }
         }
-
-        // Run the delete query
-        int nDeleted = await expired.ExecuteDeleteAsync(cancellationToken);
 
         _logger.LogInformation("Deleted {deletedCount} deactivated accounts since {earliestCreatedOnUtc}", nDeleted, earliestCreatedAtUtc);
 

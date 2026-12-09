@@ -15,7 +15,7 @@ public interface IAvatarService
     Task<Union8<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Removes the avatar of <paramref name="userId"/>, who is shown the OpenShock icon or their Gravatar
+    /// Removes the avatar of <paramref name="userId"/>, who is shown their Gravatar or the OpenShock icon
     /// again. Succeeds when they had none.
     /// </summary>
     /// <param name="userId"/>

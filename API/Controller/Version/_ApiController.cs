@@ -97,7 +97,7 @@ public sealed partial class VersionController : OpenShockControllerBase
 
         /// <summary>
         /// False when the instance shows nobody's Gravatar. Users without an avatar are then shown the
-        /// OpenShock icon even if they asked for their Gravatar.
+        /// OpenShock icon, whatever they chose for themselves.
         /// </summary>
         public required bool IsGravatarEnabled { get; init; }
 

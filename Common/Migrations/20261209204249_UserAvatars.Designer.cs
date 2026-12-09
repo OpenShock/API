@@ -14,8 +14,8 @@ using OpenShock.Common.OpenShockDb;
 namespace OpenShock.Common.Migrations;
 
 [DbContext(typeof(MigrationOpenShockContext))]
-[Migration("20261209201424_UserAvatars")]
-partial class _20261209201424_UserAvatars
+[Migration("20261209204249_UserAvatars")]
+partial class _20261209204249_UserAvatars
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -1171,7 +1171,9 @@ partial class _20261209201424_UserAvatars
                     .HasDefaultValueSql("gen_random_uuid()");
 
                 b.Property<bool>("UseGravatar")
+                    .ValueGeneratedOnAdd()
                     .HasColumnType("boolean")
+                    .HasDefaultValue(true)
                     .HasColumnName("use_gravatar");
 
                 b.HasKey("Id")

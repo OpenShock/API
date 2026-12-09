@@ -165,8 +165,9 @@ fn process(input: &[u8], options: &Options) -> Result<Vec<u8>, Failure> {
             process_frames(decoder.into_frames(), options)
         }
         Some(ImageFormat::Png) => {
-            let mut decoder = PngDecoder::new(Cursor::new(input)).map_err(decode_failure)?;
-            decoder.set_limits(limits).map_err(decode_failure)?;
+            // With the limits from the start, not set afterwards: reading the header already inflates
+            // chunks such as an ICC profile, and only a decoder built with them caps that.
+            let decoder = PngDecoder::with_limits(Cursor::new(input), limits).map_err(decode_failure)?;
             if decoder.is_apng().map_err(decode_failure)? {
                 process_frames(decoder.apng().map_err(decode_failure)?.into_frames(), options)
             } else {
