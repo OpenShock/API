@@ -8,6 +8,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Results;
 using OpenShock.Common.Services.Audit;
+using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
@@ -26,6 +27,7 @@ public sealed class AccountService : IAccountService
     private readonly ISessionService _sessionService;
     private readonly IAuditService _auditService;
     private readonly ISignupService _signups;
+    private readonly IAvatarStorage _avatarStorage;
     private readonly ILogger<AccountService> _logger;
 
     /// <summary>
@@ -36,9 +38,11 @@ public sealed class AccountService : IAccountService
     /// <param name="sessionService"></param>
     /// <param name="auditService"></param>
     /// <param name="signups">Signups that are not accounts yet: their credentials and the usernames they hold.</param>
+    /// <param name="avatarStorage">The avatar of a deleted account is deleted from it.</param>
     /// <param name="logger"></param>
-    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, ILogger<AccountService> logger)
+    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, IAvatarStorage avatarStorage, ILogger<AccountService> logger)
     {
+        _avatarStorage = avatarStorage;
         _db = db;
         _redisPubService = redisPubService;
         _sessionService = sessionService;
@@ -182,6 +186,13 @@ public sealed class AccountService : IAccountService
 
         // TODO: Do more checks?
 
+        // The avatar goes first: once the account is gone nothing says which object was its own. If it
+        // cannot be deleted this throws with the account still there, and the deletion can be repeated.
+        if (user.AvatarId is Guid avatarId)
+        {
+            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId, cancellationToken);
+        }
+
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         _db.Users.Remove(user);
@@ -198,6 +209,20 @@ public sealed class AccountService : IAccountService
         return new Success();
     }
 
+    private async Task DeleteAvatarOfDeletedAccountAsync(Guid userId, Guid avatarId, CancellationToken cancellationToken)
+    {
+        if (!_avatarStorage.IsConfigured)
+        {
+            // Avatars were turned off after this one was uploaded. Nothing here can reach the bucket.
+            _logger.LogError(
+                "Account [{UserId}] is being deleted and has an avatar, but no avatar storage is configured (OpenShock:Avatars:S3). Its image [{AvatarId}] stays in the bucket",
+                userId, avatarId);
+            return;
+        }
+
+        await _avatarStorage.DeleteAsync(userId, avatarId, cancellationToken);
+    }
+
     /// <inheritdoc />
     public async Task<Union3<Success, CannotDeletePrivilegedAccount, NotFound>> DeleteAutomationTokenWithAccountsAsync(Guid executingUserId, Guid automationTokenId, CancellationToken cancellationToken = default)
     {
@@ -208,7 +233,7 @@ public sealed class AccountService : IAccountService
 
         var createdUsers = await _db.Users
             .Where(u => u.CreatedByAutomationTokenId == automationTokenId)
-            .Select(u => new { u.Id, u.Roles })
+            .Select(u => new { u.Id, u.Roles, u.AvatarId })
             .ToListAsync(cancellationToken);
 
         if (createdUsers.Any(u => PrivilegedRoles.Any(u.Roles))) return new CannotDeletePrivilegedAccount();
@@ -229,6 +254,16 @@ public sealed class AccountService : IAccountService
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
         {
             return new CannotDeletePrivilegedAccount();
+        }
+
+        // Past the last point this can be refused at, so only now. Should the commit fail after this, the
+        // accounts are still there, without an avatar until they upload again.
+        foreach (var createdUser in createdUsers)
+        {
+            if (createdUser.AvatarId is Guid avatarId)
+            {
+                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId, cancellationToken);
+            }
         }
 
         await _auditService.LogAsync(

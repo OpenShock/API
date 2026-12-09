@@ -78,6 +78,42 @@ When Turnstile enable is set to `true`, the following environment variable is re
 | `OPENSHOCK__TURNSTILE__SITEKEY`   | x        |               |                         |
 | `OPENSHOCK__TURNSTILE__SECRETKEY` | x        |               |                         |
 
+## Avatars
+
+Optional. Without it nobody can upload an avatar. With it, users can upload an image, which is stored in a bucket of
+any S3-compatible service ([Cloudflare R2](https://developers.cloudflare.com/r2/), MinIO, Amazon S3, ...) and loaded by
+browsers straight from `PUBLICBASEURL`.
+
+A user without an avatar is shown the OpenShock icon, or their [Gravatar](https://gravatar.com/) if they turned that
+on in their account. Set `GRAVATARENABLED` to `false` to show nobody's Gravatar, whatever they chose.
+
+| Variable                                  | Required | Default value | Allowed / Example value                          |
+|-------------------------------------------|----------|---------------|--------------------------------------------------|
+| `OPENSHOCK__AVATARS__PUBLICBASEURL`       | x        |               | `https://cdn.my-openshock-instance.net`          |
+| `OPENSHOCK__AVATARS__KEYPREFIX`           |          | `avatars/`    | Empty, or ending in `/`                          |
+| `OPENSHOCK__AVATARS__S3__SERVICEURL`      | x        |               | `https://ACCOUNT_ID.r2.cloudflarestorage.com`    |
+| `OPENSHOCK__AVATARS__S3__BUCKET`          | x        |               | `openshock`                                      |
+| `OPENSHOCK__AVATARS__S3__ACCESSKEYID`     | x        |               |                                                  |
+| `OPENSHOCK__AVATARS__S3__SECRETACCESSKEY` | x        |               |                                                  |
+| `OPENSHOCK__AVATARS__S3__REGION`          |          | `auto`        | `auto` (R2), `us-east-1` (MinIO)                 |
+| `OPENSHOCK__AVATARS__S3__FORCEPATHSTYLE`  |          | `false`       | `true` for MinIO                                 |
+| `OPENSHOCK__AVATARS__PROCESSORPATH`       |          | Next to the API | Path of the avatar processor executable        |
+| `OPENSHOCK__AVATARS__GRAVATARENABLED`     |          | `true`        | `true`, `false`                                  |
+
+The first five are only required to take uploads. `GRAVATARENABLED` can be set on its own.
+
+- An avatar's URL is `PUBLICBASEURL` followed by its object key (`avatars/<user id>/<avatar id>`, no file extension), so
+  `PUBLICBASEURL` must serve the bucket's objects publicly: a custom domain or CDN in front of the bucket. The API only
+  ever writes and deletes objects, the access key needs no more than that. An avatar is a WebP, animated if the upload was,
+  and the object's `Content-Type` is what says so, so whatever serves the bucket must pass that on.
+- The **API** needs all of these. The **gateway** only links to avatars and needs `PUBLICBASEURL` and `GRAVATARENABLED`
+  (and `KEYPREFIX`, if changed); without `PUBLICBASEURL` it does not link to the avatars users have. **Cron** deletes the avatars of the
+  accounts it deletes, and once a week deletes whatever in the bucket no user points at anymore. It needs the same
+  variables as the API, apart from `PROCESSORPATH`.
+- Uploads are decoded and re-encoded by a separate program, the avatar processor ([AvatarProcessor/](AvatarProcessor)),
+  so that this does not happen inside the API. The container image includes it. When building from source it is built
+  together with the API if `cargo` is installed.
+
 ## EMail
 
 ### MAILJET

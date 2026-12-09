@@ -8,6 +8,18 @@ public sealed class UserSelfResponse
     public required string Name { get; init; }
     public required string Email { get; init; }
     public required Uri Image { get; init; }
+
+    /// <summary>
+    /// Whether <see cref="Image"/> is an avatar the user uploaded, which they can remove, rather than the OpenShock icon or their Gravatar.
+    /// </summary>
+    public required bool HasAvatar { get; init; }
+
+    /// <summary>
+    /// Whether the user's Gravatar is shown while they have no avatar, instead of the OpenShock icon. Off
+    /// unless they turned it on. Has no effect on an instance that has Gravatar turned off, see
+    /// <c>isGravatarEnabled</c> of the backend info.
+    /// </summary>
+    public required bool UseGravatar { get; init; }
     public required List<RoleType> Roles { get; init; }
     public required bool HasPassword { get; init; }
 }

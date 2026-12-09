@@ -636,6 +636,10 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasColumnName("activated_at");
             entity.Property(e => e.CreatedByAutomationTokenId)
                 .HasColumnName("created_by_automation_token_id");
+            entity.Property(e => e.AvatarId)
+                .HasColumnName("avatar_id");
+            entity.Property(e => e.UseGravatar)
+                .HasColumnName("use_gravatar");
 
             entity.HasIndex(e => e.CreatedByAutomationTokenId);
 

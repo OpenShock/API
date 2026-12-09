@@ -66,6 +66,22 @@ public static class RateLimitPartitions
             });
     }
 
+    /// <summary>Avatar upload limiter: a handful per user every ten minutes.</summary>
+    public static RateLimitPartition<string> AvatarUpload(HttpContext context)
+    {
+        if (TryBypass(context) is RateLimitPartition<string> bypassPartition) return bypassPartition;
+
+        // The endpoint is behind authentication, so there is a user. The address is only a fallback.
+        var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var partition = string.IsNullOrEmpty(userId) ? $"avatar-upload-ip-{context.GetRemoteIP()}" : $"avatar-upload-user-{userId}";
+
+        return RateLimitPartition.GetFixedWindowLimiter(partition, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 5,
+            Window = TimeSpan.FromMinutes(10)
+        });
+    }
+
     /// <summary>Authentication endpoints limiter: a small fixed window per IP.</summary>
     public static RateLimitPartition<string> Auth(HttpContext context)
     {

@@ -48,7 +48,8 @@ public sealed partial class VersionController : OpenShockControllerBase
         [FromServices] IAuthenticationSchemeProvider schemeProvider,
         [FromServices] FrontendOptions frontendOptions,
         [FromServices] TurnstileOptions turnstileOptions,
-        [FromServices] MailOptions mailOptions
+        [FromServices] MailOptions mailOptions,
+        [FromServices] AvatarOptions avatarOptions
         )
     {
         var providers = await schemeProvider.GetAllOAuthSchemesAsync();
@@ -64,6 +65,8 @@ public sealed partial class VersionController : OpenShockControllerBase
                 TurnstileSiteKey = turnstileOptions.SiteKey,
                 OAuthProviders = providers,
                 IsMailEnabled = mailOptions.IsEnabled,
+                IsAvatarUploadEnabled = avatarOptions.CanStore,
+                IsGravatarEnabled = avatarOptions.GravatarEnabled,
                 IsUserAuthenticated = User.HasOpenShockUserIdentity()
             },
             "OpenShock"
@@ -86,6 +89,17 @@ public sealed partial class VersionController : OpenShockControllerBase
         /// change) can complete.
         /// </summary>
         public required bool IsMailEnabled { get; init; }
+
+        /// <summary>
+        /// False when the instance has nowhere to keep avatars. Uploading one is then refused.
+        /// </summary>
+        public required bool IsAvatarUploadEnabled { get; init; }
+
+        /// <summary>
+        /// False when the instance shows nobody's Gravatar. Users without an avatar are then shown the
+        /// OpenShock icon even if they asked for their Gravatar.
+        /// </summary>
+        public required bool IsGravatarEnabled { get; init; }
 
         public required bool IsUserAuthenticated { get; init; }
     }

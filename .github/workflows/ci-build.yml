@@ -39,6 +39,12 @@ jobs:
         with:
           dotnet-version: '${{ env.DOTNET_VERSION }}'
 
+      # The API build below builds the processor as well (cargo is preinstalled on the runner), and
+      # its integration tests upload avatars through it.
+      - name: Test avatar processor
+        working-directory: AvatarProcessor
+        run: cargo test --release --locked
+
       - name: Run tests
         run: |
           set -euo pipefail

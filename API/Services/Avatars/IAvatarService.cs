@@ -1,0 +1,33 @@
+using OpenShock.Common.Results;
+
+namespace OpenShock.API.Services.Avatars;
+
+/// <summary>The image a user uploaded to be shown for them.</summary>
+public interface IAvatarService
+{
+    /// <summary>
+    /// Makes <paramref name="image"/> the avatar of <paramref name="userId"/>, in place of any they had.
+    /// </summary>
+    /// <returns>
+    /// The new avatar, that this instance takes no avatars, what is wrong with the image, or that there is
+    /// no such user.
+    /// </returns>
+    Task<Union7<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes the avatar of <paramref name="userId"/>, who is shown the OpenShock icon or their Gravatar
+    /// again. Succeeds when they had none.
+    /// </summary>
+    /// <param name="userId"/>
+    /// <param name="actorId">Who removes it: the user themselves, or a moderator.</param>
+    /// <param name="reason">Why, when a moderator removes it. Goes into the user's audit log.</param>
+    /// <param name="cancellationToken"/>
+    Task<SuccessOrNotFound> RemoveAvatarAsync(Guid userId, Guid actorId, string? reason = null, CancellationToken cancellationToken = default);
+}
+
+public sealed class AvatarSet(Uri imageUrl)
+{
+    public Uri ImageUrl { get; } = imageUrl;
+}
+
+public sealed class AvatarsDisabled;

@@ -3,6 +3,12 @@
 public static class Duration
 {
     public static readonly TimeSpan AuditRetentionTime = TimeSpan.FromDays(90);
+
+    /// <summary>
+    /// How long an object in the avatar bucket is left alone before it can count as orphaned. An upload
+    /// writes the object first and points the user at it after, so a new object belongs to nobody for a moment.
+    /// </summary>
+    public static readonly TimeSpan AvatarOrphanGracePeriod = TimeSpan.FromDays(1);
     public static readonly TimeSpan ShockerControlLogRetentionTime = TimeSpan.FromDays(365);
     
     public static readonly TimeSpan PasswordResetRequestLifetime = TimeSpan.FromHours(1);

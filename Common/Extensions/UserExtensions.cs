@@ -5,7 +5,7 @@ namespace OpenShock.Common.Extensions;
 
 public static class UserExtensions
 {
-    public static Uri GetImageUrl(this User user) => GravatarUtils.GetUserImageUrl(user.Email);
+    public static Uri GetImageUrl(this User user) => UserImageUrls.GetUserImageUrl(user.Id, user.Email, user.AvatarId, user.UseGravatar);
 
     public static bool IsUser(this User user, Guid otherUserId)
     {
