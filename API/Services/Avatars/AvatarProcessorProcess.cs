@@ -51,7 +51,20 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
     /// How long an upload waits its turn before it is turned away. Every one that waits holds its image in
     /// memory, so a burst of uploads is told to come back instead of piling up.
     /// </summary>
-    public static readonly TimeSpan MaxWaitForTurn = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxWaitForTurn = TimeSpan.FromSeconds(5);
+
+    /// <summary>What an upload that was turned away is told to wait, at least and at most.</summary>
+    private static readonly TimeSpan MinRetryAfter = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxRetryAfter = Timeout;
+
+    /// <summary>Uploads waiting their turn right now.</summary>
+    private int _waiting;
+
+    /// <summary>
+    /// How long a run takes, in milliseconds, leaning towards the latest ones. Starts at what a large still
+    /// image takes. Read and written without a lock: it is an estimate, and a lost update changes little.
+    /// </summary>
+    private long _averageRunMilliseconds = 500;
 
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrency, MaxConcurrency);
     private readonly ILogger<AvatarProcessorProcess> _logger;
@@ -77,9 +90,24 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
     {
         if (image.Length > ApiHardLimits.AvatarUploadMaxBytes) return new ImageTooLarge();
 
-        var isTurn = await _concurrency.WaitAsync(MaxWaitForTurn, cancellationToken);
-        if (!isTurn) return new AvatarProcessorBusy();
+        bool isTurn;
+        Interlocked.Increment(ref _waiting);
+        try
+        {
+            isTurn = await _concurrency.WaitAsync(MaxWaitForTurn, cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _waiting);
+        }
 
+        if (!isTurn)
+        {
+            var averageRun = TimeSpan.FromMilliseconds(Interlocked.Read(ref _averageRunMilliseconds));
+            return new AvatarProcessorBusy(EstimateRetryAfter(Volatile.Read(ref _waiting), averageRun));
+        }
+
+        var started = Stopwatch.GetTimestamp();
         try
         {
             return await RunAsync(image, cancellationToken);
@@ -87,7 +115,27 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
         finally
         {
             _concurrency.Release();
+
+            // Three parts what it was, one part this run: follows a change within a few uploads, and one
+            // odd upload does not throw it off.
+            var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var average = Interlocked.Read(ref _averageRunMilliseconds);
+            Interlocked.Exchange(ref _averageRunMilliseconds, (average * 3 + elapsed) / 4);
         }
+    }
+
+    /// <summary>
+    /// When an upload that found no room should come back: once the runs in progress and the uploads still
+    /// waiting have had their turn, each taking as long as the last ones did. A guess, as a small image
+    /// takes a fraction of what a long animation does, kept between a second and the longest a run may take.
+    /// </summary>
+    public static TimeSpan EstimateRetryAfter(int waiting, TimeSpan averageRun)
+    {
+        var ahead = MaxConcurrency + Math.Max(waiting, 0);
+        var estimate = averageRun * ahead / MaxConcurrency;
+
+        var seconds = Math.Ceiling(Math.Clamp(estimate.TotalSeconds, MinRetryAfter.TotalSeconds, MaxRetryAfter.TotalSeconds));
+        return TimeSpan.FromSeconds(seconds);
     }
 
     private async Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> RunAsync(byte[] image, CancellationToken cancellationToken)

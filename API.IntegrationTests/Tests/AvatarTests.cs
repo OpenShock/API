@@ -141,15 +141,32 @@ public sealed class AvatarTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
         await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Avatar.Busy");
-        await Assert.That(response.Headers.RetryAfter?.Delta).IsEqualTo(TimeSpan.FromSeconds(5));
+        await Assert.That(response.Headers.RetryAfter?.Delta).IsEqualTo(TimeSpan.FromSeconds(7));
         await Assert.That(Storage.KeysOf(user.Id)).IsEmpty();
+    }
+
+    [Test]
+    // Nobody else waiting: the two runs in progress have to end, which takes one average run
+    [Arguments(0, 500, 1)]
+    [Arguments(0, 3000, 3)]
+    // Four waiting and two running are six ahead, two at a time
+    [Arguments(4, 2000, 6)]
+    [Arguments(4, 2500, 8)]
+    // Never less than a second, never more than the longest a run may take
+    [Arguments(0, 50, 1)]
+    [Arguments(100, 20000, 30)]
+    public async Task RetryAfter_IsHowLongThoseAheadWillTake(int waiting, int averageRunMilliseconds, int expectedSeconds)
+    {
+        var retryAfter = AvatarProcessorProcess.EstimateRetryAfter(waiting, TimeSpan.FromMilliseconds(averageRunMilliseconds));
+
+        await Assert.That(retryAfter).IsEqualTo(TimeSpan.FromSeconds(expectedSeconds));
     }
 
     private sealed class BusyAvatarProcessor : IAvatarImageProcessor
     {
         public Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>>(new AvatarProcessorBusy());
+            return Task.FromResult<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>>(new AvatarProcessorBusy(TimeSpan.FromSeconds(7)));
         }
     }
 

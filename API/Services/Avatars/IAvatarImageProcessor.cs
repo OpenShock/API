@@ -38,4 +38,8 @@ public sealed class ImageTooLarge;
 public sealed class AnimationTooLarge;
 
 /// <summary>Too many avatars are being processed already. Nothing is wrong with the upload: it can be sent again.</summary>
-public sealed class AvatarProcessorBusy;
+public sealed class AvatarProcessorBusy(TimeSpan retryAfter)
+{
+    /// <summary>A guess at when there is room again, from how many are waiting and how long the last ones took.</summary>
+    public TimeSpan RetryAfter { get; } = retryAfter;
+}

@@ -76,15 +76,15 @@ public sealed partial class AuthenticatedAccountController
             ImageDimensionsTooLarge => Problem(AvatarError.DimensionsTooLarge),
             ImageTooLarge => Problem(AvatarError.TooLarge),
             AnimationTooLarge => Problem(AvatarError.AnimationTooLarge),
-            AvatarProcessorBusy => Busy(),
+            AvatarProcessorBusy busy => Busy(busy),
             Results.NotFound => throw new Exception("Unexpected result, apparently our current user does not exist...")
         };
     }
 
     /// <summary>Nothing is wrong with the upload, so the client is told when to send it again.</summary>
-    private IActionResult Busy()
+    private IActionResult Busy(AvatarProcessorBusy busy)
     {
-        Response.Headers.RetryAfter = AvatarProcessorProcess.MaxWaitForTurn.TotalSeconds.ToString(CultureInfo.InvariantCulture);
+        Response.Headers.RetryAfter = Math.Ceiling(busy.RetryAfter.TotalSeconds).ToString(CultureInfo.InvariantCulture);
         return Problem(AvatarError.Busy);
     }
 
