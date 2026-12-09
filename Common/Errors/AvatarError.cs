@@ -14,5 +14,7 @@ public static class AvatarError
 
     public static OpenShockProblem AnimationTooLarge => new("Avatar.AnimationTooLarge", "The animation is too long or too large", HttpStatusCode.BadRequest, "Animated avatars can have at most 250 frames, and must stay under 8 MiB once scaled down");
 
+    public static OpenShockProblem Busy => new("Avatar.Busy", "Too many avatars are being processed right now", HttpStatusCode.ServiceUnavailable, "Nothing is wrong with the file. Try again in a few seconds");
+
     public static OpenShockProblem TooLarge => new("Avatar.TooLarge", "The file is too large", HttpStatusCode.RequestEntityTooLarge, $"Avatars can be at most {ApiHardLimits.AvatarUploadMaxBytes / (1024 * 1024)} MiB");
 }

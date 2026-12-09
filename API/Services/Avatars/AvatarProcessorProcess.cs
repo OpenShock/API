@@ -47,6 +47,12 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
     /// </summary>
     private const int MaxConcurrency = 2;
 
+    /// <summary>
+    /// How long an upload waits its turn before it is turned away. Every one that waits holds its image in
+    /// memory, so a burst of uploads is told to come back instead of piling up.
+    /// </summary>
+    public static readonly TimeSpan MaxWaitForTurn = TimeSpan.FromSeconds(5);
+
     private readonly SemaphoreSlim _concurrency = new(MaxConcurrency, MaxConcurrency);
     private readonly ILogger<AvatarProcessorProcess> _logger;
 
@@ -67,11 +73,13 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
         return Path.Combine(AppContext.BaseDirectory, fileName);
     }
 
-    public async Task<Union5<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default)
+    public async Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default)
     {
         if (image.Length > ApiHardLimits.AvatarUploadMaxBytes) return new ImageTooLarge();
 
-        await _concurrency.WaitAsync(cancellationToken);
+        var isTurn = await _concurrency.WaitAsync(MaxWaitForTurn, cancellationToken);
+        if (!isTurn) return new AvatarProcessorBusy();
+
         try
         {
             return await RunAsync(image, cancellationToken);
@@ -82,7 +90,7 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
         }
     }
 
-    private async Task<Union5<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge>> RunAsync(byte[] image, CancellationToken cancellationToken)
+    private async Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> RunAsync(byte[] image, CancellationToken cancellationToken)
     {
         var startInfo = new ProcessStartInfo
         {

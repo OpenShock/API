@@ -1,8 +1,14 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using OpenShock.API.Services.Avatars;
+using OpenShock.Common.Constants;
+using OpenShock.Common.Results;
 using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.Avatars;
@@ -115,6 +121,36 @@ public sealed class AvatarTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Avatar.AnimationTooLarge");
         await Assert.That(Storage.KeysOf(user.Id)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Upload_WhileTooManyAreBeingProcessed_Returns503_AndSaysWhenToTryAgain()
+    {
+        var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("avbusy"), UniqueNames.Email("avbusy"), Password);
+
+        // The same API over the same database and Redis, with a processor that never has a turn to give
+        await using var busyApi = WebApplicationFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IAvatarImageProcessor>();
+            services.AddSingleton<IAvatarImageProcessor, BusyAvatarProcessor>();
+        }));
+        using var client = busyApi.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"{AuthConstants.UserSessionCookieName}={user.SessionToken}");
+
+        var response = await Upload(client, TestImages.Png(64, 64));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Avatar.Busy");
+        await Assert.That(response.Headers.RetryAfter?.Delta).IsEqualTo(TimeSpan.FromSeconds(5));
+        await Assert.That(Storage.KeysOf(user.Id)).IsEmpty();
+    }
+
+    private sealed class BusyAvatarProcessor : IAvatarImageProcessor
+    {
+        public Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>>(new AvatarProcessorBusy());
+        }
     }
 
     [Test]

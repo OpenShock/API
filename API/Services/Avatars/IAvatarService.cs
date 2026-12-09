@@ -9,10 +9,10 @@ public interface IAvatarService
     /// Makes <paramref name="image"/> the avatar of <paramref name="userId"/>, in place of any they had.
     /// </summary>
     /// <returns>
-    /// The new avatar, that this instance takes no avatars, what is wrong with the image, or that there is
-    /// no such user.
+    /// The new avatar, that this instance takes no avatars, what is wrong with the image, that too many
+    /// avatars are being processed to take this one now, or that there is no such user.
     /// </returns>
-    Task<Union7<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default);
+    Task<Union8<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Removes the avatar of <paramref name="userId"/>, who is shown the OpenShock icon or their Gravatar

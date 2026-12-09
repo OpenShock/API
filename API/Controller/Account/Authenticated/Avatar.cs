@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -54,7 +55,7 @@ public sealed partial class AuthenticatedAccountController
     [ProducesResponseType<AvatarResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // InvalidImage, DimensionsTooLarge, AnimationTooLarge
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status413RequestEntityTooLarge, MediaTypeNames.Application.ProblemJson)] // TooLarge
-    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status503ServiceUnavailable, MediaTypeNames.Application.ProblemJson)] // Disabled
+    [ProducesResponseType<OpenShockProblem>(StatusCodes.Status503ServiceUnavailable, MediaTypeNames.Application.ProblemJson)] // Disabled, Busy
     public async Task<IActionResult> UploadAvatar(IFormFile file, [FromServices] IAvatarService avatarService, CancellationToken cancellationToken)
     {
         if (file.Length > ApiHardLimits.AvatarUploadMaxBytes) return Problem(AvatarError.TooLarge);
@@ -75,8 +76,16 @@ public sealed partial class AuthenticatedAccountController
             ImageDimensionsTooLarge => Problem(AvatarError.DimensionsTooLarge),
             ImageTooLarge => Problem(AvatarError.TooLarge),
             AnimationTooLarge => Problem(AvatarError.AnimationTooLarge),
+            AvatarProcessorBusy => Busy(),
             Results.NotFound => throw new Exception("Unexpected result, apparently our current user does not exist...")
         };
+    }
+
+    /// <summary>Nothing is wrong with the upload, so the client is told when to send it again.</summary>
+    private IActionResult Busy()
+    {
+        Response.Headers.RetryAfter = AvatarProcessorProcess.MaxWaitForTurn.TotalSeconds.ToString(CultureInfo.InvariantCulture);
+        return Problem(AvatarError.Busy);
     }
 
     /// <summary>

@@ -12,9 +12,9 @@ public interface IAvatarImageProcessor
 {
     /// <summary>
     /// Throws when the processor itself fails, which is not the uploader's doing. What is wrong with the
-    /// upload comes back as one of the cases.
+    /// upload comes back as one of the cases, and so does having too many uploads to process at once.
     /// </summary>
-    Task<Union5<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default);
+    Task<Union6<ProcessedAvatar, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy>> ProcessAsync(byte[] image, CancellationToken cancellationToken = default);
 }
 
 public sealed class ProcessedAvatar(byte[] image, string contentType)
@@ -36,3 +36,6 @@ public sealed class ImageTooLarge;
 
 /// <summary>An animation with too many frames, or one that is still too large once it is avatar-sized.</summary>
 public sealed class AnimationTooLarge;
+
+/// <summary>Too many avatars are being processed already. Nothing is wrong with the upload: it can be sent again.</summary>
+public sealed class AvatarProcessorBusy;

@@ -29,7 +29,7 @@ public sealed class AvatarService : IAvatarService
     }
 
     /// <inheritdoc />
-    public async Task<Union7<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default)
+    public async Task<Union8<AvatarSet, AvatarsDisabled, InvalidImage, ImageDimensionsTooLarge, ImageTooLarge, AnimationTooLarge, AvatarProcessorBusy, NotFound>> SetAvatarAsync(Guid userId, byte[] image, CancellationToken cancellationToken = default)
     {
         if (!_options.CanStore) return new AvatarsDisabled();
 
@@ -48,6 +48,8 @@ public sealed class AvatarService : IAvatarService
                 return tooLarge;
             case AnimationTooLarge animationTooLarge:
                 return animationTooLarge;
+            case AvatarProcessorBusy busy:
+                return busy;
             default:
                 throw new UnreachableException();
         }
