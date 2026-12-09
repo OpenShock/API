@@ -42,6 +42,8 @@ Preferred way is a .env file.
 | Variable                                  | Required | Default value | Allowed / Example value                                                                                  |
 |-------------------------------------------|----------|---------------|----------------------------------------------------------------------------------------------------------|
 | `OPENSHOCK__DB__CONN`                     | x        |               | `Host=postgres-server-host;Port=5432;Database=openshock;Username=openshock;Password=superSecurePassword` |
+| `OPENSHOCK__DB__READCONN`                 |          | `DB__CONN`    | Connection for lag-tolerant reads, may point at replicas. Always opened read-only                        |
+| `OPENSHOCK__DB__MIGRATIONCONN`            |          | `DB__CONN`    | Session-level connection to the primary for migrations, never through a transaction-mode pooler          |
 | `OPENSHOCK__DB__SKIPMIGRATION`            |          | `false`       | `true`, `false`                                                                                          |
 | `OPENSHOCK__DB__DEBUG`                    |          | `false`       | `true`, `false`                                                                                          |
 | `OPENSHOCK__ACCOUNT__REGISTRATIONENABLED` |          | `true`        | `true`, `false` - `false` disables new user sign-ups                                                     |
@@ -56,6 +58,14 @@ Preferred way is a .env file.
 
 Refer to the [Npgsql Connection String](https://www.npgsql.org/doc/connection-string-parameters.html) documentation page
 for details about `OPENSHOCK__DB_CONN`.
+
+Behind a transaction-mode PgBouncer, add `No Reset On Close=true` to `CONN` and `READCONN`: Npgsql's reset is a
+`DISCARD ALL` round trip on every close, and there is no session of ours to reset anyway. Keep `Maximum Pool Size` per pod
+modest, so that all pods together stay within the pooler's `max_client_conn`. Point `MIGRATIONCONN` straight at the
+primary. The read connections (`READCONN`, or `CONN` when it is unset) are opened with
+`Options=-c default_transaction_read_only=on`, which PgBouncer accepts from 1.26 on, and from 1.20 on with
+`track_extra_parameters = default_transaction_read_only`. An older or unconfigured PgBouncer refuses them.
+
 Refer to [StackExchange.Redis Configuration](https://stackexchange.github.io/StackExchange.Redis/Configuration.html)
 documentation page for details about `OPENSHOCK__REDIS__CONN`.
 

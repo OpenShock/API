@@ -27,12 +27,14 @@ public sealed partial class AdminController
         [FromQuery(Name = "$orderby")] string orderbyQuery = "",
         [FromQuery(Name = "$offset")][Range(0, int.MaxValue)] int offset = 0,
         [FromQuery(Name = "$limit")][Range(1, 1000)] int limit = 100,
+        [FromServices] OpenShockReadContext readDb = null!,
         CancellationToken cancellationToken = default
         )
     {
         PedanticallyEnsureAdmin();
 
-        var query = _db.AdminUsersViews.AsNoTracking();
+        // Listing only, a replica a moment behind is fine. GetUser, which admin actions act on, stays on the primary.
+        var query = readDb.AdminUsersViews.AsQueryable();
 
         try
         {

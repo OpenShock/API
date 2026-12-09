@@ -155,7 +155,9 @@ public static class OpenShockMiddlewareHelper
         // self-onlining on the same set, so a probe sees exactly what the gateway acts on.
         app.MapHealthChecks(HealthCheckPaths.Health, new HealthCheckOptions
         {
-            Predicate = registration => registration.Tags.Contains(HealthCheckTags.Ready),
+            // Informational checks fail as Degraded, which still answers 200
+            Predicate = registration => registration.Tags.Contains(HealthCheckTags.Ready)
+                                        || registration.Tags.Contains(HealthCheckTags.Informational),
             ResponseWriter = WriteHealthReportAsync
         });
 
@@ -230,7 +232,9 @@ public static class OpenShockMiddlewareHelper
 
         logger.LogInformation("Running database migrations...");
 
-        await using var migrationContext = new MigrationOpenShockContext(options.Conn, options.Debug, loggerFactory);
+        // Straight to the primary when MigrationConn is set: migrations take session-level locks and must not
+        // go through a transaction-mode pooler
+        await using var migrationContext = new MigrationOpenShockContext(options.EffectiveMigrationConn, options.Debug, loggerFactory);
 
         // Migrations can rewrite whole tables, e.g. building control_stats from every control log
         migrationContext.Database.SetCommandTimeout(0); // no timeout
@@ -242,9 +246,11 @@ public static class OpenShockMiddlewareHelper
             await databaseCreator.CreateAsync();
         }
 
-        await EnsureTimescaleDbAsync(options.Conn);
+        await EnsureTimescaleDbAsync(options.EffectiveMigrationConn);
 
         var pendingMigrations = (await migrationContext.Database.GetPendingMigrationsAsync()).ToArray();
+        var stopping = app.ApplicationServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None;
+        var typeCatalogReloads = new List<Task>(2);
 
         if (pendingMigrations.Length > 0)
         {
@@ -268,11 +274,28 @@ public static class OpenShockMiddlewareHelper
             // distinct from the throwaway migration context above, it can hold a catalog from before the
             // migration ran and fail reading the new type with "DataTypeName '-.-'". Reload it now that the
             // new types exist so this process does not need a restart to see them.
-            await ReloadRuntimeTypeCatalogAsync(scope.ServiceProvider, logger);
+            typeCatalogReloads.Add(ReloadTypeCatalogAsync<OpenShockContext>(app.ApplicationServices, logger, null, stopping));
         }
         else
         {
             logger.LogInformation("No pending migrations found, proceeding with startup");
+        }
+
+        // The read path can be an async replica, which replays a migration some time after the primary applied
+        // it, whether that was just now or by an earlier start. So this runs on every start, not only after
+        // migrating here.
+        if (migrationContext.Database.GetMigrations().LastOrDefault() is string lastMigration)
+            typeCatalogReloads.Add(ReloadTypeCatalogAsync<OpenShockReadContext>(app.ApplicationServices, logger, lastMigration, stopping));
+
+        try
+        {
+            // Bounds startup only: on timeout the reloads keep running in the background, a stalled query included
+            await Task.WhenAll(typeCatalogReloads).WaitAsync(TimeSpan.FromSeconds(30), stopping);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning("Npgsql type catalogs are not reloaded after 30 seconds, continuing startup while they retry " +
+                              "in the background; until then reads of a Postgres type a migration added may fail");
         }
 
         return app;
@@ -314,28 +337,69 @@ public static class OpenShockMiddlewareHelper
     }
 
     /// <summary>
-    /// Forces the runtime pooled <see cref="OpenShockContext"/>'s Npgsql data source to reload its Postgres
-    /// type catalog. Called after migrations are applied so newly-added types (enums) are visible without a
-    /// process restart. Best-effort: a failure here is logged but not fatal, since a restart also clears it.
+    /// Forces the Npgsql data source of a runtime pooled context (<see cref="OpenShockContext"/> or
+    /// <see cref="OpenShockReadContext"/>) to reload its Postgres type catalog, so types (enums) added by a
+    /// migration are visible without a process restart. Replication is async, so the read path may not have them
+    /// yet: pass <paramref name="waitForMigration"/> to reload only once its instance has replayed that migration.
+    /// Retries until it succeeds or <paramref name="stopping"/> fires, instead of settling for a catalog from
+    /// before the migration.
     /// </summary>
-    private static async Task ReloadRuntimeTypeCatalogAsync(IServiceProvider services, ILogger logger)
+    private static async Task ReloadTypeCatalogAsync<TContext>(IServiceProvider services, ILogger logger,
+        string? waitForMigration, CancellationToken stopping) where TContext : OpenShockContext
     {
-        try
+        // Hosts built without AddOpenShockDB (the test database fixture) have no runtime contexts to reload
+        if (services.GetService<IDbContextFactory<TContext>>() is null) return;
+
+        // Backs off gently: a replica that is not back within moments is likely to take a while longer
+        const double retryDelayGrowth = 1.25;
+        var maxRetryDelay = TimeSpan.FromSeconds(30);
+        var delay = TimeSpan.FromSeconds(1);
+        while (true)
         {
-            await using var context = services.GetRequiredService<OpenShockContext>();
-            // The connection is owned by the DbContext and disposed with it; do not dispose it here.
+            try
+            {
+                // The check and the reload share one transaction, so a transaction-mode pooler keeps them on one
+                // backend: otherwise the check could see a replica that has caught up and the reload read one
+                // that has not
+                await using var scope = services.CreateAsyncScope();
+                var context = scope.ServiceProvider.GetRequiredService<TContext>();
+                // The connection is owned by the DbContext and disposed with it; do not dispose it here.
 #pragma warning disable IDISP001
-            var connection = (NpgsqlConnection)context.Database.GetDbConnection();
+                var connection = (NpgsqlConnection)context.Database.GetDbConnection();
 #pragma warning restore IDISP001
-            await connection.OpenAsync();
-            await connection.ReloadTypesAsync();
-            logger.LogInformation("Reloaded Npgsql type catalog after applying migrations");
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex,
-                "Failed to reload Npgsql type catalog after migrations; if a migration added a new Postgres " +
-                "type, a restart of this process may be required for it to be readable");
+                await connection.OpenAsync(stopping);
+                await using var transaction = await connection.BeginTransactionAsync(stopping);
+
+                var caughtUp = true;
+                if (waitForMigration is not null)
+                {
+                    await using var command = new NpgsqlCommand(
+                        "SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = @id)",
+                        connection, transaction);
+                    command.Parameters.AddWithValue("id", waitForMigration);
+                    caughtUp = await command.ExecuteScalarAsync(stopping) is true;
+                }
+
+                if (caughtUp)
+                {
+                    await connection.ReloadTypesAsync(stopping);
+                    await transaction.CommitAsync(stopping);
+                    logger.LogInformation("Reloaded Npgsql type catalog of {Context}", typeof(TContext).Name);
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            {
+                return; // Shutting down
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to reload Npgsql type catalog of {Context}, retrying", typeof(TContext).Name);
+            }
+
+            await Task.Delay(delay, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stopping.IsCancellationRequested) return;
+            delay = TimeSpan.FromTicks(Math.Min((delay * retryDelayGrowth).Ticks, maxRetryDelay.Ticks));
         }
     }
 
@@ -369,7 +433,7 @@ public static class OpenShockMiddlewareHelper
         logger.LogInformation("Waiting for database schema to be up to date (migrations owned by another host)...");
 
         // No deadline by default, a migration may legitimately take long, e.g. when run as a separate step
-        DateTime? deadline = timeout is TimeSpan waitFor ? DateTime.UtcNow + waitFor : null;
+        var waitStart = Stopwatch.GetTimestamp();
         var delay = TimeSpan.FromSeconds(1);
         var maxDelay = TimeSpan.FromSeconds(15);
 
@@ -394,7 +458,7 @@ public static class OpenShockMiddlewareHelper
                 logger.LogWarning(ex, "Could not determine migration state; will retry");
             }
 
-            if (deadline is DateTime waitUntil && DateTime.UtcNow >= waitUntil)
+            if (timeout is not null && Stopwatch.GetElapsedTime(waitStart) >= timeout)
                 throw new TimeoutException(
                     "Timed out waiting for the database schema to be brought up to date by the migrator. " +
                     "Ensure the API host (the sole migrator) is running and reachable.");

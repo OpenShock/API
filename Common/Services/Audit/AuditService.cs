@@ -16,11 +16,13 @@ public sealed class AuditService : IAuditService
     private const string DefaultSort = "createdAt";
 
     private readonly OpenShockContext _db;
+    private readonly OpenShockReadContext _readDb;
     private readonly IHttpContextAccessor _httpContextAccessor;
 
-    public AuditService(OpenShockContext db, IHttpContextAccessor httpContextAccessor)
+    public AuditService(OpenShockContext db, OpenShockReadContext readDb, IHttpContextAccessor httpContextAccessor)
     {
         _db = db;
+        _readDb = readDb;
         _httpContextAccessor = httpContextAccessor;
     }
 
@@ -54,7 +56,8 @@ public sealed class AuditService : IAuditService
         PaginationQuery pagination,
         CancellationToken cancellationToken)
     {
-        return _db.UserAuditLogs
+        // History, so a replica a moment behind is fine
+        return _readDb.UserAuditLogs
             .Where(x => x.UserId == userId)
             .ApplySort(pagination, Sorters, DefaultSort)
             .ThenBy(x => x.Id)
@@ -67,7 +70,7 @@ public sealed class AuditService : IAuditService
         PaginationQuery pagination,
         CancellationToken cancellationToken)
     {
-        var query = _db.UserAuditLogs.AsQueryable();
+        var query = _readDb.UserAuditLogs.AsQueryable();
 
         if (userId.HasValue) query = query.Where(x => x.UserId == userId.Value);
         // Self-service actions store ActorId == UserId, so this matches both a user's own actions and

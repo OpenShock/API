@@ -27,6 +27,9 @@ var hangfireStorageOptions = new PostgreSqlStorageOptions();
 if (builder.Configuration.GetValue<TimeSpan?>("OpenShock:Hangfire:QueuePollInterval") is TimeSpan queuePollInterval)
     hangfireStorageOptions.QueuePollInterval = queuePollInterval;
 
+// On Conn, so through the transaction-mode pooler in production. That is safe for Hangfire.PostgreSql: its
+// distributed locks are rows in its lock table and queue fetches use FOR UPDATE SKIP LOCKED in a transaction,
+// no session advisory locks. EnableLongPolling would LISTEN, which needs a session, so it must stay off.
 builder.Services.AddHangfire(hangfire =>
     hangfire.UsePostgreSqlStorage(
         c => c.UseNpgsqlConnection(databaseOptions.Conn),
