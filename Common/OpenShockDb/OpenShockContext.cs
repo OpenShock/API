@@ -137,6 +137,8 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<UserAuditLog> UserAuditLogs { get; set; }
 
+    public DbSet<UserRateLimitFlag> UserRateLimitFlags { get; set; }
+
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         if (!optionsBuilder.IsConfigured)
@@ -879,6 +881,34 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.HasOne(d => d.User).WithMany(p => p.NameChanges)
                 .HasForeignKey(d => d.UserId)
                 .HasConstraintName("fk_user_name_changes_user_id");
+        });
+
+        modelBuilder.Entity<UserRateLimitFlag>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("user_rate_limit_flags_pkey");
+
+            entity.ToTable("user_rate_limit_flags");
+
+            // One flag per account, which is also what a new violation of a flagged account lands on
+            entity.HasIndex(e => e.UserId).IsUnique();
+            // The order admins are shown them in
+            entity.HasIndex(e => e.LastViolationAt);
+
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.UserId).HasColumnName("user_id");
+            entity.Property(e => e.ViolationCount).HasColumnName("violation_count");
+            entity.Property(e => e.Endpoints).HasColumnType("text[]").HasColumnName("endpoints");
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("created_at");
+            entity.Property(e => e.LastViolationAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("last_violation_at");
+
+            entity.HasOne(d => d.User).WithMany()
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_user_rate_limit_flags_user_id");
         });
 
         modelBuilder.Entity<DiscordWebhook>(entity =>

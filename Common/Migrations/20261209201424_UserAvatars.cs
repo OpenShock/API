@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace OpenShock.Common.Migrations;
 
 /// <inheritdoc />
-public partial class _20261209190749_UserAvatars : Migration
+public partial class _20261209201424_UserAvatars : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

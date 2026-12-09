@@ -14,8 +14,8 @@ using OpenShock.Common.OpenShockDb;
 namespace OpenShock.Common.Migrations;
 
 [DbContext(typeof(MigrationOpenShockContext))]
-[Migration("20261209190749_UserAvatars")]
-partial class _20261209190749_UserAvatars
+[Migration("20261209195958_UserRateLimitFlags")]
+partial class _20261209195958_UserRateLimitFlags
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -26,7 +26,7 @@ partial class _20261209190749_UserAvatars
             .HasAnnotation("ProductVersion", "11.0.0")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
-        NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "audit_action", new[] { "login", "logout", "password_changed", "email_change_requested", "email_changed", "username_changed", "api_token_created", "api_token_deleted", "oauth_connected", "oauth_disconnected", "account_deactivated", "account_reactivated", "account_deleted", "automation_token_created", "automation_token_updated", "automation_token_rotated", "automation_token_deleted", "automation_token_used", "avatar_changed", "avatar_removed" });
+        NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "audit_action", new[] { "login", "logout", "password_changed", "email_change_requested", "email_changed", "username_changed", "api_token_created", "api_token_deleted", "oauth_connected", "oauth_disconnected", "account_deactivated", "account_reactivated", "account_deleted", "automation_token_created", "automation_token_updated", "automation_token_rotated", "automation_token_deleted", "automation_token_used" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "automation_token_type", new[] { "turnstile", "rate_limit", "control_stats_read" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "configuration_value_type", new[] { "string", "bool", "int", "float", "json" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "control_limit_mode", new[] { "clamp", "lerp" });
@@ -1125,10 +1125,6 @@ partial class _20261209190749_UserAvatars
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("activated_at");
 
-                b.Property<Guid?>("AvatarId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("avatar_id");
-
                 b.Property<DateTime>("CreatedAt")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("timestamp with time zone")
@@ -1169,10 +1165,6 @@ partial class _20261209190749_UserAvatars
                     .HasColumnType("uuid")
                     .HasColumnName("security_stamp")
                     .HasDefaultValueSql("gen_random_uuid()");
-
-                b.Property<bool>("UseGravatar")
-                    .HasColumnType("boolean")
-                    .HasColumnName("use_gravatar");
 
                 b.HasKey("Id")
                     .HasName("users_pkey");
@@ -1526,6 +1518,49 @@ partial class _20261209190749_UserAvatars
                 b.HasIndex("DefaultPublicShareId");
 
                 b.ToTable("user_profiles");
+            });
+
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserRateLimitFlag", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid")
+                    .HasColumnName("id");
+
+                b.Property<DateTime>("CreatedAt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("created_at")
+                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                b.Property<List<string>>("Endpoints")
+                    .IsRequired()
+                    .HasColumnType("text[]")
+                    .HasColumnName("endpoints");
+
+                b.Property<DateTime>("LastViolationAt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("timestamp with time zone")
+                    .HasColumnName("last_violation_at")
+                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("user_id");
+
+                b.Property<int>("ViolationCount")
+                    .HasColumnType("integer")
+                    .HasColumnName("violation_count");
+
+                b.HasKey("Id")
+                    .HasName("user_rate_limit_flags_pkey");
+
+                b.HasIndex("LastViolationAt");
+
+                b.HasIndex("UserId")
+                    .IsUnique();
+
+                b.ToTable("user_rate_limit_flags");
             });
 
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserShare", b =>
@@ -1929,6 +1964,18 @@ partial class _20261209190749_UserAvatars
                     .HasConstraintName("fk_user_profiles_user_id");
 
                 b.Navigation("DefaultPublicShare");
+
+                b.Navigation("User");
+            });
+
+        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserRateLimitFlag", b =>
+            {
+                b.HasOne("OpenShock.Common.OpenShockDb.User", "User")
+                    .WithMany()
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired()
+                    .HasConstraintName("fk_user_rate_limit_flags_user_id");
 
                 b.Navigation("User");
             });
