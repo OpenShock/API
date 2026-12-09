@@ -31,7 +31,7 @@ public sealed record Grant
     /// </summary>
     public DateTime? ExpiresAt { get; init; }
 
-    public bool IsExpired(DateTime now) => ExpiresAt is { } expiresAt && expiresAt < now;
+    public bool IsExpired(DateTime now) => ExpiresAt is DateTime expiresAt && expiresAt < now;
 }
 
 /// <summary>
@@ -55,7 +55,7 @@ public sealed class TokenGrant
     public bool GrantsTheSameAs(TokenGrant other) =>
         Paused == other.Paused &&
         Permissions.SequenceEqual(other.Permissions) &&
-        Limits.Equals(other.Limits);
+        Limits == other.Limits;
 }
 
 /// <summary>

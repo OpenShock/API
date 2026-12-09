@@ -109,7 +109,12 @@ public sealed partial class PublicController
 
         if (publicShare is null) return Problem(PublicShareError.PublicShareNotFound);
 
-        var passwordRequired = publicShare.HasPassword && !await IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
+        var passwordRequired = false;
+        if (publicShare.HasPassword)
+        {
+            var unlocked = await IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
+            passwordRequired = !unlocked;
+        }
 
         var final = new PublicShareResponse
         {
@@ -146,7 +151,9 @@ public sealed partial class PublicController
         var userId = User.TryGetOpenShockUserIdentity()?.GetClaimValueAsGuid(ClaimTypes.NameIdentifier);
         if (userId == ownerId) return true;
 
-        return passwordStamp is { } stamp && await HttpContext.RequestServices.GetRequiredService<IPublicShareAccessService>()
+        if (passwordStamp is not Guid stamp) return false;
+
+        return await HttpContext.RequestServices.GetRequiredService<IPublicShareAccessService>()
             .IsTokenValidAsync(publicShareId, stamp, unlockToken);
     }
 }

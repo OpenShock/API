@@ -26,7 +26,8 @@ public sealed class AuthorityChangeAnnouncerTests
         {
             if (Unreachable) throw new InvalidOperationException("redis is down");
             lock (_appended) _appended.Add(change);
-            if (AfterAppend is { } afterAppend) await afterAppend();
+            var afterAppend = AfterAppend;
+            if (afterAppend is not null) await afterAppend();
         }
 
         public Task<LogPosition> MarkAsync() => throw new NotSupportedException();

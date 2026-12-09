@@ -42,7 +42,8 @@ public sealed class AutomationTokenMiddleware
         // An automation token never applies to a privileged account, so it is dropped for one, rate limits
         // and Turnstile included. Flows that pick the account from the request body (login, password reset)
         // check the same rule.
-        if (await IsPrivilegedCallerAsync(context, automationTokens))
+        var isPrivileged = await IsPrivilegedCallerAsync(context, automationTokens);
+        if (isPrivileged)
         {
             logger.LogWarning(
                 "Automation token {AutomationTokenName} ({AutomationTokenId}) refused for a privileged account on {Method} {Path}",
@@ -68,12 +69,14 @@ public sealed class AutomationTokenMiddleware
     private static async Task<bool> IsPrivilegedCallerAsync(HttpContext context, IAutomationTokenService automationTokens)
     {
         // Authentication already ran for the default scheme, so a cookie session's roles are on its claims.
-        if (context.User.TryGetOpenShockUserIdentity() is { } identity)
+        var identity = context.User.TryGetOpenShockUserIdentity();
+        if (identity is not null)
             return PrivilegedRoles.Any(identity.GetRoles());
 
         // Authorization also ran, so an endpoint's own scheme (hub or API token) may have authenticated the
         // request too. Those identities carry the owning account's id but no roles, so look the roles up.
-        if (context.User.Identities.FirstOrDefault(x => x.IsAuthenticated) is { } other &&
+        var other = context.User.Identities.FirstOrDefault(x => x.IsAuthenticated);
+        if (other is not null &&
             Guid.TryParse(other.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
             return await automationTokens.IsUserPrivilegedAsync(userId, context.RequestAborted);
 

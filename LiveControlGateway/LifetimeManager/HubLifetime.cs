@@ -419,13 +419,15 @@ public sealed class HubLifetime : IAsyncDisposable
         if (commandList.Count == 0) return;
 
         // Only log what actually got written to the hub, a tick lost to a closing connection is not activity
-        if (!await HubController.SendControl(commandList)) return;
+        var controlSent = await HubController.SendControl(commandList);
+        if (!controlSent) return;
 
         var tickMs = (long)_waitBetweenTicks.TotalMilliseconds;
         foreach (var (state, frame) in emittingFrames)
         {
             // Each sent tick is one tick interval of activity, a new type or controller starts a new burst
-            if (state.Burst is not { } burst || burst.Type != frame.Type || burst.Controller.Id != frame.Controller.Id)
+            var burst = state.Burst;
+            if (burst is null || burst.Type != frame.Type || burst.Controller.Id != frame.Controller.Id)
             {
                 EndBurst(state);
                 burst = state.Burst = new LiveBurst(frame.Type, frame.Controller, now.UtcDateTime);
@@ -437,7 +439,8 @@ public sealed class HubLifetime : IAsyncDisposable
 
     private void EndBurst(ShockerState state)
     {
-        if (state.Burst is not { } burst) return;
+        var burst = state.Burst;
+        if (burst is null) return;
         state.Burst = null;
 
         if (burst.Type == ControlType.Stop) return;
@@ -495,10 +498,7 @@ public sealed class HubLifetime : IAsyncDisposable
     {
         if (!_shockerStates.TryGetValue(shocker, out var state)) return new NotFound();
         if (state.ExclusiveUntil > DateTimeOffset.UtcNow)
-            return new ShockerExclusive
-            {
-                Until = state.ExclusiveUntil
-            };
+            return new ShockerExclusive(state.ExclusiveUntil);
 
         state.LastFrame = new LiveFrame(type, intensity, controller, CalculateActiveUntil(tps));
         return new Success();

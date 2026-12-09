@@ -59,7 +59,8 @@ public sealed class AutomationTokenService : IAutomationTokenService
 
     public async Task RecordSignupAsync(Guid userId)
     {
-        if (Current is not { } automationToken) return;
+        var automationToken = Current;
+        if (automationToken is null) return;
 
         await AuditUseAsync(automationToken.Id, automationToken.Name, userId, AutomationTokenFlow.Signup);
     }
@@ -89,9 +90,11 @@ public sealed class AutomationTokenService : IAutomationTokenService
 
     public async Task<bool> TryRecordUseAsync(Guid userId, AutomationTokenFlow flow, CancellationToken ct)
     {
-        if (Current is not { } automationToken) return true;
+        var automationToken = Current;
+        if (automationToken is null) return true;
 
-        if (await IsUserPrivilegedAsync(userId, ct)) return false;
+        var isPrivileged = await IsUserPrivilegedAsync(userId, ct);
+        if (isPrivileged) return false;
 
         await AuditUseAsync(automationToken.Id, automationToken.Name, userId, flow);
 

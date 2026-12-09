@@ -40,7 +40,8 @@ public sealed partial class AccountController
         // Privileged accounts must never be reached through a bypassed flow. The lookup runs only on the
         // bypass path, so the normal path keeps its timing profile, and the response stays the generic
         // 200 so this does not become an admin-account oracle.
-        if (!await automationTokens.TryRecordUseByEmailAsync(body.Email, AutomationTokenFlow.PasswordReset, cancellationToken))
+        var useRecorded = await automationTokens.TryRecordUseByEmailAsync(body.Email, AutomationTokenFlow.PasswordReset, cancellationToken);
+        if (!useRecorded)
         {
             _logger.LogWarning("Refused a bypassed password reset for a privileged account");
             return Ok();

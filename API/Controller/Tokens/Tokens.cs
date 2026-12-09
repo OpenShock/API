@@ -109,7 +109,8 @@ public sealed partial class TokensController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ApiTokenNotFound
     public async Task<IActionResult> EditToken([FromRoute] Guid tokenId, [FromBody] EditTokenRequest body, [FromServices] IApiTokenService tokenService, CancellationToken cancellationToken)
     {
-        if (!await tokenService.EditTokenV1(tokenId, body, CurrentUser.Id, cancellationToken)) return Problem(ApiTokenError.ApiTokenNotFound);
+        var edited = await tokenService.EditTokenV1(tokenId, body, CurrentUser.Id, cancellationToken);
+        if (!edited) return Problem(ApiTokenError.ApiTokenNotFound);
 
         return Ok();
     }
@@ -149,7 +150,8 @@ public sealed partial class TokensController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ApiTokenNotFound
     public async Task<IActionResult> EditTokenV2([FromRoute] Guid tokenId, [FromBody] EditTokenRequestV2 body, [FromServices] IApiTokenService tokenService, CancellationToken cancellationToken)
     {
-        if (!await tokenService.EditTokenV2(tokenId, body, CurrentUser.Id, cancellationToken)) return Problem(ApiTokenError.ApiTokenNotFound);
+        var edited = await tokenService.EditTokenV2(tokenId, body, CurrentUser.Id, cancellationToken);
+        if (!edited) return Problem(ApiTokenError.ApiTokenNotFound);
 
         return Ok();
     }

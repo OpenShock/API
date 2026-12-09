@@ -34,13 +34,14 @@ public sealed class GrantResolver : IGrantResolver
         // No permission is required here. A SignalR connection serves several hub methods, and each method checks
         // the token's permissions itself.
         var grant = Grant.Empty;
-        if (subject.Credential is { } credential)
+        if (subject.Credential is not null)
         {
-            grant = await ResolveCredential(credential, requiredPermission: null, now, cancellationToken);
+            grant = await ResolveCredential(subject.Credential, requiredPermission: null, now, cancellationToken);
             if (grant is null) return null;
         }
 
-        if (subject.PublicShare is not { } access) return grant;
+        var access = subject.PublicShare;
+        if (access is null) return grant;
 
         // The connection keeps access while the share exists, has not expired, its owner is active, and no
         // password was set or changed since the visitor entered (the password stamp still matches).
@@ -111,8 +112,8 @@ public sealed class GrantResolver : IGrantResolver
         var token = await _db.ApiTokens
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == credential.TokenId && x.User.UserDeactivation == null, cancellationToken);
-        if (token is null || (token.ValidUntil is { } validUntil && validUntil < now)) return null;
-        if (requiredPermission is { } permission && !token.Permissions.IsAllowed(permission)) return null;
+        if (token is null || (token.ValidUntil is DateTime validUntil && validUntil < now)) return null;
+        if (requiredPermission is PermissionType permission && !token.Permissions.IsAllowed(permission)) return null;
 
         return new Grant { Token = TokenGrant.From(token), ExpiresAt = token.ValidUntil };
     }
@@ -131,7 +132,7 @@ public sealed class GrantResolver : IGrantResolver
 
         // The grant expires when the session does, because nothing announces a session expiry. The session can
         // also expire during the account lookup above, in which case there is no access left.
-        if (session.Expires?.UtcDateTime is not { } expiresAt) return Grant.Empty;
+        if (session.Expires?.UtcDateTime is not DateTime expiresAt) return Grant.Empty;
         return expiresAt > DateTime.UtcNow ? new Grant { ExpiresAt = expiresAt } : null;
     }
 

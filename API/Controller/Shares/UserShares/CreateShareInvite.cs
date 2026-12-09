@@ -36,7 +36,8 @@ public sealed partial class UserSharesController
             var existsFuture = _db.Users.AsNoTracking().DeferredAny(x => x.Id == body.User).FutureValue();
             
             // We can already resolve the futures here since this is the last future query
-            if (!await existsFuture.ValueAsync(cancellationToken)) return Problem(UserError.UserNotFound);
+            var userExists = await existsFuture.ValueAsync(cancellationToken);
+            if (!userExists) return Problem(UserError.UserNotFound);
         }
 
         var belongsToUs = await belongsToUsFuture.ToArrayAsync(cancellationToken);

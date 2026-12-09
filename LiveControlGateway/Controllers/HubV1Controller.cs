@@ -66,7 +66,8 @@ public sealed class HubV1Controller : HubControllerBase<HubToGatewayMessage, Gat
         switch (payload.Kind)
         {
             case HubToGatewayMessagePayload.ItemKind.KeepAlive:
-                if (!await SelfOnline(payload.KeepAlive.Uptime))
+                var markedOnline = await SelfOnline(payload.KeepAlive.Uptime);
+                if (!markedOnline)
                 {
                     return false;
                 }

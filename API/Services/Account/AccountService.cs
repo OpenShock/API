@@ -285,7 +285,8 @@ public sealed class AccountService : IAccountService
             return new AccountIsOAuthOnly();
         }
 
-        if (!await CheckPassword(password, user))
+        var passwordMatches = await CheckPassword(password, user);
+        if (!passwordMatches)
         {
             return new NotFound();
         }
@@ -456,14 +457,16 @@ public sealed class AccountService : IAccountService
         if (validationResult.Value is UsernameError usernameError)
             return usernameError;
 
-        if (await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken))
+        var isBlacklisted = await _db.UserNameBlacklists.Matching(username).AnyAsync(cancellationToken);
+        if (isBlacklisted)
             return new UsernameTaken(); // Don't inform the user about when the blacklist is hit
 
         var isTaken = await _db.Users.AnyAsync(x => x.Name == username, cancellationToken: cancellationToken);
         if (isTaken) return new UsernameTaken();
 
         // A signup that is being completed right now has the name for the time being.
-        if (await _signups.IsUsernameReservedAsync(username, cancellationToken)) return new UsernameTaken();
+        var isReserved = await _signups.IsUsernameReservedAsync(username, cancellationToken);
+        if (isReserved) return new UsernameTaken();
 
         return new Success();
     }
@@ -474,7 +477,8 @@ public sealed class AccountService : IAccountService
         if (!ignoreLimit)
         {
             var cooldownSubtracted = DateTime.UtcNow.Subtract(Duration.NameChangeCooldown);
-            if (await _db.UserNameChanges.Where(x => x.UserId == userId && x.CreatedAt >= cooldownSubtracted).AnyAsync(cancellationToken))
+            var recentlyChanged = await _db.UserNameChanges.Where(x => x.UserId == userId && x.CreatedAt >= cooldownSubtracted).AnyAsync(cancellationToken);
+            if (recentlyChanged)
             {
                 return new RecentlyChanged();
             }
@@ -496,11 +500,11 @@ public sealed class AccountService : IAccountService
 
         // The availability check above ran without the name locked, so a signup may have taken it since.
         // With it locked the answer holds until this transaction ends, and a signup cannot slip in between.
-        if (!await _signups.TryLockUsernameAsync(username, cancellationToken)
-            || await _signups.IsUsernameReservedAsync(username, cancellationToken))
-        {
-            return new UsernameTaken();
-        }
+        var usernameLocked = await _signups.TryLockUsernameAsync(username, cancellationToken);
+        if (!usernameLocked) return new UsernameTaken();
+
+        var usernameReserved = await _signups.IsUsernameReservedAsync(username, cancellationToken);
+        if (usernameReserved) return new UsernameTaken();
 
         var oldName = user.Name;
 
@@ -634,11 +638,13 @@ public sealed class AccountService : IAccountService
         if (string.Equals(data.User.Email, newEmail, StringComparison.OrdinalIgnoreCase)) return new EmailUnchanged();
         if (data.PendingCount >= 3) return new TooManyEmailChanges();
 
-        if (await _db.EmailProviderBlacklists.IsBlacklistedAsync(newEmail, cancellationToken))
+        var emailBlacklisted = await _db.EmailProviderBlacklists.IsBlacklistedAsync(newEmail, cancellationToken);
+        if (emailBlacklisted)
             return new EmailAlreadyInUse(); // Don't reveal blacklist hits
 
         var lowerCaseEmail = newEmail.ToLowerInvariant();
-        if (await _db.Users.AnyAsync(x => x.Email == lowerCaseEmail, cancellationToken))
+        var emailInUse = await _db.Users.AnyAsync(x => x.Email == lowerCaseEmail, cancellationToken);
+        if (emailInUse)
             return new EmailAlreadyInUse();
 
         // The verification token is minted lazily by the outbox delivery job at send time, so no usable

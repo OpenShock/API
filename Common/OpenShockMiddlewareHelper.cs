@@ -240,7 +240,8 @@ public static class OpenShockMiddlewareHelper
         migrationContext.Database.SetCommandTimeout(0); // no timeout
 
         var databaseCreator = migrationContext.GetService<IRelationalDatabaseCreator>();
-        if (!await databaseCreator.ExistsAsync())
+        var databaseExists = await databaseCreator.ExistsAsync();
+        if (!databaseExists)
         {
             await databaseCreator.CreateAsync();
         }

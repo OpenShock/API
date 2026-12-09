@@ -26,7 +26,8 @@ internal static partial class XmlDocumentation
     /// </summary>
     public static XElement? Find(MethodInfo method)
     {
-        if (method.DeclaringType is not { } declaringType) return null;
+        var declaringType = method.DeclaringType;
+        if (declaringType is null) return null;
 
         var members = Members(declaringType.Assembly);
         var name = $"M:{TypeId(declaringType)}.{method.Name}";
@@ -87,8 +88,11 @@ internal static partial class XmlDocumentation
     private static string Reference(XElement see)
     {
         if (!see.IsEmpty) return see.Value;
-        if (see.Attribute("langword")?.Value is { } langword) return $"`{langword}`";
-        if (see.Attribute("href")?.Value is { } href) return href;
+        var langword = see.Attribute("langword")?.Value;
+        if (langword is not null) return $"`{langword}`";
+
+        var href = see.Attribute("href")?.Value;
+        if (href is not null) return href;
         if (see.Attribute("cref")?.Value is not { Length: > 2 } cref) return "";
 
         // "T:Ns.Type", "P:Ns.Type.Member" or "M:Ns.Type.Member(args)": keep the type and member name, like "Type.Member"

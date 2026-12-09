@@ -32,24 +32,24 @@ public sealed partial class OAuthController : OpenShockControllerBase
         _logger = logger;
     }
 
-    private enum OAuthValidationError
-    {
-        FlowStateMissing,
-        FlowDataMissingOrInvalid,
-    }
+    /// <summary>The request carries no OAuth flow cookie, so no flow was started or it has expired.</summary>
+    private sealed class OAuthFlowStateMissing;
+
+    /// <summary>The OAuth flow cookie is present but its contents are missing or invalid.</summary>
+    private sealed class OAuthFlowDataInvalid;
 
     /// <summary>
     /// Validates: provider exists, temp cookie auth present, scheme matches, flow parsable.
     /// On success returns ValidatedFlowContext; on failure returns IActionResult with proper problem details.
     /// </summary>
-    private async Task<Union2<ValidatedFlowContext, OAuthValidationError>> ValidateOAuthFlowAsync()
+    private async Task<Union3<ValidatedFlowContext, OAuthFlowStateMissing, OAuthFlowDataInvalid>> ValidateOAuthFlowAsync()
     {
         // 1) authenticate temp cookie
         var auth = await HttpContext.AuthenticateAsync(OAuthConstants.FlowScheme);
         if (!auth.Succeeded || auth.Principal is null || auth.Ticket is null)
         {
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-            return OAuthValidationError.FlowStateMissing;
+            return new OAuthFlowStateMissing();
         }
 
         // 2) scheme/provider check - prefer the ticket's scheme over a magic Item
@@ -57,7 +57,7 @@ public sealed partial class OAuthController : OpenShockControllerBase
         {
             _logger.LogError("Invalid OAuth scheme");
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-            return OAuthValidationError.FlowDataMissingOrInvalid;
+            return new OAuthFlowDataInvalid();
         }
 
         // 3) parse flow from properties
@@ -65,7 +65,7 @@ public sealed partial class OAuthController : OpenShockControllerBase
         {
             _logger.LogError("Invalid OAuth scheme");
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-            return OAuthValidationError.FlowDataMissingOrInvalid;
+            return new OAuthFlowDataInvalid();
         }
         
         // 4) fetch id of external user
@@ -74,7 +74,7 @@ public sealed partial class OAuthController : OpenShockControllerBase
         {
             _logger.LogError("Invalid OAuth scheme");
             await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-            return OAuthValidationError.FlowDataMissingOrInvalid;
+            return new OAuthFlowDataInvalid();
         }
 
         var name = auth.Principal.FindFirst(ClaimTypes.Name)?.Value;

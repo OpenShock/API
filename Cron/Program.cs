@@ -24,7 +24,7 @@ builder.Services.AddOpenApi(OpenShockServiceHelper.OpenApiDocumentName, OpenShoc
 // left as-is in production - email delivery within that window is fine and it adds no DB load. It can
 // be overridden through OpenShock:Hangfire:QueuePollInterval.
 var hangfireStorageOptions = new PostgreSqlStorageOptions();
-if (builder.Configuration.GetValue<TimeSpan?>("OpenShock:Hangfire:QueuePollInterval") is { } queuePollInterval)
+if (builder.Configuration.GetValue<TimeSpan?>("OpenShock:Hangfire:QueuePollInterval") is TimeSpan queuePollInterval)
     hangfireStorageOptions.QueuePollInterval = queuePollInterval;
 
 // On Conn, so through the transaction-mode pooler in production. That is safe for Hangfire.PostgreSql: its

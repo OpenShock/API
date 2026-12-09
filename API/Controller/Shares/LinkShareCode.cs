@@ -41,12 +41,14 @@ public sealed partial class SharesController
         }).FirstOrDefaultAsync(cancellationToken);
         if (shareCode is null) return Problem(ShareCodeError.ShareCodeNotFound);
         if (shareCode.OwnerId == CurrentUser.Id) return Problem(ShareCodeError.CantLinkOwnShareCode);
-        if (await _db.UserShares.AnyAsync(x => x.ShockerId == shareCode.Share.ShockerId && x.SharedWithUserId == CurrentUser.Id, cancellationToken))
+        var alreadyLinked = await _db.UserShares.AnyAsync(x => x.ShockerId == shareCode.Share.ShockerId && x.SharedWithUserId == CurrentUser.Id, cancellationToken);
+        if (alreadyLinked)
             return Problem(ShareCodeError.ShockerAlreadyLinked);
         // Lock the shocker row so concurrent links can't both pass the limit
         await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
         await _db.Database.ExecuteSqlAsync($"SELECT 1 FROM shockers WHERE id = {shareCode.Share.ShockerId} FOR UPDATE", cancellationToken);
-        if (await _db.UserShares.CountAsync(x => x.ShockerId == shareCode.Share.ShockerId, cancellationToken) >= ApiHardLimits.MaxUserSharesPerShocker)
+        var shareCount = await _db.UserShares.CountAsync(x => x.ShockerId == shareCode.Share.ShockerId, cancellationToken);
+        if (shareCount >= ApiHardLimits.MaxUserSharesPerShocker)
             return Problem(ShareError.ShockerShareLimitReached);
         
         _db.UserShares.Add(new UserShare
@@ -63,7 +65,8 @@ public sealed partial class SharesController
         });
         _db.ShockerShareCodes.Remove(shareCode.Share);
 
-        if (await _db.SaveChangesAsync(cancellationToken) <= 1) throw new Exception("Error while linking share code to your account");
+        var savedRows = await _db.SaveChangesAsync(cancellationToken);
+        if (savedRows <= 1) throw new Exception("Error while linking share code to your account");
         await tx.CommitAsync(cancellationToken);
 
         await deviceUpdateService.UpdateDevice(shareCode.OwnerId, shareCode.DeviceId, DeviceUpdateType.ShockerUpdated, CurrentUser.Id);

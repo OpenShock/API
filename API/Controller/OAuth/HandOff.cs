@@ -1,4 +1,5 @@
-﻿using System.Security.Claims;
+﻿using System.Diagnostics;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -35,12 +36,12 @@ public sealed partial class OAuthController
         var result = await ValidateOAuthFlowAsync();
         if (result is not ValidatedFlowContext auth)
         {
-            var error = (OAuthValidationError)result.Value!;
-            return error switch
+            return result switch
             {
-                OAuthValidationError.FlowStateMissing => RedirectFrontendError("oauthFlowNotStarted"),
-                OAuthValidationError.FlowDataMissingOrInvalid => RedirectFrontendError("internalError"),
-                _ => throw new ArgumentOutOfRangeException(nameof(error), error, null)
+                OAuthFlowStateMissing => RedirectFrontendError("oauthFlowNotStarted"),
+                OAuthFlowDataInvalid => RedirectFrontendError("internalError"),
+                // The compiler treats a union that was just tested against a type as possibly empty.
+                ValidatedFlowContext or null => throw new UnreachableException()
             };
         }
 
@@ -73,11 +74,14 @@ public sealed partial class OAuthController
                     // at the provider, and answering for it would tell anyone which emails are registered.
                     var externalEmail = auth.Principal.FindFirst(ClaimTypes.Email)?.Value;
                     if (!string.IsNullOrWhiteSpace(externalEmail) &&
-                        StringUtils.IsTruthy(auth.Principal.FindFirst(OAuthConstants.ClaimEmailVerified)?.Value) &&
-                        await _accountService.IsEmailRegisteredAsync(externalEmail, cancellationToken))
+                        StringUtils.IsTruthy(auth.Principal.FindFirst(OAuthConstants.ClaimEmailVerified)?.Value))
                     {
-                        await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
-                        return RedirectFrontendError("emailAlreadyRegistered");
+                        var emailRegistered = await _accountService.IsEmailRegisteredAsync(externalEmail, cancellationToken);
+                        if (emailRegistered)
+                        {
+                            await HttpContext.SignOutAsync(OAuthConstants.FlowScheme);
+                            return RedirectFrontendError("emailAlreadyRegistered");
+                        }
                     }
 
                     // The identity started a signup that was never completed. The caller just proved they hold

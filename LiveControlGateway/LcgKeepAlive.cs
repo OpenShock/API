@@ -120,7 +120,8 @@ public sealed class LcgKeepAlive : BackgroundService
                 // Gate the announce, not just the first one: letting the key lapse is how an already
                 // online gateway takes itself out of rotation when a dependency drops. Skipping the
                 // refresh (rather than deleting the key) means a blip shorter than the TTL costs nothing.
-                if (!await IsReadyAsync(stoppingToken)) continue;
+                var isReady = await IsReadyAsync(stoppingToken);
+                if (!isReady) continue;
 
                 try
                 {
