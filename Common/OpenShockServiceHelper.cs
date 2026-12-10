@@ -33,7 +33,6 @@ using OpenShock.Common.Services.Configuration;
 using OpenShock.Common.Services.Geo;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.PublicShareAccess;
-using OpenShock.Common.Services.RateLimiting;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Services.Webhook;
 using OpenShock.Common.Utils;
@@ -339,7 +338,6 @@ public static class OpenShockServiceHelper
         services.AddSingleton<IPublicShareAccessService, PublicShareAccessService>();
         services.AddScoped<IAuditService, AuditService>();
         services.AddScoped<IAutomationTokenService, AutomationTokenService>();
-        services.AddScoped<IRateLimitViolationTracker, RateLimitViolationTracker>();
 
         // Ensure GeoOptions is always resolvable so IpEnrichmentService can activate even in hosts
         // (Cron, SeedE2E) that don't call RegisterGeoOptions(). TryAdd leaves the
@@ -397,36 +395,8 @@ public static class OpenShockServiceHelper
                     context.HttpContext.User.Identity?.Name ?? "Anonymous",
                     retryAfterSeconds);
 
-                try
-                {
-                    await context.HttpContext.Response.WriteAsync("Too Many Requests. Please try again later.",
-                        cancellationToken);
-                }
-                finally
-                {
-                    // Also when the write fails: a caller that hangs up before the answer was still refused.
-                    await RecordViolationAsync();
-                }
-
-                return;
-
-                async Task RecordViolationAsync()
-                {
-                    // Anonymous callers are limited by address and have no account to flag
-                    if (!context.HttpContext.User.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var userId)) return;
-
-                    try
-                    {
-                        var tracker = context.HttpContext.RequestServices.GetRequiredService<IRateLimitViolationTracker>();
-                        // Not the request's token: the caller hanging up is no reason to lose count of this
-                        await tracker.RecordAsync(userId, RateLimitViolationTracker.DescribeEndpoint(context.HttpContext), CancellationToken.None);
-                    }
-                    catch (Exception e)
-                    {
-                        // The request is refused either way. Counting it must not turn that into an error.
-                        logger.LogError(e, "Could not count a rate limit violation of user {User}", userId);
-                    }
-                }
+                await context.HttpContext.Response.WriteAsync("Too Many Requests. Please try again later.",
+                    cancellationToken);
             };
 
             // Global fallback limiter

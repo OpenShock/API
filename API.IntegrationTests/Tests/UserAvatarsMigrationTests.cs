@@ -15,7 +15,7 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// </summary>
 public sealed class UserAvatarsMigrationTests
 {
-    private const string MigrationBefore = "20261209195958_UserRateLimitFlags";
+    private const string MigrationBefore = "20261204000000_PendingSignups";
 
     private static readonly string[] LabelsBefore =
     [

@@ -1532,49 +1532,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.ToTable("user_profiles");
             });
 
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserRateLimitFlag", b =>
-            {
-                b.Property<Guid>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("uuid")
-                    .HasColumnName("id");
-
-                b.Property<DateTime>("CreatedAt")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("created_at")
-                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                b.Property<List<string>>("Endpoints")
-                    .IsRequired()
-                    .HasColumnType("text[]")
-                    .HasColumnName("endpoints");
-
-                b.Property<DateTime>("LastViolationAt")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("last_violation_at")
-                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                b.Property<Guid>("UserId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("user_id");
-
-                b.Property<int>("ViolationCount")
-                    .HasColumnType("integer")
-                    .HasColumnName("violation_count");
-
-                b.HasKey("Id")
-                    .HasName("user_rate_limit_flags_pkey");
-
-                b.HasIndex("LastViolationAt");
-
-                b.HasIndex("UserId")
-                    .IsUnique();
-
-                b.ToTable("user_rate_limit_flags");
-            });
-
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserShare", b =>
             {
                 b.Property<Guid>("SharedWithUserId")
@@ -1976,18 +1933,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasConstraintName("fk_user_profiles_user_id");
 
                 b.Navigation("DefaultPublicShare");
-
-                b.Navigation("User");
-            });
-
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.UserRateLimitFlag", b =>
-            {
-                b.HasOne("OpenShock.Common.OpenShockDb.User", "User")
-                    .WithMany()
-                    .HasForeignKey("UserId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired()
-                    .HasConstraintName("fk_user_rate_limit_flags_user_id");
 
                 b.Navigation("User");
             });
