@@ -72,7 +72,6 @@ public sealed partial class AccountController
     [HttpGet("activate")]
     [ApiVersion(1)]
     [TrustedOrigin]
-    [ResponseCache(NoStore = true)]
     [ProducesResponseType<PendingActivationResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status400BadRequest, MediaTypeNames.Application.ProblemJson)] // AccountActivationNotFound
     public async Task<IActionResult> GetPendingActivation(CancellationToken cancellationToken)

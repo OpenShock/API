@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Npgsql;
+using OpenShock.Common.Extensions;
 using OpenShock.Common.HealthChecks;
 using OpenShock.Common.Middleware;
 using OpenShock.Common.OpenApi;
@@ -61,6 +62,27 @@ public static class OpenShockMiddlewareHelper
         }
 
         app.UseForwardedHeaders(forwardedSettings);
+
+        // Nothing may store a response unless its endpoint opts in with WithCacheControl, and then only a
+        // 200 (or the 304 that revalidates one): API responses are per-user and live, and without a header browsers and proxies may apply
+        // heuristic caching. This overrides whatever a handler set, so the rule lives in one place. Set on
+        // OnStarting so error responses get it too; the exception handler clears the endpoint before it
+        // re-executes, so a failed opted-in request falls back to no-store.
+        app.Use((context, next) =>
+        {
+            context.Response.OnStarting(static state =>
+            {
+                var context = (HttpContext)state;
+                var optIn = context.GetEndpoint()?.Metadata.GetMetadata<CacheControlMetadata>();
+
+                context.Response.Headers.CacheControl = optIn is not null && context.Response.StatusCode is StatusCodes.Status200OK or StatusCodes.Status304NotModified
+                    ? optIn.CacheControl
+                    : "no-store";
+                return Task.CompletedTask;
+            }, context);
+
+            return next(context);
+        });
 
         // Health is operational data, gated by the same allow-list as /metrics. This runs after
         // UseForwardedHeaders, so a proxied request is judged on its real client IP, and before routing,
@@ -137,9 +159,13 @@ public static class OpenShockMiddlewareHelper
             return IsAllowed(context.Connection.RemoteIpAddress, internalAllowedIpNetworks);
         });
         
-        app.MapOpenApi(OpenShockServiceHelper.OpenApiDocumentPath);
+        // The documents and the viewer change only on deploy, so a short shared cache spares repeat fetches
+        // while a new deploy still shows up within minutes
+        const string apiDocsCacheControl = "public, max-age=300";
+
+        app.MapOpenApi(OpenShockServiceHelper.OpenApiDocumentPath).WithCacheControl(apiDocsCacheControl);
         // The complete frontend document, which only a host that registered it asks for (see OpenApiAudiences)
-        if (openApiAudienceDocuments) app.MapOpenApi(OpenApiAudiences.DocumentPathPattern);
+        if (openApiAudienceDocuments) app.MapOpenApi(OpenApiAudiences.DocumentPathPattern).WithCacheControl(apiDocsCacheControl);
 
         app.MapScalarApiReference("/scalar/viewer", options =>
         {
@@ -149,7 +175,7 @@ public static class OpenShockMiddlewareHelper
 
             if (openApiAudienceDocuments)
                 options.AddDocument(OpenApiAudiences.FrontendDocumentName, "OpenShock API (complete, frontend)", OpenApiAudiences.DocumentPathPattern);
-        });
+        }).WithCacheControl(apiDocsCacheControl);
         
         // Reports whether every dependency this host needs to serve is reachable. The LCG gates its
         // self-onlining on the same set, so a probe sees exactly what the gateway acts on.
@@ -195,9 +221,8 @@ public static class OpenShockMiddlewareHelper
                 ? null
                 : new Uri($"https://{request.Host.Value}{SecurityTxtOptions.Path}");
 
-            context.Response.Headers.CacheControl = "public, max-age=3600";
             return Microsoft.AspNetCore.Http.Results.Text(options.Render(canonical), "text/plain", Encoding.UTF8);
-        }).ExcludeFromDescription();
+        }).WithCacheControl("public, max-age=3600").ExcludeFromDescription();
     }
 
     private static bool IsAllowed(IPAddress? remoteIp, IPNetwork[] allowedNetworks) =>
