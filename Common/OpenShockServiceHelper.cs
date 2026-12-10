@@ -397,22 +397,35 @@ public static class OpenShockServiceHelper
                     context.HttpContext.User.Identity?.Name ?? "Anonymous",
                     retryAfterSeconds);
 
-                await context.HttpContext.Response.WriteAsync("Too Many Requests. Please try again later.",
-                    cancellationToken);
-
-                // Anonymous callers are limited by address and have no account to flag
-                if (!context.HttpContext.User.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var userId)) return;
-
                 try
                 {
-                    var tracker = context.HttpContext.RequestServices.GetRequiredService<IRateLimitViolationTracker>();
-                    // Not the request's token: the caller hanging up is no reason to lose count of this
-                    await tracker.RecordAsync(userId, RateLimitViolationTracker.DescribeEndpoint(context.HttpContext), CancellationToken.None);
+                    await context.HttpContext.Response.WriteAsync("Too Many Requests. Please try again later.",
+                        cancellationToken);
                 }
-                catch (Exception e)
+                finally
                 {
-                    // The request is refused either way. Counting it must not turn that into an error.
-                    logger.LogError(e, "Could not count a rate limit violation of user {User}", userId);
+                    // Also when the write fails: a caller that hangs up before the answer was still refused.
+                    await RecordViolationAsync();
+                }
+
+                return;
+
+                async Task RecordViolationAsync()
+                {
+                    // Anonymous callers are limited by address and have no account to flag
+                    if (!context.HttpContext.User.TryGetClaimValueAsGuid(ClaimTypes.NameIdentifier, out var userId)) return;
+
+                    try
+                    {
+                        var tracker = context.HttpContext.RequestServices.GetRequiredService<IRateLimitViolationTracker>();
+                        // Not the request's token: the caller hanging up is no reason to lose count of this
+                        await tracker.RecordAsync(userId, RateLimitViolationTracker.DescribeEndpoint(context.HttpContext), CancellationToken.None);
+                    }
+                    catch (Exception e)
+                    {
+                        // The request is refused either way. Counting it must not turn that into an error.
+                        logger.LogError(e, "Could not count a rate limit violation of user {User}", userId);
+                    }
                 }
             };
 

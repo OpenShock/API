@@ -90,7 +90,7 @@ Gravatar off in their account. Set `GRAVATARENABLED` to `false` to show nobody's
 | Variable                                  | Required | Default value | Allowed / Example value                          |
 |-------------------------------------------|----------|---------------|--------------------------------------------------|
 | `OPENSHOCK__AVATARS__PUBLICBASEURL`       | x        |               | `https://cdn.my-openshock-instance.net`          |
-| `OPENSHOCK__AVATARS__KEYPREFIX`           |          | `avatars/`    | Empty, or ending in `/`                          |
+| `OPENSHOCK__AVATARS__KEYPREFIX`           |          | `avatars/`    | Empty, or a path ending in `/` (see below)       |
 | `OPENSHOCK__AVATARS__S3__SERVICEURL`      | x        |               | `https://ACCOUNT_ID.r2.cloudflarestorage.com`    |
 | `OPENSHOCK__AVATARS__S3__BUCKET`          | x        |               | `openshock`                                      |
 | `OPENSHOCK__AVATARS__S3__ACCESSKEYID`     | x        |               |                                                  |
@@ -101,7 +101,13 @@ Gravatar off in their account. Set `GRAVATARENABLED` to `false` to show nobody's
 | `OPENSHOCK__AVATARS__GRAVATARENABLED`     |          | `true`        | `true`, `false`                                  |
 | `OPENSHOCK__AVATARS__ALLOWMASSORPHANDELETION` |      | `false`       | `true`, `false` (Cron only, see below)           |
 
-The first five are only required to take uploads. `GRAVATARENABLED` can be set on its own.
+The variables marked as required are only required to take uploads. `GRAVATARENABLED` can be set on its own.
+
+- With the provided `docker-compose.yml`, put these in the `.env` file under the names above. The compose file hands
+  them to the API, the gateway and Cron as they are, and leaves out the ones that are not set.
+- `KEYPREFIX` is put in front of every object key, so the bucket can hold other things as well. It must not start with
+  a `/`, can only contain letters, digits, `-`, `_`, `.` and `/`, and no part between two `/` can be `.` or `..`:
+  `avatars/` and `openshock/avatars/` work, `/avatars/` does not.
 
 - An avatar's URL is `PUBLICBASEURL` followed by its object key (`avatars/<user id>/<avatar id>`, no file extension), so
   `PUBLICBASEURL` must serve the bucket's objects publicly: a custom domain or CDN in front of the bucket. The API only

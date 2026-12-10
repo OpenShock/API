@@ -162,6 +162,11 @@ public static class ConfigurationExtensions
         if (options.KeyPrefix.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')))
             throw new InvalidOperationException($"Avatars KeyPrefix can only contain letters, digits, '-', '_', '.' and '/' ({AvatarOptions.SectionName}:KeyPrefix).");
 
+        // A URL resolves "." and ".." segments away, while to S3 they are part of the key like any other:
+        // the link would be to another key than the one written.
+        if (options.KeyPrefix.Split('/').Any(segment => segment is "." or ".."))
+            throw new InvalidOperationException($"Avatars KeyPrefix must not have '.' or '..' as a path segment ({AvatarOptions.SectionName}:KeyPrefix).");
+
         if (options.S3 is AvatarS3Options s3)
         {
             // A bucket nothing links to would take uploads that are never shown.

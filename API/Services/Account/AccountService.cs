@@ -194,16 +194,17 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        // Only once the account is certainly gone: an account that survives a failed deletion keeps its image.
-        if (user.AvatarId is Guid avatarId)
-        {
-            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId);
-        }
-
         // The user's audit log goes with the account, so the deletion can only be recorded here.
         _logger.LogInformation("Account [{UserId}] deleted by [{ActorId}]", userId, executingUserId);
 
         await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
+
+        // Only once the account is certainly gone: an account that survives a failed deletion keeps its image.
+        // After the announcement, so that slow storage does not keep the account's connections open.
+        if (user.AvatarId is Guid avatarId)
+        {
+            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId);
+        }
 
         return new Success();
     }
@@ -275,15 +276,6 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        // Only once the accounts are certainly gone: accounts that survive a failed deletion keep their images.
-        foreach (var createdUser in createdUsers)
-        {
-            if (createdUser.AvatarId is Guid avatarId)
-            {
-                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId);
-            }
-        }
-
         // A deleted account's audit log is deleted with it, so this log line is the only lasting record.
         foreach (var userId in userIds)
         {
@@ -302,6 +294,16 @@ public sealed class AccountService : IAccountService
             {
                 // Not fatal. The account is gone, so its sessions cannot be used. They stay in Redis until they expire.
                 _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
+        }
+
+        // Only once the accounts are certainly gone: accounts that survive a failed deletion keep their images.
+        // After every announcement, so that slow storage does not keep the accounts' connections open.
+        foreach (var createdUser in createdUsers)
+        {
+            if (createdUser.AvatarId is Guid avatarId)
+            {
+                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId);
             }
         }
 
