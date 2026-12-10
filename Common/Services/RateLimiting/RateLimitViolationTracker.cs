@@ -82,7 +82,7 @@ public sealed class RateLimitViolationTracker : IRateLimitViolationTracker
             VALUES ({id}, {userId}, {Threshold}, {endpoints}, {now}, {now})
             ON CONFLICT (user_id) DO UPDATE SET
                 violation_count = user_rate_limit_flags.violation_count + EXCLUDED.violation_count,
-                last_violation_at = EXCLUDED.last_violation_at,
+                last_violation_at = GREATEST(user_rate_limit_flags.last_violation_at, EXCLUDED.last_violation_at),
                 endpoints = ARRAY(SELECT DISTINCT e FROM unnest(user_rate_limit_flags.endpoints || EXCLUDED.endpoints) AS e ORDER BY e)
             """, cancellationToken);
     }
