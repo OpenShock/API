@@ -11,30 +11,41 @@
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "platformAutomerge": false,
+  "updateNotScheduled": false,
   "postUpdateOptions": ["pnpmDedupe"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "pnpm in Dockerfiles: the version installed through the PNPM_VERSION build argument",
+      "managerFilePatterns": ["/(^|/)Dockerfile[^/]*$/"],
+      "matchStrings": ["ARG PNPM_VERSION=(?<currentValue>\\S+)"],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm"
+    }
+  ],
   "packageRules": [
     {
-      "description": "One PR for all GitHub Actions updates",
+      "description": "GitHub Actions: one PR for every action update",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
       "groupName": "github-actions"
     },
     {
-      "description": "GitHub Actions digest, patch and minor bumps merge themselves",
+      "description": "GitHub Actions: digest, patch and minor updates merge themselves, majors wait for a human",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action"],
       "matchUpdateTypes": ["digest", "pinDigest", "patch", "minor"],
       "automerge": true
     },
     {
-      "description": "One PR for all non-major npm updates, which merges itself. Majors always wait for a human",
+      "description": "npm: one PR for every non-major update, which merges itself. Majors wait for a human",
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "npm non-major",
       "automerge": true
     },
     {
-      "description": "pnpm overrides are security floors for transitive packages, not versions to bump",
+      "description": "npm overrides: these are security floors for transitive packages, not versions to bump",
       "matchManagers": ["npm"],
       "matchDepTypes": [
         "pnpm-workspace.overrides",
@@ -44,29 +55,53 @@
       "enabled": false
     },
     {
-      "description": "Our own packages skip the release-age delay, as in pnpm-workspace.yaml",
+      "description": "Our own npm packages: no release-age delay, as in pnpm-workspace.yaml",
       "matchPackageNames": ["@openshock/**"],
       "minimumReleaseAge": null
     },
     {
-      "description": "Wrangler, the Cloudflare adapter and Cloudflare's packages pin each other as peers, so a bump to one alone fails install. They move together in one PR",
+      "description": "Cloudflare: wrangler, the adapter and Cloudflare's packages pin each other as peers, so a bump to one alone fails install. One PR, majors included",
       "matchPackageNames": [
         "wrangler",
         "miniflare",
         "@cloudflare/**",
         "@sveltejs/adapter-cloudflare"
       ],
-      "groupName": "cloudflare"
+      "groupName": "cloudflare",
+      "separateMajorMinor": false
     },
     {
-      "description": "One PR for all non-major NuGet updates, which merges itself. Majors always wait for a human",
+      "description": "Prettier: bumping it or a plugin reformats the code, which Renovate cannot do, so it gets its own PR for a human to format",
+      "matchPackageNames": [
+        "prettier",
+        "prettier-plugin-*",
+        "@*/prettier-plugin-*"
+      ],
+      "groupName": "prettier",
+      "automerge": false
+    },
+    {
+      "description": "Node toolchain: Node, pnpm and the Node images move together in one PR, majors included, and wait for a human",
+      "matchDepNames": ["node", "pnpm"],
+      "groupName": "node toolchain",
+      "separateMajorMinor": false,
+      "automerge": false
+    },
+    {
+      "description": "NuGet: one PR for every non-major update, which merges itself. Majors wait for a human",
       "matchManagers": ["nuget"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "nuget non-major",
       "automerge": true
     },
     {
-      "description": "The .NET SDK pin and the .NET images must move together, and are bumped by hand",
+      "description": "Our own NuGet packages: no release-age delay, as for @openshock npm packages",
+      "matchManagers": ["nuget"],
+      "matchPackageNames": ["OpenShock.*"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": ".NET SDK and images: the SDK pin and the images move together in one PR, majors included, and wait for a human",
       "matchPackageNames": [
         "dotnet-sdk",
         "mcr.microsoft.com/dotnet/sdk",
@@ -74,12 +109,7 @@
         "mcr.microsoft.com/dotnet/runtime"
       ],
       "groupName": "dotnet sdk and images",
-      "automerge": false
-    },
-    {
-      "description": "Prettier reformats the email templates when bumped, and Renovate cannot run the formatter, so it gets its own PR for a human to format",
-      "matchPackageNames": ["prettier"],
-      "groupName": "prettier",
+      "separateMajorMinor": false,
       "automerge": false
     }
   ]
