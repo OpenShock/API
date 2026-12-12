@@ -112,7 +112,7 @@ public sealed partial class PublicController
         var passwordRequired = false;
         if (publicShare.HasPassword)
         {
-            var unlocked = await IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
+            var unlocked = IsUnlocked(publicShare.Id, publicShare.Author.Id, publicShare.PasswordStamp, unlockToken);
             passwordRequired = !unlocked;
         }
 
@@ -146,14 +146,14 @@ public sealed partial class PublicController
     }
 
     /// <summary>The owner always gets in; anyone else needs a token from entering the current password.</summary>
-    private async Task<bool> IsUnlocked(Guid publicShareId, Guid ownerId, Guid? passwordStamp, string? unlockToken)
+    private bool IsUnlocked(Guid publicShareId, Guid ownerId, Guid? passwordStamp, string? unlockToken)
     {
         var userId = User.TryGetOpenShockUserIdentity()?.GetClaimValueAsGuid(ClaimTypes.NameIdentifier);
         if (userId == ownerId) return true;
 
         if (passwordStamp is not Guid stamp) return false;
 
-        return await HttpContext.RequestServices.GetRequiredService<IPublicShareAccessService>()
-            .IsTokenValidAsync(publicShareId, stamp, unlockToken);
+        return HttpContext.RequestServices.GetRequiredService<IPublicShareAccessService>()
+            .IsTokenValid(publicShareId, stamp, unlockToken);
     }
 }
