@@ -217,7 +217,9 @@ name = "openshock-avatar-processor"
 version = "1.0.0"
 dependencies = [
  "image",
+ "libc",
  "libwebp-sys",
+ "moxcms",
  "png",
 ]
 

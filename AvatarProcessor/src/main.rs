@@ -9,9 +9,10 @@
 //! | 0    | stdout holds the avatar                                        |
 //! | 1    | something went wrong in here, see stderr                       |
 //! | 2    | not a PNG, JPEG, GIF or WebP image, or a broken one            |
-//! | 3    | the image has more pixels per side than allowed                |
+//! | 3    | the image has more pixels than allowed, per side or in all     |
 //! | 4    | the upload has more bytes than allowed                         |
-//! | 5    | the animation has too many frames, or is too large as an avatar |
+//! | 5    | the animation has too many frames, too many pixels in all of   |
+//! |      | them together, or is too large as an avatar                    |
 //!
 //! Codes 2 to 5 are the uploader's doing, code 1 and anything else is ours.
 //!
@@ -19,7 +20,10 @@
 //! An animation (a GIF, an animated PNG or an animated WebP with more than one frame) stays an animation,
 //! smaller. Decoding, which is what meets the uploader's bytes, is all Rust. Encoding is libwebp, see
 //! `webp.rs`.
+//!
+//! On Linux the process gives up what it has no use for before it reads the upload, see `confine.rs`.
 
+mod confine;
 mod webp;
 
 use std::io::{self, Cursor, Read, Write};
@@ -31,7 +35,8 @@ use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::error::{ImageError, LimitErrorKind};
 use image::imageops::{self, FilterType};
-use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
+use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
 const EXIT_INTERNAL: u8 = 1;
 const EXIT_INVALID_IMAGE: u8 = 2;
@@ -39,15 +44,28 @@ const EXIT_DIMENSIONS_TOO_LARGE: u8 = 3;
 const EXIT_INPUT_TOO_LARGE: u8 = 4;
 const EXIT_ANIMATION_TOO_LARGE: u8 = 5;
 
-/// What decoding may allocate. A 4096x4096 image at 16 bits per channel is 512 MiB decoded, which is
-/// more than an avatar is worth: such an image is refused as too large.
+/// What decoding may allocate, for the pixels of a still image and for whatever else a decoder needs. A
+/// 4096x4096 image at 16 bits per channel is 128 MiB decoded, so everything within the sides the API
+/// allows fits. With larger sides allowed, an image above this is refused as too large.
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Most pixels an animation may have in all of its frames together as uploaded, before any of them is
+/// scaled down. Every frame is decoded and scaled down whole, and that is what takes the time: a few
+/// seconds for this many. It leaves 250 frames of 1264x1264, or 23 of 4096x4096.
+const MAX_ANIMATION_DECODED_PIXELS: u64 = 400_000_000;
+
+/// Largest side a WebP can have.
+const MAX_AVATAR_SIZE: u32 = 16383;
 
 /// Most frames an animated avatar may have. Every one of them is decoded, resized and encoded.
 const MAX_ANIMATION_FRAMES: usize = 250;
 
 /// Most bytes an animated avatar may have once resized. It is loaded wherever the user is shown.
 const MAX_ANIMATION_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Bound the total canvas pixels passed to the animation encoder. The encoder retains frames until
+/// assembly, so limiting each frame alone does not bound its memory use.
+const MAX_ANIMATION_TOTAL_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Longest a single frame may be shown, in milliseconds. Keeps the animation's clock far from overflowing.
 const MAX_FRAME_DELAY_MS: u32 = 60_000;
@@ -61,6 +79,8 @@ struct Options {
     max_dimension: u32,
     /// Most bytes the upload may have.
     max_input_bytes: u64,
+    /// Most pixels an animation may have in all of its frames together, as uploaded.
+    max_animation_decoded_pixels: u64,
 }
 
 #[derive(Debug)]
@@ -102,12 +122,15 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Failure> {
+    // Before anything of the upload is read.
+    confine::confine().map_err(Failure::Internal)?;
+
     let options = parse_args(std::env::args().skip(1)).map_err(Failure::Internal)?;
 
     let mut input = Vec::new();
     io::stdin()
         .lock()
-        .take(options.max_input_bytes + 1)
+        .take(options.max_input_bytes.saturating_add(1))
         .read_to_end(&mut input)
         .map_err(|e| Failure::Internal(format!("reading stdin failed: {e}")))?;
 
@@ -121,18 +144,25 @@ fn run() -> Result<(), Failure> {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let mut options = Options { size: 512, animated_size: 256, max_dimension: 4096, max_input_bytes: 10 * 1024 * 1024 };
+    let mut options = Options {
+        size: 512,
+        animated_size: 256,
+        max_dimension: 4096,
+        max_input_bytes: 10 * 1024 * 1024,
+        max_animation_decoded_pixels: MAX_ANIMATION_DECODED_PIXELS,
+    };
 
     while let Some(name) = args.next() {
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
         let number: u64 = value.parse().map_err(|_| format!("{name} needs a number, got '{value}'"))?;
-        let dimension = || u32::try_from(number).ok().filter(|n| (1..=16384).contains(n)).ok_or_else(|| format!("{name} must be between 1 and 16384"));
+        let dimension = |most: u32| u32::try_from(number).ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| format!("{name} must be between 1 and {most}"));
 
         match name.as_str() {
-            "--size" => options.size = dimension()?,
-            "--animated-size" => options.animated_size = dimension()?,
-            "--max-dimension" => options.max_dimension = dimension()?,
+            "--size" => options.size = dimension(MAX_AVATAR_SIZE)?,
+            "--animated-size" => options.animated_size = dimension(MAX_AVATAR_SIZE)?,
+            "--max-dimension" => options.max_dimension = dimension(65535)?,
             "--max-input-bytes" => options.max_input_bytes = number,
+            "--max-animation-decoded-pixels" => options.max_animation_decoded_pixels = number,
             _ => return Err(format!("unknown argument '{name}'")),
         }
     }
@@ -142,7 +172,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
 
 /// Decodes `input`, crops it to a centered square and scales that down to the avatar's size. It comes out
 /// as a WebP, animated if the input was. Everything the file carried besides its pixels (EXIF, ICC
-/// profile, comments) is left behind.
+/// profile, comments) is left behind, after a still image's colors were converted from its profile.
 fn process(input: &[u8], options: &Options) -> Result<Vec<u8>, Failure> {
     if input.len() as u64 > options.max_input_bytes {
         return Err(Failure::InputTooLarge);
@@ -193,12 +223,20 @@ fn process(input: &[u8], options: &Options) -> Result<Vec<u8>, Failure> {
 }
 
 fn process_still(mut decoder: impl ImageDecoder, options: &Options) -> Result<Vec<u8>, Failure> {
+    // The decoders hold what they allocate on the side to the limit they were given, but not the pixels
+    // themselves, which is the largest allocation of all.
+    if decoder.total_bytes() > MAX_DECODE_ALLOC_BYTES {
+        return Err(Failure::DimensionsTooLarge(format!("the image is too large: {} bytes decoded", decoder.total_bytes())));
+    }
+
     // A phone stores a portrait photo sideways and says so in EXIF, which does not survive re-encoding.
     let orientation = decoder.orientation().map_err(decode_failure)?;
+    // Nor does the color profile. A profile that cannot be read is not a reason to refuse the image.
+    let profile = decoder.icc_profile().ok().flatten();
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_failure)?;
     image.apply_orientation(orientation);
 
-    encode_still(&image, options)
+    encode_still(&image, profile.as_deref(), options)
 }
 
 /// What a GIF, an animated PNG or an animated WebP holds. With one frame it is a still image like any
@@ -211,11 +249,14 @@ fn process_frames(mut frames: Frames, options: &Options) -> Result<Vec<u8>, Fail
     };
     let second = match frames.next() {
         Some(frame) => frame.map_err(decode_failure)?,
-        None => return encode_still(&DynamicImage::ImageRgba8(first.into_buffer()), options),
+        None => return encode_still(&DynamicImage::ImageRgba8(first.into_buffer()), None, options),
     };
 
-    let (x, y, side) = centered_square(first.buffer().width(), first.buffer().height())?;
+    let (width, height) = first.buffer().dimensions();
+    let decoded_frame_pixels = u64::from(width) * u64::from(height);
+    let (x, y, side) = centered_square(width, height)?;
     let avatar_side = side.min(options.animated_size);
+    let frame_pixels = u64::from(avatar_side) * u64::from(avatar_side);
     let mut encoder = webp::AnimationEncoder::new(avatar_side, avatar_side).map_err(encode_failure)?;
 
     // When the frame being added starts to show, counted from the start of the animation.
@@ -224,6 +265,13 @@ fn process_frames(mut frames: Frames, options: &Options) -> Result<Vec<u8>, Fail
     for (index, frame) in [Ok(first), Ok(second)].into_iter().chain(frames).enumerate() {
         if index >= MAX_ANIMATION_FRAMES {
             return Err(Failure::AnimationTooLarge(format!("the animation has more than {MAX_ANIMATION_FRAMES} frames")));
+        }
+        // The count alone does not bound the work: a frame can be a thousand times the size of another.
+        if decoded_frame_pixels.saturating_mul(index as u64 + 1) > options.max_animation_decoded_pixels {
+            return Err(Failure::AnimationTooLarge(format!("the animation has more than {} pixels in all of its frames together", options.max_animation_decoded_pixels)));
+        }
+        if frame_pixels.saturating_mul(index as u64 + 1) > MAX_ANIMATION_TOTAL_PIXELS {
+            return Err(Failure::AnimationTooLarge("the animation's frames are too large to encode safely".to_owned()));
         }
 
         let frame = frame.map_err(decode_failure)?;
@@ -234,7 +282,7 @@ fn process_frames(mut frames: Frames, options: &Options) -> Result<Vec<u8>, Fail
         let mut square = imageops::crop_imm(&canvas, x, y, side, side).to_image();
         if side > avatar_side {
             // Cheaper than what a still image gets, as this runs once per frame.
-            square = imageops::resize(&square, avatar_side, avatar_side, FilterType::Triangle);
+            square = scale_down(square, avatar_side, FilterType::Triangle);
         }
 
         // At most 250 frames of at most a minute each, which fits with room to spare.
@@ -250,14 +298,72 @@ fn process_frames(mut frames: Frames, options: &Options) -> Result<Vec<u8>, Fail
     Ok(output)
 }
 
-fn encode_still(image: &DynamicImage, options: &Options) -> Result<Vec<u8>, Failure> {
+/// `profile` is the ICC profile the image came with, if any.
+fn encode_still(image: &DynamicImage, profile: Option<&[u8]>, options: &Options) -> Result<Vec<u8>, Failure> {
     let (x, y, side) = centered_square(image.width(), image.height())?;
-    let mut square = image.crop_imm(x, y, side, side);
+    let mut square = image.crop_imm(x, y, side, side).into_rgba8();
     if side > options.size {
-        square = square.resize_exact(options.size, options.size, FilterType::Lanczos3);
+        square = scale_down(square, options.size, FilterType::Lanczos3);
+    }
+    if let Some(profile) = profile {
+        convert_to_srgb(&mut square, profile);
     }
 
-    webp::encode_still(&square.to_rgba8()).map_err(encode_failure)
+    webp::encode_still(&square).map_err(encode_failure)
+}
+
+/// Scales a square image down to `side` pixels a side.
+///
+/// Where the image has transparency, the colors are multiplied by it first. A pixel that cannot be seen
+/// still has a color, often white, and scaling would otherwise mix it into the pixels next to it and
+/// leave a pale line around whatever the image shows.
+fn scale_down(mut image: RgbaImage, side: u32, filter: FilterType) -> RgbaImage {
+    let has_transparency = image.pixels().any(|pixel| pixel[3] != 255);
+    if has_transparency {
+        for pixel in image.pixels_mut() {
+            let alpha = u32::from(pixel[3]);
+            for color in &mut pixel.0[..3] {
+                *color = ((u32::from(*color) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+
+    let mut scaled = imageops::resize(&image, side, side, filter);
+
+    if has_transparency {
+        for pixel in scaled.pixels_mut() {
+            let alpha = u32::from(pixel[3]);
+            if alpha == 0 {
+                pixel.0 = [0, 0, 0, 0];
+                continue;
+            }
+            for color in &mut pixel.0[..3] {
+                // A sharpening filter can leave a color a little above its alpha.
+                *color = ((u32::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+
+    scaled
+}
+
+/// Converts the colors of an image from the ICC profile it came with to sRGB, which is what an image
+/// without a profile is taken to be. A photo from a phone is usually Display P3, and looks washed out
+/// when its profile is dropped and nothing else is done.
+///
+/// A profile that is broken, or not one for RGB (a grayscale or CMYK image arrives here as RGB already),
+/// leaves the colors as they are.
+fn convert_to_srgb(image: &mut RgbaImage, profile: &[u8]) {
+    let Ok(source) = ColorProfile::new_from_slice(profile) else { return };
+    if source.color_space != DataColorSpace::Rgb {
+        return;
+    }
+    let Ok(transform) = source.create_transform_8bit(Layout::Rgba, &ColorProfile::new_srgb(), Layout::Rgba, TransformOptions::default()) else { return };
+
+    let mut converted = vec![0u8; image.as_raw().len()];
+    if transform.transform(image.as_raw(), &mut converted).is_ok() {
+        image.copy_from_slice(&converted);
+    }
 }
 
 /// Where the largest square in the middle of an image starts, and how long its sides are.
@@ -292,7 +398,7 @@ mod tests {
     use image::{Frame, Rgb, RgbImage, Rgba, RgbaImage};
 
     fn options() -> Options {
-        Options { size: 64, animated_size: 32, max_dimension: 256, max_input_bytes: 1024 * 1024 }
+        Options { size: 64, animated_size: 32, max_dimension: 256, max_input_bytes: 1024 * 1024, max_animation_decoded_pixels: MAX_ANIMATION_DECODED_PIXELS }
     }
 
     fn encode(image: &DynamicImage, format: ImageFormat) -> Vec<u8> {
@@ -414,6 +520,16 @@ mod tests {
     }
 
     #[test]
+    fn animation_with_too_many_pixels_in_all_is_refused() {
+        // Three frames fit, a fourth does not.
+        let options = Options { max_animation_decoded_pixels: 120 * 60 * 3, ..options() };
+
+        assert_eq!(decode_animation(&process(&animated_gif(120, 60, 3), &options).unwrap()).len(), 3);
+        assert!(matches!(process(&animated_gif(120, 60, 4), &options), Err(Failure::AnimationTooLarge(_))));
+        assert!(matches!(process(&animated_png(120, 60, 4), &options), Err(Failure::AnimationTooLarge(_))));
+    }
+
+    #[test]
     fn animated_gif_with_too_many_pixels_is_refused() {
         let result = process(&animated_gif(300, 10, 2), &options());
         assert!(matches!(result, Err(Failure::DimensionsTooLarge(_))));
@@ -511,6 +627,77 @@ mod tests {
     }
 
     #[test]
+    fn an_image_that_decodes_to_more_than_may_be_allocated_is_refused() {
+        // Within the pixels allowed per side, and 257 MiB decoded at 16 bits per channel. It is all one
+        // color, so the file itself is small.
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 5800, 5800);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Sixteen);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&vec![0x7f; 5800 * 5800 * 8]).unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(bytes.len() < 1024 * 1024);
+
+        let options = Options { max_dimension: 8192, ..options() };
+        assert!(matches!(process(&bytes, &options), Err(Failure::DimensionsTooLarge(_))));
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_bleed_into_the_ones_next_to_them() {
+        // Black on the right, nothing on the left, and that nothing is white.
+        let image = RgbaImage::from_fn(1000, 1000, |x, _| if x < 497 { Rgba([255, 255, 255, 0]) } else { Rgba([0, 0, 0, 255]) });
+        let options = Options { size: 100, max_dimension: 1000, ..options() };
+
+        let avatar = decode_still(&process(&encode(&DynamicImage::ImageRgba8(image), ImageFormat::Png), &options).unwrap());
+
+        // Lossy, so not exactly black, but nowhere near the gray that white mixed in gives.
+        for pixel in avatar.pixels().filter(|pixel| pixel[3] >= 32) {
+            assert!(pixel[0] <= 40 && pixel[1] <= 40 && pixel[2] <= 40, "{pixel:?}");
+        }
+        assert_eq!(avatar.get_pixel(10, 50)[3], 0);
+        assert_eq!(avatar.get_pixel(90, 50)[3], 255);
+    }
+
+    fn png_with_profile(color: [u8; 4], profile: Vec<u8>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut info = png::Info::with_size(32, 32);
+            info.color_type = png::ColorType::Rgba;
+            info.bit_depth = png::BitDepth::Eight;
+            info.icc_profile = Some(profile.into());
+            let mut writer = png::Encoder::with_info(&mut bytes, info).unwrap().write_header().unwrap();
+            writer.write_image_data(&color.repeat(32 * 32)).unwrap();
+            writer.finish().unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn colors_are_converted_from_the_profile_of_the_image() {
+        let color = [200, 60, 60, 255];
+        let display_p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let srgb = ColorProfile::new_srgb().encode().unwrap();
+
+        let from_p3 = *decode_still(&process(&png_with_profile(color, display_p3), &options()).unwrap()).get_pixel(16, 16);
+        let from_srgb = *decode_still(&process(&png_with_profile(color, srgb), &options()).unwrap()).get_pixel(16, 16);
+
+        // The same numbers are a stronger red in Display P3 than in sRGB.
+        assert!(from_srgb[0].abs_diff(200) <= 6 && from_srgb[1].abs_diff(60) <= 6, "{from_srgb:?}");
+        assert!(from_p3[0] >= 210 && from_p3[1] <= 50, "{from_p3:?}");
+        assert_eq!(from_p3[3], 255);
+    }
+
+    #[test]
+    fn a_broken_profile_leaves_the_colors_as_they_are() {
+        let avatar = process(&png_with_profile([200, 60, 60, 255], b"not a color profile".to_vec()), &options()).unwrap();
+        let pixel = *decode_still(&avatar).get_pixel(16, 16);
+        assert!(pixel[0].abs_diff(200) <= 6 && pixel[1].abs_diff(60) <= 6, "{pixel:?}");
+    }
+
+    #[test]
     fn too_many_bytes_are_refused() {
         let options = Options { max_input_bytes: 16, ..options() };
         let result = process(&encode(&gradient(80, 80), ImageFormat::Png), &options);
@@ -525,6 +712,9 @@ mod tests {
 
         assert!(parse_args(["--size".to_owned()].into_iter()).is_err());
         assert!(parse_args(["--size", "0"].map(String::from).into_iter()).is_err());
+        // One more than a WebP can be
+        assert!(parse_args(["--size", "16384"].map(String::from).into_iter()).is_err());
+        assert_eq!(parse_args(["--max-animation-decoded-pixels", "5000"].map(String::from).into_iter()).unwrap().max_animation_decoded_pixels, 5000);
         assert!(parse_args(["--nope", "1"].map(String::from).into_iter()).is_err());
     }
 }

@@ -1,6 +1,7 @@
 //! Writes WebP files with libwebp, Google's own encoder, which libwebp-sys builds from the source it
-//! carries. This is all of the C in the processor, and all of its `unsafe`. Nothing an uploader sent gets
-//! here as bytes: what is encoded are pixels that were decoded, cropped and resized in Rust.
+//! carries. This is all of the C in the processor, and all of its `unsafe` apart from a few calls into the
+//! operating system in `confine.rs`. Nothing an uploader sent gets here as bytes: what is encoded are
+//! pixels that were decoded, cropped and resized in Rust.
 
 use std::ffi::{c_int, c_void, CStr};
 use std::mem::MaybeUninit;

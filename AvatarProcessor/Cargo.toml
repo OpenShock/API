@@ -12,6 +12,13 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # Encoding is libwebp, Google's own C library, built from the source this crate carries. Nothing else
 # writes animated WebP well. It is only ever handed pixels that were decoded in here.
 libwebp-sys = "0.14.5"
+# Converts a still image's colors from the ICC profile it came with to sRGB. All Rust, and what image
+# itself uses for color.
+moxcms = "0.8.1"
+
+# For the limits the process sets on itself before it reads the upload, see confine.rs.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # The tests write animated PNGs with it, which image itself cannot. The same crate image decodes them with.

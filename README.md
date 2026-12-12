@@ -124,7 +124,8 @@ The variables marked as required are only required to take uploads. `GRAVATARENA
   `ALLOWMASSORPHANDELETION` to `true` on Cron, let the cleanup run once, and remove it again.
 - Uploads are decoded and re-encoded by a separate program, the avatar processor ([AvatarProcessor/](AvatarProcessor)),
   so that this does not happen inside the API. The container image includes it. When building from source it is built
-  together with the API if `cargo` is installed.
+  together with the API if `cargo` is installed. On Linux it limits its own memory and processor time and can open no
+  files or sockets, but it runs as the same user as the API.
 
 ## EMail
 

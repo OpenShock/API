@@ -16,7 +16,10 @@ namespace OpenShock.API.Services.Avatars;
 /// Decoding an image a stranger sent is the riskiest thing the API does with an upload, so it does not
 /// happen in this process, which holds the database and every session. The processor is given none of the
 /// API's environment, so it starts without the connection strings and secrets in it, and whatever goes
-/// wrong in there ends with that process.
+/// wrong in there ends with that process. On Linux the processor also limits itself before it reads the
+/// image: in memory and processor time, and to the files it was started with, so it can open neither a
+/// file nor a socket (<c>AvatarProcessor/src/confine.rs</c>). It still runs as the same user as the API,
+/// so this is a second line of defence behind decoders written in a memory-safe language, not a sandbox.
 /// </remarks>
 public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
 {
@@ -36,8 +39,9 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
     private const int MaxErrorOutputChars = 2048;
 
     /// <summary>
-    /// The largest still image allowed takes about a second, a long animation of large frames a good deal
-    /// more. Anything near this is stuck, or not worth waiting for.
+    /// The largest still image allowed takes about a second. An animation takes longer the more pixels its
+    /// frames have between them, and the processor refuses one above what takes a few seconds. Anything
+    /// near this is stuck, or not worth waiting for.
     /// </summary>
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
