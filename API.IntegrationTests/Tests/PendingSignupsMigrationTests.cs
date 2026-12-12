@@ -44,18 +44,18 @@ public sealed class PendingSignupsMigrationTests
         {
             await db.GetService<IMigrator>().MigrateAsync(MigrationBefore);
 
-            db.Users.AddRange(
-                NewUser(withPassword, "migratepassword", passwordHash, isActivated: false),
-                NewUser(withOAuth, "migrateoauth", passwordHash: null, isActivated: false),
-                NewUser(activated, "migrateactivated", passwordHash, isActivated: true),
-                NewUser(staff, "migratestaff", passwordHash, isActivated: false, RoleType.Staff),
-                NewUser(deactivated, "migratedeactivated", passwordHash, isActivated: false),
-                NewUser(ownsHub, "migratehub", passwordHash, isActivated: false),
-                NewUser(ownsApiToken, "migrateapitoken", passwordHash, isActivated: false),
-                NewUser(twoIdentities, "migratetwoidentities", passwordHash: null, isActivated: false),
-                // Nothing to resume a signup with, so there is nothing to move it to.
-                NewUser(noCredential, "migratenocredential", passwordHash: null, isActivated: false),
-                NewUser(invited, "migrateinvited", passwordHash, isActivated: false));
+            // Raw SQL, as the current model has user columns this schema version does not
+            await InsertUser(db, withPassword, "migratepassword", passwordHash, isActivated: false);
+            await InsertUser(db, withOAuth, "migrateoauth", passwordHash: null, isActivated: false);
+            await InsertUser(db, activated, "migrateactivated", passwordHash, isActivated: true);
+            await InsertUser(db, staff, "migratestaff", passwordHash, isActivated: false, RoleType.Staff);
+            await InsertUser(db, deactivated, "migratedeactivated", passwordHash, isActivated: false);
+            await InsertUser(db, ownsHub, "migratehub", passwordHash, isActivated: false);
+            await InsertUser(db, ownsApiToken, "migrateapitoken", passwordHash, isActivated: false);
+            await InsertUser(db, twoIdentities, "migratetwoidentities", passwordHash: null, isActivated: false);
+            // Nothing to resume a signup with, so there is nothing to move it to.
+            await InsertUser(db, noCredential, "migratenocredential", passwordHash: null, isActivated: false);
+            await InsertUser(db, invited, "migrateinvited", passwordHash, isActivated: false);
             // Anyone can invite any account. The invite would be deleted with it and not come back.
             db.UserShareInvites.Add(new UserShareInvite { Id = Guid.CreateVersion7(), OwnerId = activated, RecipientUserId = invited });
             db.UserOAuthConnections.Add(new UserOAuthConnection { UserId = withOAuth, ProviderKey = "discord", ExternalId = "migrate-external-id", DisplayName = "External" });
@@ -121,14 +121,13 @@ public sealed class PendingSignupsMigrationTests
         }
     }
 
-    private static User NewUser(Guid id, string name, string? passwordHash, bool isActivated, params RoleType[] roles) => new()
+    private static async Task InsertUser(OpenShockContext db, Guid id, string name, string? passwordHash, bool isActivated, params RoleType[] roles)
     {
-        Id = id,
-        Name = name,
-        Email = $"{name}@test.org",
-        PasswordHash = passwordHash,
-        Roles = [.. roles],
-        CreatedAt = DateTime.UtcNow - TimeSpan.FromDays(30),
-        ActivatedAt = isActivated ? DateTime.UtcNow - TimeSpan.FromDays(30) : null
-    };
+        var email = $"{name}@test.org";
+        var createdAt = DateTime.UtcNow - TimeSpan.FromDays(30);
+        DateTime? activatedAt = isActivated ? createdAt : null;
+
+        await db.Database.ExecuteSqlAsync(
+            $"INSERT INTO users (id, name, email, password_hash, roles, created_at, activated_at) VALUES ({id}, {name}, {email}, {passwordHash}, {roles}, {createdAt}, {activatedAt})");
+    }
 }

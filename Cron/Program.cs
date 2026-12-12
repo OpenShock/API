@@ -13,6 +13,8 @@ var databaseOptions = builder.RegisterDatabaseOptions();
 builder.RegisterMetricsOptions();
 // The outbox dispatcher builds activation/reset links, so it needs the frontend base URL.
 builder.RegisterFrontendOptions();
+// The job that deletes deactivated accounts deletes their avatars from the bucket as well.
+builder.RegisterAvatarOptions();
 
 builder.Services.AddOpenShockMemDB(redisOptions);
 builder.Services.AddOpenShockDB(databaseOptions);

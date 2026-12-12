@@ -129,7 +129,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
                 {
                     Id = Guid.Empty,
                     Name = "Guest",
-                    Image = GravatarUtils.GuestImageUrl,
+                    Image = UserImageUrls.GuestImageUrl,
                     ConnectionId = Context.ConnectionId,
                     CustomName = customName,
                     AdditionalItems = additionalItems

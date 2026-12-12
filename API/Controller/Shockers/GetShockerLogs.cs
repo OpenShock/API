@@ -92,14 +92,14 @@ public sealed partial class ShockerController
                             {
                                 Id = Guid.Empty,
                                 Name = "Guest",
-                                Image = GravatarUtils.GuestImageUrl,
+                                Image = UserImageUrls.GuestImageUrl,
                                 CustomName = x.CustomName
                             }
                             : new ControlLogSenderLight
                             {
                                 Id = x.ControlledByUserId.Value,
                                 Name = "Deleted User",
-                                Image = GravatarUtils.GuestImageUrl,
+                                Image = UserImageUrls.GuestImageUrl,
                                 CustomName = x.CustomName
                             }
                 })
@@ -168,14 +168,14 @@ public sealed partial class ShockerController
                         {
                             Id = Guid.Empty,
                             Name = "Guest",
-                            Image = GravatarUtils.GuestImageUrl,
+                            Image = UserImageUrls.GuestImageUrl,
                             CustomName = x.Log.CustomName
                         }
                         : new ControlLogSenderLight
                         {
                             Id = x.Log.ControlledByUserId.Value,
                             Name = "Deleted User",
-                            Image = GravatarUtils.GuestImageUrl,
+                            Image = UserImageUrls.GuestImageUrl,
                             CustomName = x.Log.CustomName
                         }
             },

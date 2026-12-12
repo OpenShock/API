@@ -66,6 +66,28 @@ public static class RateLimitPartitions
             });
     }
 
+    /// <summary>
+    /// Avatar upload limiter: a handful per user at once, each of which comes back two minutes after it
+    /// was used. Someone trying out pictures is slowed down a little, not locked out until a window ends.
+    /// </summary>
+    public static RateLimitPartition<string> AvatarUpload(HttpContext context)
+    {
+        if (TryBypass(context) is RateLimitPartition<string> bypassPartition) return bypassPartition;
+
+        // The endpoint is behind authentication, so there is a user. The address is only a fallback.
+        var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var partition = string.IsNullOrEmpty(userId) ? $"avatar-upload-ip-{context.GetRemoteIP()}" : $"avatar-upload-user-{userId}";
+
+        return RateLimitPartition.GetTokenBucketLimiter(partition, _ => new TokenBucketRateLimiterOptions
+        {
+            TokenLimit = 5,
+            TokensPerPeriod = 1,
+            ReplenishmentPeriod = TimeSpan.FromMinutes(2),
+            // Over the limit means 429 now, with when the next upload is possible. Nothing waits in line.
+            QueueLimit = 0
+        });
+    }
+
     /// <summary>Authentication endpoints limiter: a small fixed window per IP.</summary>
     public static RateLimitPartition<string> Auth(HttpContext context)
     {

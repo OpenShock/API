@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http.Connections;
 using OpenShock.API.Options.OAuth;
 using OpenShock.API.Realtime;
 using OpenShock.API.Services.Account;
+using OpenShock.API.Services.Avatars;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.API.Services.LCGNodeProvisioner;
 using OpenShock.API.Services.OAuthConnection;
@@ -17,6 +18,7 @@ using OpenShock.Common;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Hubs;
 using OpenShock.Common.OpenApi;
+using OpenShock.Common.Options;
 using OpenShock.Common.Services;
 using OpenShock.Common.Services.Device;
 using OpenShock.Common.Services.Ota;
@@ -34,6 +36,7 @@ builder.RegisterAccountOptions();
 // The API never sends mail, but it must know whether anything ever will: with mail disabled there is
 // no activation code, so accounts are created on signup instead of waiting for one.
 builder.RegisterMailOptions();
+var avatarOptions = builder.RegisterAvatarOptions();
 
 builder.Services
     .AddOpenShockMemDB(redisOptions)
@@ -155,6 +158,22 @@ builder.Services.AddScoped<IUserService, UserService>();
 builder.Services.AddScoped<IApiTokenService, ApiTokenService>();
 builder.Services.AddScoped<IPublicShareService, PublicShareService>();
 builder.Services.AddScoped<ILCGNodeProvisioner, LCGNodeProvisioner>();
+builder.Services.AddSingleton<IAvatarImageProcessor, AvatarProcessorProcess>();
+builder.Services.AddScoped<IAvatarService, AvatarService>();
+
+if (avatarOptions.CanServe && !avatarOptions.CanStore)
+{
+    // The gateway gets by with the URL alone, the API does not: it is the one that takes the uploads.
+    throw new InvalidOperationException($"Avatars are configured without a bucket to keep them in ({AvatarOptions.SectionName}:S3).");
+}
+
+if (avatarOptions.CanStore && !File.Exists(AvatarProcessorProcess.ResolveExecutablePath(avatarOptions)))
+{
+    // Better now than on the first upload.
+    throw new InvalidOperationException(
+        $"Avatars are configured, but the avatar processor was not found at '{AvatarProcessorProcess.ResolveExecutablePath(avatarOptions)}'. " +
+        $"Build it from AvatarProcessor/ (cargo build --release), or point {AvatarOptions.SectionName}:ProcessorPath at it.");
+}
 
 builder.AddCloudflareTurnstileService();
 

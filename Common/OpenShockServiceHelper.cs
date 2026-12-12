@@ -371,6 +371,7 @@ public static class OpenShockServiceHelper
                 options.AddPolicy("token-reporting", _ => RateLimitPartition.GetNoLimiter("test-nolimit"));
                 options.AddPolicy("shocker-logs", _ => RateLimitPartition.GetNoLimiter("test-nolimit"));
                 options.AddPolicy("control-stats", _ => RateLimitPartition.GetNoLimiter("test-nolimit"));
+                options.AddPolicy("avatar-upload", _ => RateLimitPartition.GetNoLimiter("test-nolimit"));
                 return;
             }
 
@@ -436,6 +437,9 @@ public static class OpenShockServiceHelper
                     // No queue either, see shocker-logs.
                     QueueLimit = 0
                 }));
+
+            // Every avatar upload is an image decoded and encoded, and an object written to the bucket
+            options.AddPolicy("avatar-upload", RateLimitPartitions.AvatarUpload);
         });
 
         return services;

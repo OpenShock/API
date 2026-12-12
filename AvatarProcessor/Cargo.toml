@@ -1,0 +1,30 @@
+[package]
+name = "openshock-avatar-processor"
+version = "1.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "Turns an uploaded image into an OpenShock avatar. Run by the API as a separate process."
+publish = false
+
+[dependencies]
+# Decoding is what faces the uploader, and is all in Rust: only the formats avatars are accepted in.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Encoding is libwebp, Google's own C library, built from the source this crate carries. Nothing else
+# writes animated WebP well. It is only ever handed pixels that were decoded in here.
+libwebp-sys = "0.14.5"
+
+[dev-dependencies]
+# The tests write animated PNGs with it, which image itself cannot. The same crate image decodes them with.
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# A panic ends the process. The API reads that as a failed upload.
+panic = "abort"
+
+# The encoder is unusably slow unoptimized, and the API runs the debug build of nothing else in here.
+[profile.dev.package."*"]
+opt-level = 3

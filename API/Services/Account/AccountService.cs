@@ -8,6 +8,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Results;
 using OpenShock.Common.Services.Audit;
+using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
@@ -26,6 +27,7 @@ public sealed class AccountService : IAccountService
     private readonly ISessionService _sessionService;
     private readonly IAuditService _auditService;
     private readonly ISignupService _signups;
+    private readonly IAvatarStorage _avatarStorage;
     private readonly ILogger<AccountService> _logger;
 
     /// <summary>
@@ -36,9 +38,11 @@ public sealed class AccountService : IAccountService
     /// <param name="sessionService"></param>
     /// <param name="auditService"></param>
     /// <param name="signups">Signups that are not accounts yet: their credentials and the usernames they hold.</param>
+    /// <param name="avatarStorage">The avatar of a deleted account is deleted from it.</param>
     /// <param name="logger"></param>
-    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, ILogger<AccountService> logger)
+    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, IAvatarStorage avatarStorage, ILogger<AccountService> logger)
     {
+        _avatarStorage = avatarStorage;
         _db = db;
         _redisPubService = redisPubService;
         _sessionService = sessionService;
@@ -195,7 +199,40 @@ public sealed class AccountService : IAccountService
 
         await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
 
+        // Only once the account is certainly gone: an account that survives a failed deletion keeps its image.
+        // After the announcement, so that slow storage does not keep the account's connections open.
+        if (user.AvatarId is Guid avatarId)
+        {
+            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId);
+        }
+
         return new Success();
+    }
+
+    /// <summary>
+    /// Deletes the image of an account that no longer exists. The account is gone either way, so not being
+    /// able to is only logged: the weekly cleanup of avatars no user points at deletes it later.
+    /// </summary>
+    private async Task DeleteAvatarOfDeletedAccountAsync(Guid userId, Guid avatarId)
+    {
+        if (!_avatarStorage.IsConfigured)
+        {
+            // Avatars were turned off after this one was uploaded. Nothing here can reach the bucket.
+            _logger.LogError(
+                "Account [{UserId}] was deleted and had an avatar, but no avatar storage is configured (OpenShock:Avatars:S3). Its image [{AvatarId}] stays in the bucket",
+                userId, avatarId);
+            return;
+        }
+
+        try
+        {
+            // Not cancelled with the request: the caller leaving must not leave the object behind.
+            await _avatarStorage.DeleteAsync(userId, avatarId, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Failed to delete avatar [{AvatarId}] of deleted account [{UserId}]. The image stays in the bucket until the next cleanup", avatarId, userId);
+        }
     }
 
     /// <inheritdoc />
@@ -208,7 +245,7 @@ public sealed class AccountService : IAccountService
 
         var createdUsers = await _db.Users
             .Where(u => u.CreatedByAutomationTokenId == automationTokenId)
-            .Select(u => new { u.Id, u.Roles })
+            .Select(u => new { u.Id, u.Roles, u.AvatarId })
             .ToListAsync(cancellationToken);
 
         if (createdUsers.Any(u => PrivilegedRoles.Any(u.Roles))) return new CannotDeletePrivilegedAccount();
@@ -257,6 +294,16 @@ public sealed class AccountService : IAccountService
             {
                 // Not fatal. The account is gone, so its sessions cannot be used. They stay in Redis until they expire.
                 _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
+        }
+
+        // Only once the accounts are certainly gone: accounts that survive a failed deletion keep their images.
+        // After every announcement, so that slow storage does not keep the accounts' connections open.
+        foreach (var createdUser in createdUsers)
+        {
+            if (createdUser.AvatarId is Guid avatarId)
+            {
+                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId);
             }
         }
 

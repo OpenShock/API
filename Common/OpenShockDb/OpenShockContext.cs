@@ -636,6 +636,14 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasColumnName("activated_at");
             entity.Property(e => e.CreatedByAutomationTokenId)
                 .HasColumnName("created_by_automation_token_id");
+            entity.Property(e => e.AvatarId)
+                .HasColumnName("avatar_id");
+            // On for the accounts that exist and for new ones. The sentinel makes an explicit false reach
+            // the database instead of being taken for "not set" and replaced by the default.
+            entity.Property(e => e.UseGravatar)
+                .HasDefaultValue(true)
+                .HasSentinel(true)
+                .HasColumnName("use_gravatar");
 
             entity.HasIndex(e => e.CreatedByAutomationTokenId);
 

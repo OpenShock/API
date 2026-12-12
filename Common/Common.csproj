@@ -15,6 +15,7 @@
 
   <!-- NuGet packages -->
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="AspNetCore.HealthChecks.NpgSql" />
     <PackageReference Include="AspNetCore.HealthChecks.Redis" />
     <PackageReference Include="BCrypt.Net-Next" />
