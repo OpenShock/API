@@ -57,6 +57,12 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
     /// </summary>
     private static readonly TimeSpan MaxWaitForTurn = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How many uploads wait their turn at once. One more than this is turned away without waiting, so
+    /// what waiting uploads hold in memory stays below this many images of the largest size allowed.
+    /// </summary>
+    private const int MaxWaiting = 8;
+
     /// <summary>What an upload that was turned away is told to wait, at least and at most.</summary>
     private static readonly TimeSpan MinRetryAfter = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxRetryAfter = Timeout;
@@ -95,10 +101,18 @@ public sealed class AvatarProcessorProcess : IAvatarImageProcessor, IDisposable
         if (image.Length > ApiHardLimits.AvatarUploadMaxBytes) return new ImageTooLarge();
 
         bool isTurn;
-        Interlocked.Increment(ref _waiting);
+        var waiting = Interlocked.Increment(ref _waiting);
         try
         {
-            isTurn = await _concurrency.WaitAsync(MaxWaitForTurn, cancellationToken);
+            if (waiting > MaxWaiting)
+            {
+                // The line is full, which only happens while every run is taken.
+                isTurn = false;
+            }
+            else
+            {
+                isTurn = await _concurrency.WaitAsync(MaxWaitForTurn, cancellationToken);
+            }
         }
         finally
         {
