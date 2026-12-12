@@ -1,21 +1,22 @@
-using OpenShock.Common.Utils;
-using OpenShock.Internal.Common.Utils;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.DataProtection;
 using StackExchange.Redis;
 
 namespace OpenShock.Common.Services.PublicShareAccess;
 
 /// <summary>
 /// Unlock tokens for password-protected public shares. A visitor who entered the password gets a token,
-/// which they send along when they load the share and when they connect to its hub. A token is tied to the
-/// share's password stamp, so setting or changing the password invalidates every token issued before.
+/// which they send along when they load the share and when they connect to its hub. A token is a data-protected
+/// payload of the share and its password stamp, so nothing is stored, and setting or changing the password
+/// invalidates every token issued before.
 /// </summary>
 public interface IPublicShareAccessService
 {
     /// <summary>Issues a token for a visitor who entered the correct password.</summary>
-    Task<string> IssueTokenAsync(Guid publicShareId, Guid passwordStamp);
+    string IssueToken(Guid publicShareId, Guid passwordStamp);
 
     /// <summary>Whether the token unlocks this share at its current password stamp.</summary>
-    Task<bool> IsTokenValidAsync(Guid publicShareId, Guid passwordStamp, string? token);
+    bool IsTokenValid(Guid publicShareId, Guid passwordStamp, string? token);
 
     /// <summary>
     /// Counts a password attempt towards the share's lockout, before the password is checked, so parallel
@@ -45,28 +46,33 @@ public sealed class PublicShareAccessService : IPublicShareAccessService
     public const int MaxFailedAttempts = 20;
     public static readonly TimeSpan FailedAttemptWindow = TimeSpan.FromMinutes(15);
 
-    private const int TokenLength = 32;
+    private const string ProtectorPurpose = "OpenShock.PublicShareUnlock";
 
     private readonly IDatabase _redis;
+    private readonly ITimeLimitedDataProtector _protector;
 
-    public PublicShareAccessService(IConnectionMultiplexer connectionMultiplexer)
+    public PublicShareAccessService(IConnectionMultiplexer connectionMultiplexer, IDataProtectionProvider dataProtectionProvider)
     {
         _redis = connectionMultiplexer.GetDatabase();
+        _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector();
     }
 
-    public async Task<string> IssueTokenAsync(Guid publicShareId, Guid passwordStamp)
-    {
-        var token = CryptoUtils.RandomString(TokenLength);
-        await _redis.StringSetAsync(TokenKey(token), TokenValue(publicShareId, passwordStamp), TokenLifetime);
-        return token;
-    }
+    public string IssueToken(Guid publicShareId, Guid passwordStamp)
+        => _protector.Protect(TokenPayload(publicShareId, passwordStamp), TokenLifetime);
 
-    public async Task<bool> IsTokenValidAsync(Guid publicShareId, Guid passwordStamp, string? token)
+    public bool IsTokenValid(Guid publicShareId, Guid passwordStamp, string? token)
     {
-        if (string.IsNullOrEmpty(token) || token.Length != TokenLength) return false;
+        if (string.IsNullOrEmpty(token)) return false;
 
-        var value = await _redis.StringGetAsync(TokenKey(token));
-        return value.HasValue && (string?)value == TokenValue(publicShareId, passwordStamp);
+        try
+        {
+            return _protector.Unprotect(token) == TokenPayload(publicShareId, passwordStamp);
+        }
+        catch (CryptographicException)
+        {
+            // Malformed, tampered, expired, or protected with a revoked key.
+            return false;
+        }
     }
 
     public async Task<string?> TryReserveAttemptAsync(Guid publicShareId)
@@ -100,7 +106,6 @@ public sealed class PublicShareAccessService : IPublicShareAccessService
         return 0
         """;
 
-    private static RedisKey TokenKey(string token) => $"public-share-unlock:{HashingUtils.HashToken(token)}";
-    private static string TokenValue(Guid publicShareId, Guid passwordStamp) => $"{publicShareId}:{passwordStamp}";
+    private static string TokenPayload(Guid publicShareId, Guid passwordStamp) => $"{publicShareId:N}:{passwordStamp:N}";
     private static RedisKey FailedAttemptsKey(Guid publicShareId) => $"public-share-unlock-failures:{publicShareId}";
 }

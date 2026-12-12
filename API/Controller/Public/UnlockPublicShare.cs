@@ -53,7 +53,7 @@ public sealed partial class PublicController
 
         await publicShareAccess.ReleaseAttemptAsync(publicShareId, reservation);
 
-        var token = await publicShareAccess.IssueTokenAsync(publicShareId, stamp);
+        var token = publicShareAccess.IssueToken(publicShareId, stamp);
         return Ok(new PublicShareUnlockResponse
         {
             Token = token,
