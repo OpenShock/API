@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204000000_PendingSignups";
+    public override string LastMigrationId => "20261209204249_UserAvatars";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -28,7 +28,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
             .HasAnnotation("ProductVersion", "11.0.0")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
-        NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "audit_action", new[] { "login", "logout", "password_changed", "email_change_requested", "email_changed", "username_changed", "api_token_created", "api_token_deleted", "oauth_connected", "oauth_disconnected", "account_deactivated", "account_reactivated", "account_deleted", "automation_token_created", "automation_token_updated", "automation_token_rotated", "automation_token_deleted", "automation_token_used" });
+        NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "audit_action", new[] { "login", "logout", "password_changed", "email_change_requested", "email_changed", "username_changed", "api_token_created", "api_token_deleted", "oauth_connected", "oauth_disconnected", "account_deactivated", "account_reactivated", "account_deleted", "automation_token_created", "automation_token_updated", "automation_token_rotated", "automation_token_deleted", "automation_token_used", "avatar_changed", "avatar_removed" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "automation_token_type", new[] { "turnstile", "rate_limit", "control_stats_read" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "configuration_value_type", new[] { "string", "bool", "int", "float", "json" });
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "control_limit_mode", new[] { "clamp", "lerp" });
@@ -1127,6 +1127,10 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("activated_at");
 
+                b.Property<Guid?>("AvatarId")
+                    .HasColumnType("uuid")
+                    .HasColumnName("avatar_id");
+
                 b.Property<DateTime>("CreatedAt")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("timestamp with time zone")
@@ -1167,6 +1171,12 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uuid")
                     .HasColumnName("security_stamp")
                     .HasDefaultValueSql("gen_random_uuid()");
+
+                b.Property<bool>("UseGravatar")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("boolean")
+                    .HasDefaultValue(true)
+                    .HasColumnName("use_gravatar");
 
                 b.HasKey("Id")
                     .HasName("users_pkey");

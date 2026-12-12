@@ -24,4 +24,6 @@ public enum AuditAction
     [PgName("automation_token_rotated")] AutomationTokenRotated,
     [PgName("automation_token_deleted")] AutomationTokenDeleted,
     [PgName("automation_token_used")] AutomationTokenUsed,
+    [PgName("avatar_changed")] AvatarChanged,
+    [PgName("avatar_removed")] AvatarRemoved,
 }

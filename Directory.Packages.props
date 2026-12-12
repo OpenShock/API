@@ -8,6 +8,7 @@
   <ItemGroup>
     <PackageVersion Include="AspNet.Security.OAuth.Discord" Version="11.0.0" />
     <PackageVersion Include="AspNet.Security.OAuth.Twitter" Version="11.0.0" />
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.4.1" />
     <PackageVersion Include="AWSSDK.SimpleEmailV2" Version="4.1.1.1" />
     <PackageVersion Include="AspNetCore.HealthChecks.NpgSql" Version="9.0.0" />
     <PackageVersion Include="AspNetCore.HealthChecks.Redis" Version="9.0.0" />

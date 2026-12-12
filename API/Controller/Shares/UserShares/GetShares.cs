@@ -16,13 +16,15 @@ internal sealed class V2UserSharesListItemDto
     public required Guid Id { get; init; }
     public required string Name { get; init; }
     public required string Email { get; init; }
+    public required Guid? AvatarId { get; init; }
+    public required bool UseGravatar { get; init; }
     public required IEnumerable<UserShareInfo> Shares { get; init; }
     
     public V2UserSharesListItem ToV2UserSharesListItem() => new()
     {
         Id = Id,
         Name = Name,
-        Image = GravatarUtils.GetUserImageUrl(Email),
+        Image = UserImageUrls.GetUserImageUrl(Id, Email, AvatarId, UseGravatar),
         Shares = Shares
     };
 }
@@ -42,6 +44,8 @@ public sealed partial class UserSharesController
             {
                 Id = g.Key,
                 Email = g.First().SharedWithUser.Email,
+                AvatarId = g.First().SharedWithUser.AvatarId,
+                UseGravatar = g.First().SharedWithUser.UseGravatar,
                 Name = g.First().SharedWithUser.Name,
                 Shares = g.Select(y => new UserShareInfo
                     {
@@ -74,6 +78,8 @@ public sealed partial class UserSharesController
             {
                 Id = g.Key,
                 Email = g.First().Shocker.Device.Owner.Email,
+                AvatarId = g.First().Shocker.Device.Owner.AvatarId,
+                UseGravatar = g.First().Shocker.Device.Owner.UseGravatar,
                 Name = g.First().Shocker.Device.Owner.Name,
                 Shares = g.Select(y => new UserShareInfo
                     {

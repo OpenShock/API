@@ -7,6 +7,7 @@ using Microsoft.Extensions.Http;
 using OpenShock.API.IntegrationTests.HttpMessageHandlers;
 using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Hubs;
+using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Services.Geo;
 using OpenShock.IntegrationTests.Shared;
 using Serilog;
@@ -34,6 +35,9 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     /// <see cref="FrequentConnectionCheckWebApplicationFactory"/>.
     /// </summary>
     public virtual TimeSpan ConnectionCheckInterval => TimeSpan.FromMinutes(15);
+
+    /// <summary>Where this host says avatars are served from. Nothing is.</summary>
+    public string AvatarPublicBaseUrl => "https://avatars.openshock.test";
 
     protected override void ConfigureClient(HttpClient client)
     {
@@ -87,6 +91,14 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             { "OPENSHOCK__OAUTH2__DISCORD__CLIENTID", "test-discord-client-id" },
             { "OPENSHOCK__OAUTH2__DISCORD__CLIENTSECRET", "test-discord-client-secret" },
 
+            // Never contacted: the bucket is replaced with InMemoryAvatarStorage below. The avatar processor
+            // is the real one, built with the API and copied next to it.
+            { "OPENSHOCK__AVATARS__PUBLICBASEURL", AvatarPublicBaseUrl },
+            { "OPENSHOCK__AVATARS__S3__SERVICEURL", "https://s3.openshock.test" },
+            { "OPENSHOCK__AVATARS__S3__BUCKET", "test-bucket" },
+            { "OPENSHOCK__AVATARS__S3__ACCESSKEYID", "test-access-key-id" },
+            { "OPENSHOCK__AVATARS__S3__SECRETACCESSKEY", "test-secret-access-key" },
+
             { "OPENSHOCK__LCG__FQDN", "de1-gateway.my-openshock-instance.net" },
             { "OPENSHOCK__LCG__COUNTRYCODE", "DE" },
 
@@ -115,6 +127,9 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             // No GeoLite2 databases here: requests resolve to nothing unless a test places them with headers
             services.RemoveAll<IIpEnrichmentService>();
             services.AddSingleton<IIpEnrichmentService, HeaderIpEnrichmentService>();
+
+            services.RemoveAll<IAvatarStorage>();
+            services.AddSingleton<IAvatarStorage, InMemoryAvatarStorage>();
 
             // Set the interval of the periodic connection check, see ConnectionCheckInterval.
             services.Configure<ConnectionAuthorityOptions>(options =>

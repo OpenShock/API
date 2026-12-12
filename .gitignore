@@ -12,3 +12,5 @@ Dev/postgres-data
 .claude/
 
 TestResults/
+# Rust build output of the avatar processor
+AvatarProcessor/target/

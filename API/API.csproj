@@ -24,6 +24,28 @@
     <None Include="devcert.pfx" CopyToPublishDirectory="Always" />
   </ItemGroup>
 
+  <!-- The avatar processor: a Rust program the API runs for every uploaded avatar, see AvatarProcessor/.
+       Built here and copied next to the API so it is found without configuration, in this project's output
+       and in that of the projects that reference it (the integration tests). Without cargo it is skipped,
+       and the API then refuses to start only if avatars are configured. The container image builds it in
+       a stage of its own and passes SkipAvatarProcessorBuild. -->
+  <PropertyGroup>
+    <AvatarProcessorDir>$(MSBuildThisFileDirectory)..\AvatarProcessor\</AvatarProcessorDir>
+    <AvatarProcessorFileName>openshock-avatar-processor</AvatarProcessorFileName>
+    <AvatarProcessorFileName Condition="$([MSBuild]::IsOSPlatform('Windows'))">openshock-avatar-processor.exe</AvatarProcessorFileName>
+    <AvatarProcessorBinary>$(AvatarProcessorDir)target\release\$(AvatarProcessorFileName)</AvatarProcessorBinary>
+  </PropertyGroup>
+  <Target Name="BuildAvatarProcessor" BeforeTargets="AssignTargetPaths" Condition="'$(SkipAvatarProcessorBuild)' != 'true' And '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="cargo --version" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="CargoExitCode" />
+    </Exec>
+    <Message Condition="'$(CargoExitCode)' != '0'" Importance="high" Text="cargo was not found, so the avatar processor is not built. Avatar uploads will not work in this build." />
+    <Exec Condition="'$(CargoExitCode)' == '0'" Command="cargo build --release --locked" WorkingDirectory="$(AvatarProcessorDir)" IgnoreStandardErrorWarningFormat="true" StandardErrorImportance="low" />
+    <ItemGroup Condition="Exists('$(AvatarProcessorBinary)')">
+      <None Include="$(AvatarProcessorBinary)" Link="$(AvatarProcessorFileName)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
+
   <!-- Git stuff -->
   <Target Name="SetHash" AfterTargets="InitializeSourceControlInformation">
     <ItemGroup>

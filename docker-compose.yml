@@ -62,6 +62,21 @@ x-openshock-env: &openshock-env
   OPENSHOCK__MAIL__AMAZONSES__SECRETACCESSKEY: ${AMAZONSES_SECRETACCESSKEY:-}
   OPENSHOCK__MAIL__AMAZONSES__CONFIGURATIONSET: ${AMAZONSES_CONFIGURATIONSET:-}
 
+  # Avatars (optional). No value here: each is handed on from .env under this same name, and a variable
+  # that is not set there is not set in the container either. An empty value would not do, the apps take
+  # an S3 setting that is present but empty for a bucket that is configured wrongly, and refuse to start.
+  OPENSHOCK__AVATARS__PUBLICBASEURL:
+  OPENSHOCK__AVATARS__KEYPREFIX:
+  OPENSHOCK__AVATARS__S3__SERVICEURL:
+  OPENSHOCK__AVATARS__S3__BUCKET:
+  OPENSHOCK__AVATARS__S3__ACCESSKEYID:
+  OPENSHOCK__AVATARS__S3__SECRETACCESSKEY:
+  OPENSHOCK__AVATARS__S3__REGION:
+  OPENSHOCK__AVATARS__S3__FORCEPATHSTYLE:
+  OPENSHOCK__AVATARS__GRAVATARENABLED:
+  # Only read by Cron, and only meant to be set for one run. See the README.
+  OPENSHOCK__AVATARS__ALLOWMASSORPHANDELETION:
+
 # Common scaffolding shared by the OpenShock app services.
 x-openshock-svc: &openshock-svc
   restart: unless-stopped

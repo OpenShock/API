@@ -48,6 +48,15 @@ public static class ApiHardLimits
     public const int UserProfileMaxSocials = 10;
     public const int UserProfileSocialValueMaxLength = 256;
 
+    /// <summary>Most bytes an image uploaded as an avatar may have.</summary>
+    public const int AvatarUploadMaxBytes = 10 * 1024 * 1024;
+    /// <summary>Most pixels per side an image uploaded as an avatar may have.</summary>
+    public const int AvatarUploadMaxDimension = 4096;
+    /// <summary>Side length in pixels of the square an avatar is stored as. Smaller uploads are not enlarged.</summary>
+    public const int AvatarSize = 512;
+    /// <summary>The same for an animated avatar, which is far larger per pixel.</summary>
+    public const int AvatarAnimatedSize = 256;
+
     public const int MaxTurnstileResponseTokenLength = 2048; // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 
     // Don't allow any firmware prior to 2024.

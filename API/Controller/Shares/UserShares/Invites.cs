@@ -201,6 +201,8 @@ public sealed partial class UserSharesController
         {
             Id = shareRequest.OwnerId,
             Email = shareRequest.Owner.Email,
+            AvatarId = shareRequest.Owner.AvatarId,
+            UseGravatar = shareRequest.Owner.UseGravatar,
             Name = shareRequest.Owner.Name,
             Shares = shareRequest.ShockerMappings.Select(y => new UserShareInfo
             {

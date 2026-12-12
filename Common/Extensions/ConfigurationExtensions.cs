@@ -1,6 +1,7 @@
 ﻿using System.Net;
 using Npgsql;
 using OpenShock.Common.Options;
+using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Utils;
 using StackExchange.Redis;
@@ -128,6 +129,67 @@ public static class ConfigurationExtensions
         var options = builder.Configuration.GetRequiredSection(MailOptions.SectionName).Get<MailOptions>();
         if (options is null)
             throw new InvalidOperationException($"Missing or invalid configuration for {MailOptions.SectionName}.");
+
+        builder.Services.AddSingleton(options);
+        return options;
+    }
+
+    /// <summary>
+    /// Reads where avatars are kept and served from (<see cref="AvatarOptions"/>), points
+    /// <see cref="UserImageUrls"/> at it and registers the <see cref="IAvatarStorage"/>. All of it is
+    /// optional: a host without the section links to no avatars and stores nothing.
+    /// </summary>
+    public static AvatarOptions RegisterAvatarOptions(this WebApplicationBuilder builder)
+    {
+        var options = builder.Configuration.GetSection(AvatarOptions.SectionName).Get<AvatarOptions>() ?? new AvatarOptions();
+
+        if (options.PublicBaseUrl is Uri publicBaseUrl)
+        {
+            if (!publicBaseUrl.IsAbsoluteUri || (publicBaseUrl.Scheme != Uri.UriSchemeHttp && publicBaseUrl.Scheme != Uri.UriSchemeHttps))
+                throw new InvalidOperationException($"Avatars PublicBaseUrl must be an absolute http or https URL ({AvatarOptions.SectionName}:PublicBaseUrl).");
+
+            // Object keys are appended to its path, which a query or fragment would swallow.
+            if (publicBaseUrl.Query.Length > 0 || publicBaseUrl.Fragment.Length > 0)
+                throw new InvalidOperationException($"Avatars PublicBaseUrl must not have a query string or fragment ({AvatarOptions.SectionName}:PublicBaseUrl).");
+        }
+
+        // The prefix is the start of an object key and of a URL path: "avatars/", or empty for the bucket's root.
+        if (options.KeyPrefix.StartsWith('/') || (options.KeyPrefix.Length > 0 && !options.KeyPrefix.EndsWith('/')))
+            throw new InvalidOperationException($"Avatars KeyPrefix must be empty or end with a slash, and must not start with one ({AvatarOptions.SectionName}:KeyPrefix).");
+
+        // It goes into URLs as it is. S3 would take more, but "#" or "?" would end the path there, and the
+        // link would no longer be to the object.
+        if (options.KeyPrefix.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.')))
+            throw new InvalidOperationException($"Avatars KeyPrefix can only contain letters, digits, '-', '_', '.' and '/' ({AvatarOptions.SectionName}:KeyPrefix).");
+
+        // A URL resolves "." and ".." segments away, while to S3 they are part of the key like any other:
+        // the link would be to another key than the one written.
+        if (options.KeyPrefix.Split('/').Any(segment => segment is "." or ".."))
+            throw new InvalidOperationException($"Avatars KeyPrefix must not have '.' or '..' as a path segment ({AvatarOptions.SectionName}:KeyPrefix).");
+
+        if (options.S3 is AvatarS3Options s3)
+        {
+            // A bucket nothing links to would take uploads that are never shown.
+            if (options.PublicBaseUrl is null)
+                throw new InvalidOperationException($"Avatars PublicBaseUrl is required when a bucket is configured ({AvatarOptions.SectionName}:PublicBaseUrl).");
+
+            if (s3.ServiceUrl is null || !s3.ServiceUrl.IsAbsoluteUri)
+                throw new InvalidOperationException($"Avatars S3 ServiceUrl must be an absolute URL ({AvatarOptions.SectionName}:S3:ServiceUrl).");
+            if (string.IsNullOrEmpty(s3.Bucket))
+                throw new InvalidOperationException($"Avatars S3 Bucket is required ({AvatarOptions.SectionName}:S3:Bucket).");
+            if (string.IsNullOrEmpty(s3.AccessKeyId))
+                throw new InvalidOperationException($"Avatars S3 AccessKeyId is required ({AvatarOptions.SectionName}:S3:AccessKeyId).");
+            if (string.IsNullOrEmpty(s3.SecretAccessKey))
+                throw new InvalidOperationException($"Avatars S3 SecretAccessKey is required ({AvatarOptions.SectionName}:S3:SecretAccessKey).");
+
+            builder.Services.AddSingleton<IAvatarStorage>(_ => new S3AvatarStorage(s3));
+        }
+        else
+        {
+            builder.Services.AddSingleton<IAvatarStorage, DisabledAvatarStorage>();
+        }
+
+        UserImageUrls.Configure(options.PublicBaseUrl, options.KeyPrefix, options.GravatarEnabled);
 
         builder.Services.AddSingleton(options);
         return options;
