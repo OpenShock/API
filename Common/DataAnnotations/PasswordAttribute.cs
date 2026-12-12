@@ -46,9 +46,9 @@ public sealed class PasswordAttribute : ValidationAttribute, IParameterAttribute
         
         if (value is not string password) return new ValidationResult(ErrMsgMustBeString);
         
-        if (password.Length < HardLimits.EmailAddressMinLength) return new ValidationResult(ErrMsgTooShort);
-        
-        if (password.Length > HardLimits.EmailAddressMaxLength) return new ValidationResult(ErrMsgTooLong);
+        if (password.Length < HardLimits.PasswordMinLength) return new ValidationResult(ErrMsgTooShort);
+
+        if (password.Length > HardLimits.PasswordMaxLength) return new ValidationResult(ErrMsgTooLong);
 
         if (password.Trim().Length != password.Length) return new ValidationResult(ErrMsgCannotStartOrEndWithWhiteSpace);
         

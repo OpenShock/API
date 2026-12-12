@@ -71,6 +71,9 @@ public sealed class AccountAuthenticatedTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
+        // The sessions opened with the old password are gone, the one that made the change included.
+        await Assert.That((await client.GetAsync("/1/users/self")).StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+
         using var loginClient = WebApplicationFactory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false,

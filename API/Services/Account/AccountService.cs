@@ -660,6 +660,11 @@ public sealed class AccountService : IAccountService
             actorId: actorId ?? userId
         );
 
+        // Whoever was signed in with the old password is signed out, the caller included. Sessions live in
+        // Redis, outside this transaction, so they go first: if that fails nothing is committed and the
+        // change can be tried again, rather than succeeding with the old sessions left alive.
+        await _sessionService.DeleteSessionsByUserIdAsync(userId);
+
         await transaction.CommitAsync();
 
         return new Success();

@@ -58,7 +58,7 @@ public sealed partial class PublicController
     private async Task<IActionResult> GetPublicShareResponse(IQueryable<Common.OpenShockDb.PublicShare> query, string? unlockToken, CancellationToken cancellationToken)
     {
         var publicShare = await query
-            .Where(x => x.Owner.UserDeactivation == null)
+            .Where(x => x.Owner.UserDeactivation == null && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow))
             .Select(x => new
         {
             Author = new PublicShareAuthor
