@@ -90,10 +90,10 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
             return EmailSendResult.Sent;
         }
 
+        // The error body is not logged: Mailjet quotes the rejected recipient address in it.
         var statusCode = (int)response.StatusCode;
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-        _logger.LogError("Error sending {MailCount} mails with subjects {Subjects}. Got unsuccessful status code {StatusCode} with error body {Body}",
-            mails.Length, subjects, response.StatusCode, body);
+        _logger.LogError("Error sending {MailCount} mails with subjects {Subjects}. Got unsuccessful status code {StatusCode}",
+            mails.Length, subjects, response.StatusCode);
 
         // 429 (rate limited) and 5xx (provider-side) are temporary; other 4xx are permanent.
         return statusCode is 429 or >= 500 and <= 599

@@ -461,27 +461,8 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        // A sign-in with the old password may have slipped in between the two steps above. The reset is
-        // committed and its link used up, so failing the request here would report an error for a password
-        // that did change, with nothing left to retry: try the sign-out again instead, and give up loudly.
-        const int signOutAttempts = 3;
-        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
-        {
-            try
-            {
-                await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-                break;
-            }
-            catch (Exception ex) when (attempt < signOutAttempts)
-            {
-                _logger.LogWarning(ex, "Failed to re-check sessions after password reset for user ID: [{Id}], retrying", reset.Reset.UserId);
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to re-check sessions after password reset for user ID: [{Id}]; a session created during the reset may still be alive", reset.Reset.UserId);
-            }
-        }
+        // A sign-in with the old password may have slipped in between the two steps above.
+        await SignOutAfterCredentialCommitAsync(reset.Reset.UserId);
 
         return new Success();
     }
@@ -667,7 +648,42 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
+        // A sign-in with the old password may have slipped in between the two steps above.
+        await SignOutAfterCredentialCommitAsync(userId);
+
         return new Success();
+    }
+
+    /// <summary>
+    /// Signs the user out again once a new credential is committed. A sign-in checked against the old
+    /// credential creates its session first and only then asks whether the security stamp is still current,
+    /// so one that got a yes did so before the commit: its session already exists here and is removed. One
+    /// that asks later gets a no and drops its own session.
+    /// <para>
+    /// The change is committed by now, so failing the request would report an error for a credential that
+    /// did change: the sign-out is retried instead, and given up on loudly.
+    /// </para>
+    /// </summary>
+    private async Task SignOutAfterCredentialCommitAsync(Guid userId)
+    {
+        const int signOutAttempts = 3;
+        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
+        {
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(userId);
+                return;
+            }
+            catch (Exception ex) when (attempt < signOutAttempts)
+            {
+                _logger.LogWarning(ex, "Failed to re-check sessions after credential change for user ID: [{Id}], retrying", userId);
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to re-check sessions after credential change for user ID: [{Id}]; a session created during the change may still be alive", userId);
+            }
+        }
     }
 
     /// <inheritdoc />
