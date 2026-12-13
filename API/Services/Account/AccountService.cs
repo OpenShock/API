@@ -1,5 +1,6 @@
 ﻿using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using OpenShock.API.Services.Signup;
 using OpenShock.Common.ConnectionAuthority;
@@ -448,40 +449,7 @@ public sealed class AccountService : IAccountService
         // whoever holds its credential, so every link on it was added by its owner.
 
         // Unauthenticated email-token flow proving control of the account, so the actor is the account itself.
-        await _auditService.LogAsync(
-            reset.Reset.UserId,
-            action: AuditAction.PasswordChanged,
-            actorId: reset.Reset.UserId
-        );
-
-        // Whoever was signed in with the old password is signed out. Sessions live in Redis, outside this
-        // transaction, so they go first: if that fails nothing is committed and the link can be used again,
-        // rather than the reset succeeding with the old sessions left alive and no way to retry.
-        await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-
-        await transaction.CommitAsync();
-
-        // A sign-in with the old password may have slipped in between the two steps above. The reset is
-        // committed and its link used up, so failing the request here would report an error for a password
-        // that did change, with nothing left to retry: try the sign-out again instead, and give up loudly.
-        const int signOutAttempts = 3;
-        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
-        {
-            try
-            {
-                await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-                break;
-            }
-            catch (Exception ex) when (attempt < signOutAttempts)
-            {
-                _logger.LogWarning(ex, "Failed to re-check sessions after password reset for user ID: [{Id}], retrying", reset.Reset.UserId);
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to re-check sessions after password reset for user ID: [{Id}]; a session created during the reset may still be alive", reset.Reset.UserId);
-            }
-        }
+        await CommitPasswordChangeAsync(transaction, reset.Reset.UserId, actorId: reset.Reset.UserId);
 
         return new Success();
     }
@@ -654,15 +622,55 @@ public sealed class AccountService : IAccountService
 
         await _db.SaveChangesAsync();
 
+        await CommitPasswordChangeAsync(transaction, userId, actorId ?? userId);
+
+        return new Success();
+    }
+
+    /// <summary>
+    /// Finishes a password change whose writes are pending in <paramref name="transaction"/>: audits it,
+    /// signs the user out everywhere and commits.
+    /// </summary>
+    private async Task CommitPasswordChangeAsync(IDbContextTransaction transaction, Guid userId, Guid actorId)
+    {
         await _auditService.LogAsync(
             userId,
             action: AuditAction.PasswordChanged,
-            actorId: actorId ?? userId
+            actorId: actorId
         );
+
+        // Whoever was signed in with the old password is signed out, the caller included. Sessions live in
+        // Redis, outside this transaction, so they go first: if that fails nothing is committed and the
+        // change can be tried again, rather than succeeding with the old sessions left alive.
+        await _sessionService.DeleteSessionsByUserIdAsync(userId);
 
         await transaction.CommitAsync();
 
-        return new Success();
+        // A sign-in with the old password may have slipped in between the two steps above, so the user is
+        // signed out again. Such a sign-in creates its session first and only then asks whether the security
+        // stamp is still current, so one that got a yes did so before the commit: its session already exists
+        // here and is removed. One that asks later gets a no and drops its own session.
+        //
+        // The change is committed by now, so failing the request would report an error for a password that
+        // did change: the sign-out is retried instead, and given up on loudly.
+        const int signOutAttempts = 3;
+        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
+        {
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(userId);
+                return;
+            }
+            catch (Exception ex) when (attempt < signOutAttempts)
+            {
+                _logger.LogWarning(ex, "Failed to re-check sessions after credential change for user ID: [{Id}], retrying", userId);
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to re-check sessions after credential change for user ID: [{Id}]; a session created during the change may still be alive", userId);
+            }
+        }
     }
 
     /// <inheritdoc />

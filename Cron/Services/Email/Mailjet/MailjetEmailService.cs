@@ -63,7 +63,11 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
 
     private async Task<EmailSendResult> SendMails(DirectMail[] mails, CancellationToken cancellationToken = default)
     {
-        if (_logger.IsEnabled(LogLevel.Debug)) _logger.LogDebug("Sending mails {@Mails}", (object)mails);
+        // Mail bodies carry activation, password reset and email verification links, and the mails name their
+        // recipients, so only the subjects are ever logged.
+        var subjects = mails.Select(mail => mail.Subject).ToArray();
+
+        _logger.LogDebug("Sending {MailCount} mails with subjects {Subjects}", mails.Length, subjects);
 
         var json = JsonSerializer.Serialize(new MailsWrap { Messages = mails }, JsonOptions.Default);
 
@@ -76,7 +80,7 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
             // Network failure or request timeout - worth retrying.
-            _logger.LogWarning(ex, "Transient failure sending mails {@Mails}", (object)mails);
+            _logger.LogWarning(ex, "Transient failure sending {MailCount} mails with subjects {Subjects}", mails.Length, subjects);
             return EmailSendResult.TransientFailure;
         }
 
@@ -86,10 +90,10 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
             return EmailSendResult.Sent;
         }
 
+        // The error body is not logged: Mailjet quotes the rejected recipient address in it.
         var statusCode = (int)response.StatusCode;
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-        _logger.LogError("Error sending mails. Got unsuccessful status code {StatusCode} for mails {@Mails} with error body {Body}",
-            response.StatusCode, mails, body);
+        _logger.LogError("Error sending {MailCount} mails with subjects {Subjects}. Got unsuccessful status code {StatusCode}",
+            mails.Length, subjects, response.StatusCode);
 
         // 429 (rate limited) and 5xx (provider-side) are temporary; other 4xx are permanent.
         return statusCode is 429 or >= 500 and <= 599
