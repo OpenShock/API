@@ -1,5 +1,6 @@
 ﻿using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using OpenShock.API.Services.Signup;
 using OpenShock.Common.ConnectionAuthority;
@@ -448,21 +449,7 @@ public sealed class AccountService : IAccountService
         // whoever holds its credential, so every link on it was added by its owner.
 
         // Unauthenticated email-token flow proving control of the account, so the actor is the account itself.
-        await _auditService.LogAsync(
-            reset.Reset.UserId,
-            action: AuditAction.PasswordChanged,
-            actorId: reset.Reset.UserId
-        );
-
-        // Whoever was signed in with the old password is signed out. Sessions live in Redis, outside this
-        // transaction, so they go first: if that fails nothing is committed and the link can be used again,
-        // rather than the reset succeeding with the old sessions left alive and no way to retry.
-        await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-
-        await transaction.CommitAsync();
-
-        // A sign-in with the old password may have slipped in between the two steps above.
-        await SignOutAfterCredentialCommitAsync(reset.Reset.UserId);
+        await CommitPasswordChangeAsync(transaction, reset.Reset.UserId, actorId: reset.Reset.UserId);
 
         return new Success();
     }
@@ -635,10 +622,21 @@ public sealed class AccountService : IAccountService
 
         await _db.SaveChangesAsync();
 
+        await CommitPasswordChangeAsync(transaction, userId, actorId ?? userId);
+
+        return new Success();
+    }
+
+    /// <summary>
+    /// Finishes a password change whose writes are pending in <paramref name="transaction"/>: audits it,
+    /// signs the user out everywhere and commits.
+    /// </summary>
+    private async Task CommitPasswordChangeAsync(IDbContextTransaction transaction, Guid userId, Guid actorId)
+    {
         await _auditService.LogAsync(
             userId,
             action: AuditAction.PasswordChanged,
-            actorId: actorId ?? userId
+            actorId: actorId
         );
 
         // Whoever was signed in with the old password is signed out, the caller included. Sessions live in
@@ -650,8 +648,6 @@ public sealed class AccountService : IAccountService
 
         // A sign-in with the old password may have slipped in between the two steps above.
         await SignOutAfterCredentialCommitAsync(userId);
-
-        return new Success();
     }
 
     /// <summary>
