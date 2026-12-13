@@ -85,7 +85,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
             var unlocked = false;
             if (share.PasswordStamp is Guid stamp)
             {
-                unlocked = await _publicShareAccess.IsTokenValidAsync(id, stamp, unlockToken);
+                unlocked = _publicShareAccess.IsTokenValid(id, stamp, unlockToken);
             }
 
             if (!unlocked)
@@ -129,7 +129,7 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
                 {
                     Id = Guid.Empty,
                     Name = "Guest",
-                    Image = GravatarUtils.GuestImageUrl,
+                    Image = UserImageUrls.GuestImageUrl,
                     ConnectionId = Context.ConnectionId,
                     CustomName = customName,
                     AdditionalItems = additionalItems

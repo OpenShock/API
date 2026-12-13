@@ -17,6 +17,8 @@ var redisOptions = builder.RegisterRedisOptions();
 var databaseOptions = builder.RegisterDatabaseOptions();
 builder.RegisterMetricsOptions();
 builder.RegisterGeoOptions();
+// The gateway stores no avatars, it only links to them in the control logs it writes.
+builder.RegisterAvatarOptions();
 
 var lcgOptions = builder.Configuration.GetRequiredSection(LcgOptions.SectionName).Get<LcgOptions>();
 if (lcgOptions is null)

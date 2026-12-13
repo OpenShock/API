@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.DataAnnotations;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Models;
 using OpenShock.Internal.Common.Problems;
@@ -58,6 +59,7 @@ public sealed partial class AccountController
 
     public sealed class PasswordResetProcessData
     {
+        [Password(true)]
         public required string Password { get; init; }
     }
 }

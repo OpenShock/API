@@ -25,6 +25,8 @@ public sealed partial class AuthenticatedAccountController
         Name = CurrentUser.Name,
         Email = CurrentUser.Email,
         Image = CurrentUser.GetImageUrl(),
+        HasAvatar = CurrentUser.AvatarId is not null,
+        UseGravatar = CurrentUser.UseGravatar,
         Roles = CurrentUser.Roles,
         HasPassword = !string.IsNullOrEmpty(CurrentUser.PasswordHash)
     };

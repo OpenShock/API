@@ -120,13 +120,13 @@ public sealed partial class UsersController
             .ToArray();
         var users = (await readDb.Users
                 .Where(x => userIds.Contains(x.Id))
-                .Select(x => new { x.Id, x.Name, x.Email })
+                .Select(x => new { x.Id, x.Name, x.Email, x.AvatarId, x.UseGravatar })
                 .ToArrayAsync(cancellationToken))
             .ToDictionary(x => x.Id, x => new BasicUserInfo
             {
                 Id = x.Id,
                 Name = x.Name,
-                Image = GravatarUtils.GetUserImageUrl(x.Email)
+                Image = UserImageUrls.GetUserImageUrl(x.Id, x.Email, x.AvatarId, x.UseGravatar)
             });
 
         // Materialized stats outlive the logs of deleted owners

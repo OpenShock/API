@@ -33,7 +33,8 @@ public sealed class LoginV2OkResponse
         AccountName = pending.Username,
         AccountEmail = pending.Email,
         IsVerified = false,
-        ProfileImage = GravatarUtils.GetUserImageUrl(pending.Email),
+        // Not an account yet, so it has no avatar and has not turned its Gravatar off
+        ProfileImage = UserImageUrls.GetUserImageUrl(pending.Id, pending.Email, avatarId: null, useGravatar: true),
         AccountRoles = []
     };
 }

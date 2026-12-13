@@ -29,8 +29,9 @@ public static class JsonWebSocketUtils
                     return new WebsocketClosure();
                 }
 
-                if (buffer.Length + result.Count > MaxMessageSize) throw new MessageTooLongException();
-                
+                // The limit is on the whole message, so count what the earlier fragments already took.
+                if (message.Length + result.Count > MaxMessageSize) throw new MessageTooLongException();
+
                 message.Write(buffer, 0, result.Count);
             } while (!result.EndOfMessage);
 

@@ -1,5 +1,6 @@
 ﻿using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using OpenShock.API.Services.Signup;
 using OpenShock.Common.ConnectionAuthority;
@@ -8,6 +9,7 @@ using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Results;
 using OpenShock.Common.Services.Audit;
+using OpenShock.Common.Services.Avatars;
 using OpenShock.Common.Services.RedisPubSub;
 using OpenShock.Common.Services.Session;
 using OpenShock.Common.Utils;
@@ -26,6 +28,7 @@ public sealed class AccountService : IAccountService
     private readonly ISessionService _sessionService;
     private readonly IAuditService _auditService;
     private readonly ISignupService _signups;
+    private readonly IAvatarStorage _avatarStorage;
     private readonly ILogger<AccountService> _logger;
 
     /// <summary>
@@ -36,9 +39,11 @@ public sealed class AccountService : IAccountService
     /// <param name="sessionService"></param>
     /// <param name="auditService"></param>
     /// <param name="signups">Signups that are not accounts yet: their credentials and the usernames they hold.</param>
+    /// <param name="avatarStorage">The avatar of a deleted account is deleted from it.</param>
     /// <param name="logger"></param>
-    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, ILogger<AccountService> logger)
+    public AccountService(OpenShockContext db, IRedisPubService redisPubService, ISessionService sessionService, IAuditService auditService, ISignupService signups, IAvatarStorage avatarStorage, ILogger<AccountService> logger)
     {
+        _avatarStorage = avatarStorage;
         _db = db;
         _redisPubService = redisPubService;
         _sessionService = sessionService;
@@ -195,7 +200,40 @@ public sealed class AccountService : IAccountService
 
         await _redisPubService.SendAuthorityChanged(AuthorityChange.User(userId));
 
+        // Only once the account is certainly gone: an account that survives a failed deletion keeps its image.
+        // After the announcement, so that slow storage does not keep the account's connections open.
+        if (user.AvatarId is Guid avatarId)
+        {
+            await DeleteAvatarOfDeletedAccountAsync(userId, avatarId);
+        }
+
         return new Success();
+    }
+
+    /// <summary>
+    /// Deletes the image of an account that no longer exists. The account is gone either way, so not being
+    /// able to is only logged: the weekly cleanup of avatars no user points at deletes it later.
+    /// </summary>
+    private async Task DeleteAvatarOfDeletedAccountAsync(Guid userId, Guid avatarId)
+    {
+        if (!_avatarStorage.IsConfigured)
+        {
+            // Avatars were turned off after this one was uploaded. Nothing here can reach the bucket.
+            _logger.LogError(
+                "Account [{UserId}] was deleted and had an avatar, but no avatar storage is configured (OpenShock:Avatars:S3). Its image [{AvatarId}] stays in the bucket",
+                userId, avatarId);
+            return;
+        }
+
+        try
+        {
+            // Not cancelled with the request: the caller leaving must not leave the object behind.
+            await _avatarStorage.DeleteAsync(userId, avatarId, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Failed to delete avatar [{AvatarId}] of deleted account [{UserId}]. The image stays in the bucket until the next cleanup", avatarId, userId);
+        }
     }
 
     /// <inheritdoc />
@@ -208,7 +246,7 @@ public sealed class AccountService : IAccountService
 
         var createdUsers = await _db.Users
             .Where(u => u.CreatedByAutomationTokenId == automationTokenId)
-            .Select(u => new { u.Id, u.Roles })
+            .Select(u => new { u.Id, u.Roles, u.AvatarId })
             .ToListAsync(cancellationToken);
 
         if (createdUsers.Any(u => PrivilegedRoles.Any(u.Roles))) return new CannotDeletePrivilegedAccount();
@@ -257,6 +295,16 @@ public sealed class AccountService : IAccountService
             {
                 // Not fatal. The account is gone, so its sessions cannot be used. They stay in Redis until they expire.
                 _logger.LogWarning(e, "Failed to remove the sessions of deleted account {UserId}", userId);
+            }
+        }
+
+        // Only once the accounts are certainly gone: accounts that survive a failed deletion keep their images.
+        // After every announcement, so that slow storage does not keep the accounts' connections open.
+        foreach (var createdUser in createdUsers)
+        {
+            if (createdUser.AvatarId is Guid avatarId)
+            {
+                await DeleteAvatarOfDeletedAccountAsync(createdUser.Id, avatarId);
             }
         }
 
@@ -401,40 +449,7 @@ public sealed class AccountService : IAccountService
         // whoever holds its credential, so every link on it was added by its owner.
 
         // Unauthenticated email-token flow proving control of the account, so the actor is the account itself.
-        await _auditService.LogAsync(
-            reset.Reset.UserId,
-            action: AuditAction.PasswordChanged,
-            actorId: reset.Reset.UserId
-        );
-
-        // Whoever was signed in with the old password is signed out. Sessions live in Redis, outside this
-        // transaction, so they go first: if that fails nothing is committed and the link can be used again,
-        // rather than the reset succeeding with the old sessions left alive and no way to retry.
-        await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-
-        await transaction.CommitAsync();
-
-        // A sign-in with the old password may have slipped in between the two steps above. The reset is
-        // committed and its link used up, so failing the request here would report an error for a password
-        // that did change, with nothing left to retry: try the sign-out again instead, and give up loudly.
-        const int signOutAttempts = 3;
-        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
-        {
-            try
-            {
-                await _sessionService.DeleteSessionsByUserIdAsync(reset.Reset.UserId);
-                break;
-            }
-            catch (Exception ex) when (attempt < signOutAttempts)
-            {
-                _logger.LogWarning(ex, "Failed to re-check sessions after password reset for user ID: [{Id}], retrying", reset.Reset.UserId);
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to re-check sessions after password reset for user ID: [{Id}]; a session created during the reset may still be alive", reset.Reset.UserId);
-            }
-        }
+        await CommitPasswordChangeAsync(transaction, reset.Reset.UserId, actorId: reset.Reset.UserId);
 
         return new Success();
     }
@@ -607,15 +622,55 @@ public sealed class AccountService : IAccountService
 
         await _db.SaveChangesAsync();
 
+        await CommitPasswordChangeAsync(transaction, userId, actorId ?? userId);
+
+        return new Success();
+    }
+
+    /// <summary>
+    /// Finishes a password change whose writes are pending in <paramref name="transaction"/>: audits it,
+    /// signs the user out everywhere and commits.
+    /// </summary>
+    private async Task CommitPasswordChangeAsync(IDbContextTransaction transaction, Guid userId, Guid actorId)
+    {
         await _auditService.LogAsync(
             userId,
             action: AuditAction.PasswordChanged,
-            actorId: actorId ?? userId
+            actorId: actorId
         );
+
+        // Whoever was signed in with the old password is signed out, the caller included. Sessions live in
+        // Redis, outside this transaction, so they go first: if that fails nothing is committed and the
+        // change can be tried again, rather than succeeding with the old sessions left alive.
+        await _sessionService.DeleteSessionsByUserIdAsync(userId);
 
         await transaction.CommitAsync();
 
-        return new Success();
+        // A sign-in with the old password may have slipped in between the two steps above, so the user is
+        // signed out again. Such a sign-in creates its session first and only then asks whether the security
+        // stamp is still current, so one that got a yes did so before the commit: its session already exists
+        // here and is removed. One that asks later gets a no and drops its own session.
+        //
+        // The change is committed by now, so failing the request would report an error for a password that
+        // did change: the sign-out is retried instead, and given up on loudly.
+        const int signOutAttempts = 3;
+        for (var attempt = 1; attempt <= signOutAttempts; attempt++)
+        {
+            try
+            {
+                await _sessionService.DeleteSessionsByUserIdAsync(userId);
+                return;
+            }
+            catch (Exception ex) when (attempt < signOutAttempts)
+            {
+                _logger.LogWarning(ex, "Failed to re-check sessions after credential change for user ID: [{Id}], retrying", userId);
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to re-check sessions after credential change for user ID: [{Id}]; a session created during the change may still be alive", userId);
+            }
+        }
     }
 
     /// <inheritdoc />

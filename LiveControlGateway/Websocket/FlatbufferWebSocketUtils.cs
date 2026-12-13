@@ -35,13 +35,14 @@ public static class FlatbufferWebSocketUtils
             do
             {
                 result = await socket.ReceiveAsync(new Memory<byte>(buffer), cancellationToken);
-                bytes += result.Count;
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     return new WebsocketClosure();
                 }
 
-                if (buffer.Length + result.Count > MaxMessageSize) throw new MessageTooLongException();
+                // The limit is on the whole message, so count what the earlier fragments already took.
+                bytes += result.Count;
+                if (bytes > MaxMessageSize) throw new MessageTooLongException();
 
                 message.Write(buffer, 0, result.Count);
             } while (!result.EndOfMessage);
@@ -71,7 +72,7 @@ public static class FlatbufferWebSocketUtils
     /// <typeparam name="T"></typeparam>
     /// <returns></returns>
     /// <exception cref="MessageTooLongException"></exception>
-    public static Task SendFullMessage<T>(T obj, ISerializer<T> serializer, WebSocket socket,
+    public static async Task SendFullMessage<T>(T obj, ISerializer<T> serializer, WebSocket socket,
         CancellationToken cancelToken) where T : class, IFlatBufferSerializable
     {
         var maxSize = serializer.GetMaxSize(obj);
@@ -82,7 +83,8 @@ public static class FlatbufferWebSocketUtils
         try
         {
             var bytesWritten = serializer.Write(buffer, obj);
-            return SendFullMessageBytes(buffer.AsMemory(0, bytesWritten), socket, cancelToken);
+            // Awaited here so the buffer goes back to the pool only after the send has finished with it.
+            await SendFullMessageBytes(buffer.AsMemory(0, bytesWritten), socket, cancelToken);
         }
         finally
         {

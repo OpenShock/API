@@ -200,7 +200,8 @@ public sealed partial class DevicesController
     /// <response code="404">Device does not exist or does not belong to you</response>
     [HttpGet("{deviceId}/pair")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Devices_Edit)]
+    [TokenPermission(PermissionType.Devices_Auth)] // Redeeming the code returns the hub's token, so this needs the same permission as reading it
+
     [ProducesResponseType<LegacyDataResponse<string>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // DeviceNotFound
     public async Task<IActionResult> GetPairCode([FromRoute] Guid deviceId, CancellationToken cancellationToken)

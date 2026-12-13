@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace OpenShock.Common.Migrations;
 
 /// <inheritdoc />
-public partial class _20261209195958_UserRateLimitFlags : Migration
+public partial class _20261213131314_UserRateLimitFlags : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

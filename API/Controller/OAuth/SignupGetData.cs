@@ -24,7 +24,6 @@ public sealed partial class OAuthController
     [HttpGet("{provider}/signup-data")]
     [ApiVersion(1)]
     [EnableRateLimiting("auth")]
-    [ResponseCache(NoStore = true)]
     [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> OAuthSignupGetData([FromRoute] string provider)
     {

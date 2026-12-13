@@ -59,7 +59,9 @@ public sealed class LimitNormalizationMigrationTests
 
             // Everything is inserted in range and then pushed out of range with plain SQL, which is the only
             // way such values can exist: the model never held anything wider than the column's CLR type.
-            db.Users.AddRange(NewUser(ownerId, "limitowner"), NewUser(recipientId, "limitrecipient"));
+            // Raw SQL, as the current model has user columns this schema version does not
+            await InsertUser(db, ownerId, "limitowner");
+            await InsertUser(db, recipientId, "limitrecipient");
             db.Devices.Add(new Device { Id = deviceId, OwnerId = ownerId, Name = "Hub", Token = "limit-migration-token" });
             await db.SaveChangesAsync();
 
@@ -150,14 +152,13 @@ public sealed class LimitNormalizationMigrationTests
         }
     }
 
-    private static User NewUser(Guid id, string name) => new()
+    private static async Task InsertUser(OpenShockContext db, Guid id, string name)
     {
-        Id = id,
-        Name = name,
-        Email = $"{name}@test.org",
-        PasswordHash = null,
-        ActivatedAt = DateTime.UtcNow
-    };
+        var email = $"{name}@test.org";
+
+        await db.Database.ExecuteSqlAsync(
+            $"INSERT INTO users (id, name, email, roles, activated_at) VALUES ({id}, {name}, {email}, '{{}}', CURRENT_TIMESTAMP)");
+    }
 
     private static ApiToken NewToken(Guid id, Guid userId, string name) => new()
     {
