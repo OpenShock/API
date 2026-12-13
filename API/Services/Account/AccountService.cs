@@ -646,22 +646,13 @@ public sealed class AccountService : IAccountService
 
         await transaction.CommitAsync();
 
-        // A sign-in with the old password may have slipped in between the two steps above.
-        await SignOutAfterCredentialCommitAsync(userId);
-    }
-
-    /// <summary>
-    /// Signs the user out again once a new credential is committed. A sign-in checked against the old
-    /// credential creates its session first and only then asks whether the security stamp is still current,
-    /// so one that got a yes did so before the commit: its session already exists here and is removed. One
-    /// that asks later gets a no and drops its own session.
-    /// <para>
-    /// The change is committed by now, so failing the request would report an error for a credential that
-    /// did change: the sign-out is retried instead, and given up on loudly.
-    /// </para>
-    /// </summary>
-    private async Task SignOutAfterCredentialCommitAsync(Guid userId)
-    {
+        // A sign-in with the old password may have slipped in between the two steps above, so the user is
+        // signed out again. Such a sign-in creates its session first and only then asks whether the security
+        // stamp is still current, so one that got a yes did so before the commit: its session already exists
+        // here and is removed. One that asks later gets a no and drops its own session.
+        //
+        // The change is committed by now, so failing the request would report an error for a password that
+        // did change: the sign-out is retried instead, and given up on loudly.
         const int signOutAttempts = 3;
         for (var attempt = 1; attempt <= signOutAttempts; attempt++)
         {
