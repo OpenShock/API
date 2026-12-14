@@ -137,6 +137,8 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<UserAuditLog> UserAuditLogs { get; set; }
 
+    public DbSet<Dashboard> Dashboards { get; set; }
+
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         if (!optionsBuilder.IsConfigured)
@@ -698,6 +700,38 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasForeignKey(d => d.DefaultPublicShareId)
                 .OnDelete(DeleteBehavior.SetNull)
                 .HasConstraintName("fk_user_profiles_default_public_share_id");
+        });
+
+        modelBuilder.Entity<Dashboard>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("dashboards_pkey");
+
+            entity.ToTable("dashboards");
+
+            entity.HasIndex(e => e.UserId);
+
+            entity.Property(e => e.Id)
+                .ValueGeneratedOnAdd()
+                .HasColumnName("id");
+            entity.Property(e => e.UserId)
+                .HasColumnName("user_id");
+            entity.Property(e => e.Name)
+                .HasMaxLength(ApiHardLimits.DashboardNameMaxLength)
+                .HasColumnName("name");
+            entity.Property(e => e.Layout)
+                .HasColumnType("jsonb")
+                .HasColumnName("layout");
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("created_at");
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP")
+                .HasColumnName("updated_at");
+
+            entity.HasOne(d => d.User).WithMany(p => p.Dashboards)
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("fk_dashboards_user_id");
         });
 
         modelBuilder.Entity<UserOAuthConnection>(entity =>
