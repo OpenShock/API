@@ -5,7 +5,7 @@ namespace OpenShock.Common.Utils;
 public static class GravatarUtils
 {
     /// <summary>The OpenShock icon, which Gravatar answers with for an address it has no image for.</summary>
-    public static readonly Uri DefaultImage = new("https://openshock.app/static/images/Icon512.png");
+    public static readonly Uri DefaultImage = new("https://openshock.org/branding/Icon/Icon512.webp");
 
     private static readonly string DefaultImageUrl = HttpUtility.UrlEncode(DefaultImage.AbsoluteUri);
 
