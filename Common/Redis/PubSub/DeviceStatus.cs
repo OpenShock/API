@@ -5,7 +5,7 @@ namespace OpenShock.Common.Redis.PubSub;
 [MessagePackObject]
 public sealed class DeviceStatus
 {
-    [Key(0)] public required Guid DeviceId { get; init; }
+    [Key(0), MessagePackFormatter(typeof(DotNetOptimizedFormatterFactory))] public required Guid DeviceId { get; init; }
     [Key(1)] public required DeviceStatusPayload Payload { get; init; }
 
     public static DeviceStatus Create(Guid deviceId, DeviceBoolStateType stateType, bool state) => new()
@@ -19,7 +19,8 @@ public sealed class DeviceStatus
     };
 }
 
-[Union(0, typeof(DeviceBoolStatePayload))]
+[MessagePackObject]
+[UnionTag<DeviceBoolStatePayload>(0)]
 public closed class DeviceStatusPayload;
 
 public enum DeviceBoolStateType : byte
