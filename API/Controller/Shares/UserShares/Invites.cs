@@ -151,40 +151,30 @@ public sealed partial class UserSharesController
             .AnyAsync(g => g.Count() >= ApiHardLimits.MaxUserSharesPerShocker, cancellationToken);
         if (atShareLimit) return Problem(ShareError.ShockerShareLimitReached);
         
+        // An invite adds shockers. A shocker that is already shared with this user keeps its share as it is:
+        // the owner changes that one by editing the share.
+        var sharesByShockerId = alreadySharedShockers.ToDictionary(x => x.ShockerId);
         foreach (var shareInvitationShocker in shareRequest.ShockerMappings)
         {
-            var existingShare = alreadySharedShockers.FirstOrDefault(x => x.ShockerId == shareInvitationShocker.ShockerId);
-            if (existingShare is not null)
-            {
-                existingShare.AllowShock = shareInvitationShocker.AllowShock;
-                existingShare.AllowVibrate = shareInvitationShocker.AllowVibrate;
-                existingShare.AllowSound = shareInvitationShocker.AllowSound;
-                existingShare.AllowLiveControl = shareInvitationShocker.AllowLiveControl;
-                existingShare.MaxIntensity = shareInvitationShocker.MaxIntensity;
-                existingShare.MaxDuration = shareInvitationShocker.MaxDuration;
-                // Keep existingShare.IsPaused: redeeming an invite must not lift a pause the owner set on the share
-                _db.UserShares.Update(existingShare);
+            if (sharesByShockerId.ContainsKey(shareInvitationShocker.ShockerId)) continue;
 
-            }
-            else
+            var newShare = new UserShare
             {
-                var newShare = new UserShare
-                {
-                    SharedWithUserId = CurrentUser.Id,
-                    ShockerId = shareInvitationShocker.ShockerId,
-                    AllowShock = shareInvitationShocker.AllowShock,
-                    AllowVibrate = shareInvitationShocker.AllowVibrate,
-                    AllowSound = shareInvitationShocker.AllowSound,
-                    AllowLiveControl = shareInvitationShocker.AllowLiveControl,
-                    MaxIntensity = shareInvitationShocker.MaxIntensity,
-                    MaxDuration = shareInvitationShocker.MaxDuration,
-                    IsPaused = shareInvitationShocker.IsPaused
-                };
-                
-                _db.UserShares.Add(newShare);
-            }
+                SharedWithUserId = CurrentUser.Id,
+                ShockerId = shareInvitationShocker.ShockerId,
+                AllowShock = shareInvitationShocker.AllowShock,
+                AllowVibrate = shareInvitationShocker.AllowVibrate,
+                AllowSound = shareInvitationShocker.AllowSound,
+                AllowLiveControl = shareInvitationShocker.AllowLiveControl,
+                MaxIntensity = shareInvitationShocker.MaxIntensity,
+                MaxDuration = shareInvitationShocker.MaxDuration,
+                IsPaused = shareInvitationShocker.IsPaused
+            };
+
+            _db.UserShares.Add(newShare);
+            sharesByShockerId[newShare.ShockerId] = newShare;
         }
-        
+
         _db.UserShareInvites.Remove(shareRequest);
         
         var savedRows = await _db.SaveChangesAsync(cancellationToken);
@@ -204,24 +194,28 @@ public sealed partial class UserSharesController
             AvatarId = shareRequest.Owner.AvatarId,
             UseGravatar = shareRequest.Owner.UseGravatar,
             Name = shareRequest.Owner.Name,
-            Shares = shareRequest.ShockerMappings.Select(y => new UserShareInfo
+            Shares = shareRequest.ShockerMappings.Select(y =>
             {
-                Id = y.Shocker.Id,
-                Name = y.Shocker.Name,
-                CreatedOn = DateTime.UtcNow,
-                Permissions = new ShockerPermissions
+                var share = sharesByShockerId[y.ShockerId];
+                return new UserShareInfo
                 {
-                    Sound = y.AllowSound,
-                    Vibrate = y.AllowVibrate,
-                    Shock = y.AllowShock,
-                    Live = y.AllowLiveControl
-                },
-                Limits = new ShockerLimits
-                {
-                    Duration = y.MaxDuration,
-                    Intensity = y.MaxIntensity
-                },
-                Paused = UserShareUtils.GetPausedReason(y.IsPaused, y.Shocker.IsPaused)
+                    Id = y.Shocker.Id,
+                    Name = y.Shocker.Name,
+                    CreatedOn = DateTime.UtcNow,
+                    Permissions = new ShockerPermissions
+                    {
+                        Sound = share.AllowSound,
+                        Vibrate = share.AllowVibrate,
+                        Shock = share.AllowShock,
+                        Live = share.AllowLiveControl
+                    },
+                    Limits = new ShockerLimits
+                    {
+                        Duration = share.MaxDuration,
+                        Intensity = share.MaxIntensity
+                    },
+                    Paused = UserShareUtils.GetPausedReason(share.IsPaused, y.Shocker.IsPaused)
+                };
             })
         };
 
