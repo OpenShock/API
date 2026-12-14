@@ -18,7 +18,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261214220432_AddDashboards";
+    public override string LastMigrationId => "20261209204249_UserAvatars";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -449,48 +449,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.ToTable((string)null);
 
                 b.ToView("control_stats", (string)null);
-            });
-
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.Dashboard", b =>
-            {
-                b.Property<Guid>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("uuid")
-                    .HasColumnName("id");
-
-                b.Property<DateTime>("CreatedAt")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("created_at")
-                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                b.Property<string>("Layout")
-                    .IsRequired()
-                    .HasColumnType("jsonb")
-                    .HasColumnName("layout");
-
-                b.Property<string>("Name")
-                    .IsRequired()
-                    .HasMaxLength(64)
-                    .HasColumnType("character varying(64)")
-                    .HasColumnName("name");
-
-                b.Property<DateTime>("UpdatedAt")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("timestamp with time zone")
-                    .HasColumnName("updated_at")
-                    .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                b.Property<Guid>("UserId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("user_id");
-
-                b.HasKey("Id")
-                    .HasName("dashboards_pkey");
-
-                b.HasIndex("UserId");
-
-                b.ToTable("dashboards");
             });
 
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.Device", b =>
@@ -1757,18 +1715,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("ReportedByUser");
             });
 
-        modelBuilder.Entity("OpenShock.Common.OpenShockDb.Dashboard", b =>
-            {
-                b.HasOne("OpenShock.Common.OpenShockDb.User", "User")
-                    .WithMany("Dashboards")
-                    .HasForeignKey("UserId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired()
-                    .HasConstraintName("fk_dashboards_user_id");
-
-                b.Navigation("User");
-            });
-
         modelBuilder.Entity("OpenShock.Common.OpenShockDb.Device", b =>
             {
                 b.HasOne("OpenShock.Common.OpenShockDb.User", "Owner")
@@ -2088,8 +2034,6 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                 b.Navigation("ApiTokens");
 
                 b.Navigation("AuditLogs");
-
-                b.Navigation("Dashboards");
 
                 b.Navigation("Devices");
 
