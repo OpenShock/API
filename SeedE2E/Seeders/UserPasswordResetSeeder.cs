@@ -21,11 +21,7 @@ public static class UserPasswordResetSeeder
         var prFaker = new Faker<UserPasswordReset>()
             .RuleFor(p => p.Id, f => f.Random.Guid())
             .RuleFor(p => p.UserId, f => f.PickRandom(allUserIds))
-            .RuleFor(p => p.TokenHash, f =>
-            {
-                var token = f.Random.AlphaNumeric(AuthConstants.GeneratedTokenLength);
-                return HashingUtils.HashToken(token);
-            })
+            .RuleFor(p => p.CodeHash, (f, x) => MailCode.Hash(x.Id, MailCode.Generate()))
             .RuleFor(p => p.UsedAt, f => f.Random.Bool(0.3f) ? f.Date.RecentOffset(15).UtcDateTime : null)
             .RuleFor(p => p.CreatedAt, f => f.Date.RecentOffset(30).UtcDateTime);
 

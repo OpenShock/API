@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Services.Account;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.Authentication;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Utils;
 using OpenShock.Internal.Common.Problems;
@@ -14,9 +15,13 @@ namespace OpenShock.API.Controller.Account.Authenticated;
 public sealed partial class AuthenticatedAccountController
 {
     /// <summary>
-    /// Initiate an email change for the current user. A verification link is sent to the new
-    /// address; the change is not applied until that link is opened.
+    /// Initiate an email change for the current user. A code is mailed to the new address; the change
+    /// is not applied until it is confirmed with POST /1/account/email-change/verify.
     /// </summary>
+    /// <remarks>
+    /// This browser is marked by a cookie, so the mail's link can confirm the change right away when it
+    /// is opened here, and show the code to enter here when it is opened anywhere else.
+    /// </remarks>
     /// <param name="body"></param>
     /// <param name="cancellationToken"></param>
     [HttpPost("email-change")]
@@ -43,9 +48,12 @@ public sealed partial class AuthenticatedAccountController
 
         var result = await _accountService.CreateEmailChangeFlowAsync(CurrentUser.Id, body.Email, actorId: CurrentUser.Id, cancellationToken: cancellationToken);
 
+        if (result is EmailChangeCreated created)
+            FlowBrowserCookie.Set(HttpContext, BrowserFlow.EmailChange, created.EmailChangeId);
+
         return result switch
         {
-            Results.Success => Ok(),
+            EmailChangeCreated => Ok(),
             EmailAlreadyInUse => Problem(AccountError.EmailChangeAlreadyInUse),
             EmailUnchanged => Problem(AccountError.EmailChangeUnchanged),
             TooManyEmailChanges => Problem(AccountError.EmailChangeTooMany),

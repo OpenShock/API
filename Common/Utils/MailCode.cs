@@ -1,17 +1,19 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
-using OpenShock.Common.Constants;
+using System.Text;
 
 namespace OpenShock.Common.Utils;
 
 /// <summary>
-/// The short code mailed to complete a signup: two groups of four uppercase letters and digits, like
-/// <c>ABCD-1234</c>. It is typed into a browser that holds the signup, so it only has to be unguessable
-/// within the few attempts a signup gets (<see cref="SignupConstants.CodeMaxAttempts"/> per mailed
-/// code), not on its own.
+/// The short code mailed to complete a signup, a password reset or an email change: two groups of four
+/// uppercase letters and digits, like <c>ABCD-1234</c>.
+/// It only works together with the flow's browser cookie or session, so it only has to be unguessable within the few attempts a flow gets (<see cref="MaxAttempts"/> per mailed code), not on its own.
 /// </summary>
-public static class SignupCode
+public static class MailCode
 {
+    /// <summary>Wrong codes a flow may enter before the mailed code stops working and a new one must be requested.</summary>
+    public const int MaxAttempts = 5;
+
     /// <summary>Characters a code is made of.</summary>
     public const string Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
@@ -74,9 +76,15 @@ public static class SignupCode
     }
 
     /// <summary>
-    /// Hash stored for a code, which must be in its mailed form (see <see cref="TryNormalize"/>). Bound to
-    /// the signup it was mailed for, so a hash says nothing about any other signup.
+    /// Hash stored for a code, which must be in its mailed form (see <see cref="TryNormalize"/>).
+    /// Bound to the flow it was mailed for, so a hash says nothing about any other flow.
     /// </summary>
-    public static string Hash(Guid pendingSignupId, string code)
-        => HashingUtils.HashToken($"{pendingSignupId:N}:{code}");
+    public static string Hash(Guid flowId, string code)
+        => HashingUtils.HashToken($"{flowId:N}:{code}");
+
+    /// <summary>Whether <paramref name="input"/> is the code whose hash is <paramref name="codeHash"/>, compared in constant time.</summary>
+    public static bool Matches(Guid flowId, string? input, string codeHash)
+        => TryNormalize(input, out var code) && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(Hash(flowId, code)),
+            Encoding.ASCII.GetBytes(codeHash));
 }

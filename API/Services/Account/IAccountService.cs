@@ -48,32 +48,24 @@ public interface IAccountService
     public Task<Union6<User, NotFound, AccountDeactivated, AccountNotActivated, AccountIsOAuthOnly, PendingSignupCredentials>> GetAccountByCredentialsAsync(string usernameOrEmail, string password, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Check if a password reset request exists and the secret is valid
+    /// Checks the mailed code of a password reset without using it up. A wrong code counts as an attempt.
     /// </summary>
-    /// <param name="passwordResetId"></param>
-    /// <param name="secret"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public Task<Union3<Success, NotFound, SecretInvalid>> CheckPasswordResetExistsAsync(Guid passwordResetId, string secret, CancellationToken cancellationToken = default);
+    /// <returns><see cref="NotFound"/> when there is no such reset, or it was used, expired or superseded.</returns>
+    public Task<Union3<Success, MailCodeInvalid, NotFound>> CheckPasswordResetCodeAsync(Guid passwordResetId, string code, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Creates a new password reset request and send the email if successful
+    /// Creates a new password reset request and queues the mail carrying its code.
     /// </summary>
     /// <param name="email"></param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public Task<Union4<Success, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken = default);
-    
+    /// <returns>The id of the new reset, which the browser that asked for it is given.</returns>
+    public Task<Union4<PasswordResetCreated, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken = default);
+
     /// <summary>
-    /// Completes a password reset process, sets a new password. All sessions are signed out; OAuth links
-    /// and API tokens are kept.
+    /// Completes a password reset with its mailed code and sets a new password. All sessions are signed
+    /// out; OAuth links and API tokens are kept. A wrong code counts as an attempt.
     /// </summary>
-    /// <param name="passwordResetId"></param>
-    /// <param name="secret"></param>
-    /// <param name="newPassword"></param>
-    /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    public Task<Union4<Success, NotFound, AccountDeactivated, SecretInvalid>> CompletePasswordResetFlowAsync(Guid passwordResetId, string secret, string newPassword, CancellationToken cancellationToken = default);
+    public Task<Union4<Success, MailCodeInvalid, AccountDeactivated, NotFound>> CompletePasswordResetFlowAsync(Guid passwordResetId, string code, string newPassword, CancellationToken cancellationToken = default);
     
     /// <summary>
     /// Check the availability of a email
@@ -123,7 +115,7 @@ public interface IAccountService
     public Task<Union4<Success, AccountNotActivated, AccountDeactivated, NotFound>> ChangePasswordAsync(Guid userId, string newPassword, Guid? actorId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Creates a new email change request and sends a verification email to the new address.
+    /// Creates a new email change request and sends a code to the new address.
     /// The email change is not applied until the user confirms via <see cref="TryVerifyEmailAsync"/>.
     /// </summary>
     /// <param name="userId">Id of the user whose email is being changed.</param>
@@ -131,22 +123,26 @@ public interface IAccountService
     /// <param name="actorId">User that called this</param>
     /// <param name="cancellationToken"></param>
     /// <returns></returns>
-    public Task<Union7<Success, EmailAlreadyInUse, EmailUnchanged, TooManyEmailChanges, AccountNotActivated, AccountDeactivated, NotFound>> CreateEmailChangeFlowAsync(Guid userId, string newEmail, Guid? actorId, CancellationToken cancellationToken = default);
+    public Task<Union7<EmailChangeCreated, EmailAlreadyInUse, EmailUnchanged, TooManyEmailChanges, AccountNotActivated, AccountDeactivated, NotFound>> CreateEmailChangeFlowAsync(Guid userId, string newEmail, Guid? actorId, CancellationToken cancellationToken = default);
+
+    /// <summary>The newest email change of a user that can still be confirmed, or null when there is none.</summary>
+    Task<PendingEmailChange?> GetPendingEmailChangeAsync(Guid userId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Verifies a pending email change using the supplied token. On success the user's email is updated.
-    /// Returns <see cref="NotFound"/> when the token is invalid, expired, or already used.
+    /// Confirms a pending email change with the code mailed to the new address. On success the user's email is updated.
+    /// Returns <see cref="NotFound"/> when there is no such change, or it was used, expired or superseded.
+    /// Returns <see cref="MailCodeInvalid"/> for a wrong code, which counts as an attempt.
     /// Returns <see cref="EmailAlreadyInUse"/> when the new address was claimed by another account between
     /// request creation and verification (race condition).
     /// </summary>
-    /// <param name="token"></param>
     /// <param name="userId">
-    /// The signed-in user confirming the change. The token is mailed to an address the account does not
+    /// The signed-in user confirming the change. The code is mailed to an address the account does not
     /// control yet, so it only counts when presented from a session of the account that requested it.
     /// </param>
+    /// <param name="emailChangeId"></param>
+    /// <param name="code"></param>
     /// <param name="cancellationToken"></param>
-    /// <returns></returns>
-    Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, Guid userId, CancellationToken cancellationToken = default);
+    Task<Union4<VerifyEmailSuccess, MailCodeInvalid, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(Guid userId, Guid emailChangeId, string code, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -157,6 +153,13 @@ public sealed record PendingSignupCredentials(Guid PendingSignupId);
 
 public sealed record VerifyEmailSuccess(Guid UserId, string OldEmail, string NewEmail);
 
+public sealed record PasswordResetCreated(Guid PasswordResetId);
+public sealed record EmailChangeCreated(Guid EmailChangeId);
+public sealed record PendingEmailChange(Guid Id, string NewEmail);
+
+/// <summary>A mailed code was wrong, or can no longer be used because it expired or was guessed at too often.</summary>
+public sealed class MailCodeInvalid;
+
 public sealed class AccountIsOAuthOnly;
 public sealed class AccountNotActivated;
 public sealed class AccountDeactivated;
@@ -165,7 +168,6 @@ public sealed class CannotDeactivatePrivilegedAccount;
 public sealed class AccountDeactivationAlreadyInProgress;
 public sealed class CannotDeletePrivilegedAccount;
 public sealed class TooManyPasswordResets;
-public sealed class SecretInvalid;
 public sealed class Unauthorized;
 
 public sealed class UsernameTaken;

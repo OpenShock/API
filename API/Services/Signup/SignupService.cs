@@ -221,23 +221,17 @@ public sealed class SignupService : ISignupService
         if (pending is null) return new NotFound();
 
         // No code mailed yet, the mailed one too old, or guessed at too often: a new one has to be requested.
-        if (pending.CodeSentAt is null
-            || pending.CodeSentAt < DateTime.UtcNow - Duration.ActivationCodeLifetime
-            || pending.FailedAttempts >= SignupConstants.CodeMaxAttempts)
-        {
+        if (pending.CodeSentAt is null || !IsCodeUsable(pending))
             return new ActivationCodeExpired();
-        }
 
-        var codeMatches = SignupCode.TryNormalize(code, out var normalizedCode) && CryptographicOperations.FixedTimeEquals(
-            Encoding.ASCII.GetBytes(SignupCode.Hash(pending.Id, normalizedCode)),
-            Encoding.ASCII.GetBytes(pending.CodeHash));
+        var codeMatches = MailCode.Matches(pending.Id, code, pending.CodeHash);
         if (!codeMatches)
         {
             pending.FailedAttempts++;
             await _db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            return new ActivationCodeInvalid(SignupConstants.CodeMaxAttempts - pending.FailedAttempts);
+            return new ActivationCodeInvalid(MailCode.MaxAttempts - pending.FailedAttempts);
         }
 
         _db.PendingSignups.Remove(pending);
@@ -314,7 +308,7 @@ public sealed class SignupService : ISignupService
     }
 
     /// <inheritdoc />
-    public async Task<Union3<Success, TooManyActivationEmails, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, CancellationToken cancellationToken = default)
+    public async Task<Union3<Success, TooManyActivationEmails, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, bool onlyIfNoUsableCode = false, CancellationToken cancellationToken = default)
     {
         // Without mail no code can be delivered (and no signup is ever left pending anyway).
         if (!_mailOptions.IsEnabled) return new NotFound();
@@ -325,6 +319,9 @@ public sealed class SignupService : ISignupService
 
         var pending = await LockLivePendingSignupAsync(pendingSignupId, cancellationToken);
         if (pending is null) return new NotFound();
+
+        if (onlyIfNoUsableCode && (pending.CodeSentAt is null || IsCodeUsable(pending)))
+            return new Success();
 
         // Throttle on the outbox itself (it is never auto-pruned), so the limit holds across API instances
         // and restarts. The signup email counts towards it.
@@ -401,6 +398,11 @@ public sealed class SignupService : ISignupService
 
     private Task<bool> IsEmailOrUsernameTakenAsync(string email, string username, CancellationToken cancellationToken)
         => _db.Users.AnyAsync(u => u.Email == email || u.Name == username, cancellationToken);
+
+    /// <summary>Whether the code last mailed for a signup is young enough and has attempts left.</summary>
+    private static bool IsCodeUsable(PendingSignup pending)
+        => pending.CodeSentAt >= DateTime.UtcNow - Duration.ActivationCodeLifetime
+            && pending.FailedAttempts < MailCode.MaxAttempts;
 
     /// <summary>Pending signups that can still be completed.</summary>
     private IQueryable<PendingSignup> LivePendingSignups()
@@ -484,7 +486,7 @@ public sealed class SignupService : ISignupService
             OAuthDisplayName = oauthDisplayName,
             // The hash of a code nobody was told. The delivery job replaces it when it mails the real one,
             // and nothing is accepted before that.
-            CodeHash = SignupCode.Hash(id, SignupCode.Generate()),
+            CodeHash = MailCode.Hash(id, MailCode.Generate()),
             CreatedByAutomationTokenId = createdByAutomationTokenId,
             CreatedAt = DateTime.UtcNow
         };

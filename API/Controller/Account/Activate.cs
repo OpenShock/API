@@ -64,8 +64,9 @@ public sealed partial class AccountController
     /// </summary>
     /// <remarks>
     /// The cookie that marks a browser as holding a signup is not readable by script, so this is how a
-    /// frontend finds out whether to offer the code form, which address the code went to, and whether a
-    /// new code can be requested yet.
+    /// frontend finds out whether to offer the code form, which address the code went to, whether a new
+    /// code can be requested yet, and whether a link from an activation mail was opened in this browser
+    /// (the link carries the id).
     /// </remarks>
     /// <response code="200">This browser holds a pending signup</response>
     /// <response code="400">This browser holds no pending signup</response>
@@ -88,6 +89,7 @@ public sealed partial class AccountController
 
         return Ok(new PendingActivationResponse
         {
+            Id = signupId.Value,
             Email = status.Email,
             Username = status.Username,
             ResendAvailableAt = status.ResendAvailableAt,
@@ -97,6 +99,9 @@ public sealed partial class AccountController
 
     public sealed class PendingActivationResponse
     {
+        /// <summary>The id the activation mail's link carries.</summary>
+        public required Guid Id { get; init; }
+
         /// <summary>The address the code was mailed to.</summary>
         public required string Email { get; init; }
 
@@ -112,7 +117,7 @@ public sealed partial class AccountController
     public sealed class ActivateRequest
     {
         /// <summary>The code from the activation email. Case and the dash do not matter.</summary>
-        [SignupCode]
+        [MailCode]
         public required string Code { get; init; }
     }
 }

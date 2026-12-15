@@ -39,7 +39,7 @@ public sealed partial class AccountController
             return Problem(AccountError.AccountActivationResendUnavailable);
         }
 
-        var result = await _signups.ResendActivationCodeAsync(signupId.Value, cancellationToken);
+        var result = await _signups.ResendActivationCodeAsync(signupId.Value, cancellationToken: cancellationToken);
 
         // Completed or gone: the cookie has nothing left to do.
         if (result is Results.NotFound)

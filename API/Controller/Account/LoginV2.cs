@@ -76,8 +76,8 @@ public sealed partial class AccountController
         }
 
         // The password is the one a signup was started with, so the caller is whoever started it: this
-        // browser holds the signup from now on and can enter its code. A new code is mailed as well (rate
-        // limited inside the service), and the response is the same whether or not a mail went out.
+        // browser holds the signup from now on and can enter its code. A new code is mailed unless the last
+        // one still works (rate limited inside the service), and the response is the same either way.
         async Task<IActionResult> ResumeSignupAndRejectAsync(Guid pendingSignupId)
         {
             await HttpContext.ResumePendingSignupAsync(_signups, pendingSignupId, _logger, cancellationToken);

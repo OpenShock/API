@@ -29,7 +29,7 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         try
         {
             // Admin preview/test send: render the chosen type's template with placeholder data and a
-            // dummy link, bypassing the request-row lookup and token minting entirely. Kept in front of
+            // dummy link, bypassing the request-row lookup and code minting entirely. Kept in front of
             // the normal switch so a preview can never touch or mutate a real request row.
             if (message.Payload.ContainsKey(EmailOutboxPayloadKeys.Preview))
             {
@@ -67,8 +67,8 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         // each mail replaces the code of the one before it. A new code starts with all its attempts.
         // Waits for an attempt to enter the previous code that is in flight right now (it locks the row).
         // Only for a signup that can still be completed: one that expired is not mailed any more.
-        var code = SignupCode.Generate();
-        var codeHash = SignupCode.Hash(pendingSignupId, code);
+        var code = MailCode.Generate();
+        var codeHash = MailCode.Hash(pendingSignupId, code);
         var now = DateTime.UtcNow;
         var createdSince = now - Duration.PendingSignupLifetime;
         var minted = await db.PendingSignups
@@ -79,7 +79,7 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
                 .SetProperty(p => p.FailedAttempts, 0), ct);
         if (minted == 0) return EmailDispatchResult.Skip("Pending signup no longer exists or has expired");
 
-        return FromSend(await _emailService.ActivateAccount(ToContact(message), code, ct));
+        return FromSend(await _emailService.ActivateAccount(ToContact(message), code, FlowLink("/activate", pendingSignupId, code), ct));
     }
 
     private async Task<EmailDispatchResult> SendPasswordReset(EmailOutboxMessage message, OpenShockContext db, CancellationToken ct)
@@ -94,9 +94,8 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         if (ValidatePending("Password reset", reset.UsedAt, reset.CreatedAt, Duration.PasswordResetRequestLifetime,
                 reset.SecurityStampAtCreate, reset.User.SecurityStamp) is EmailDispatchResult resetSkip) return resetSkip;
 
-        var token = await MintTokenAsync(db, h => reset.TokenHash = h, ct);
-        var link = new Uri(_frontendOptions.BaseUrl, $"/#/account/password/recover/{reset.Id}/{token}");
-        return FromSend(await _emailService.PasswordReset(ToContact(message), link, ct));
+        var code = await MintCodeAsync(db, reset.Id, h => reset.CodeHash = h, () => reset.FailedAttempts = 0, ct);
+        return FromSend(await _emailService.PasswordReset(ToContact(message), code, FlowLink("/reset-password", reset.Id, code), ct));
     }
 
     private async Task<EmailDispatchResult> SendEmailVerification(EmailOutboxMessage message, OpenShockContext db, CancellationToken ct)
@@ -111,9 +110,8 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         if (ValidatePending("Email change", change.UsedAt, change.CreatedAt, Duration.EmailChangeRequestLifetime,
                 change.SecurityStampAtCreate, change.User.SecurityStamp) is EmailDispatchResult changeSkip) return changeSkip;
 
-        var token = await MintTokenAsync(db, h => change.TokenHash = h, ct);
-        var link = new Uri(_frontendOptions.BaseUrl, $"/verify-email?token={token}");
-        return FromSend(await _emailService.VerifyEmail(ToContact(message), link, ct));
+        var code = await MintCodeAsync(db, change.Id, h => change.CodeHash = h, () => change.FailedAttempts = 0, ct);
+        return FromSend(await _emailService.VerifyEmail(ToContact(message), code, FlowLink("/verify-email", change.Id, code), ct));
     }
 
     private async Task<EmailDispatchResult> SendEmailChangeNotice(EmailOutboxMessage message, CancellationToken ct)
@@ -122,46 +120,56 @@ public sealed class EmailOutboxDispatcher : IEmailOutboxDispatcher
         if (string.IsNullOrEmpty(newEmail))
             return EmailDispatchResult.Permanent($"Payload missing {EmailOutboxPayloadKeys.NewEmail}");
 
-        // No token: this is a pure informational notice to the previous address.
+        // No code: this is a pure informational notice to the previous address.
         return FromSend(await _emailService.EmailChangeNotice(ToContact(message), newEmail, ct));
     }
 
     /// <summary>
     /// Delivers an admin preview/test message (see <see cref="EmailOutboxMessage.ForPreview"/>): renders
     /// the chosen type's real template so an operator can confirm the provider works and see the actual
-    /// layout, but with a placeholder link/address instead of a real, working secret. Touches no request
-    /// row and mints no token, so it is safe to send to any address.
+    /// layout, but with a placeholder code, link and address instead of real ones. Touches no request row
+    /// and mints no code, so it is safe to send to any address.
     /// </summary>
     private async Task<EmailDispatchResult> SendPreview(EmailOutboxMessage message, CancellationToken ct)
     {
         var to = ToContact(message);
         var link = new Uri(_frontendOptions.BaseUrl, "/preview/example-link");
+        const string code = MailCode.Example;
 
         return message.Type switch
         {
-            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, SignupCode.Example, ct)),
-            EmailType.PasswordReset => FromSend(await _emailService.PasswordReset(to, link, ct)),
-            EmailType.EmailVerification => FromSend(await _emailService.VerifyEmail(to, link, ct)),
+            EmailType.AccountActivation => FromSend(await _emailService.ActivateAccount(to, code, link, ct)),
+            EmailType.PasswordReset => FromSend(await _emailService.PasswordReset(to, code, link, ct)),
+            EmailType.EmailVerification => FromSend(await _emailService.VerifyEmail(to, code, link, ct)),
             EmailType.EmailChangeNotice => FromSend(await _emailService.EmailChangeNotice(to, "new-address@example.com", ct)),
             _ => EmailDispatchResult.Permanent($"Unknown email type {message.Type}")
         };
     }
 
     /// <summary>
-    /// Mints a fresh secret token, applies its hash to the request row via <paramref name="applyHash"/>,
-    /// and persists it before the email is sent so the emailed link always matches a stored hash.
-    /// Returns the plaintext token to embed in the link (never stored).
+    /// Mints a fresh code, applies its hash to the request row via <paramref name="applyHash"/> with a fresh
+    /// set of attempts, and persists it before the email is sent so the mailed code always matches a stored
+    /// hash. Returns the code to mail (never stored).
     /// </summary>
-    private static async Task<string> MintTokenAsync(OpenShockContext db, Action<string> applyHash, CancellationToken ct)
+    private static async Task<string> MintCodeAsync(OpenShockContext db, Guid flowId, Action<string> applyHash, Action resetAttempts, CancellationToken ct)
     {
-        var token = CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength);
-        applyHash(HashingUtils.HashToken(token));
+        var code = MailCode.Generate();
+        applyHash(MailCode.Hash(flowId, code));
+        resetAttempts();
         await db.SaveChangesAsync(ct);
-        return token;
+        return code;
     }
 
     /// <summary>
-    /// Shared validity check for a token-bearing request (password reset / email change): returns a
+    /// The link a mail carries to the frontend page for its flow. The id and the code go in the fragment,
+    /// which browsers never send to a server, so they stay out of every log on the way. The page completes
+    /// the flow when it is the browser that started it, and otherwise shows the code to enter there.
+    /// </summary>
+    private Uri FlowLink(string path, Guid flowId, string code)
+        => new(_frontendOptions.BaseUrl, $"{path}#id={flowId}&code={code}");
+
+    /// <summary>
+    /// Shared validity check for a code-bearing request (password reset / email change): returns a
     /// Skip result if it has been used, has expired, or has been superseded by a newer credential
     /// change (security stamp rotated), otherwise null.
     /// </summary>

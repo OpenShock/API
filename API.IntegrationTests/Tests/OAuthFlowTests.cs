@@ -55,23 +55,24 @@ public sealed class OAuthFlowTests
 
     // The identity that started a signup, coming back: it holds the signup's credential, so this browser
     // holds the signup from now on. It is still not signed in, the address was never shown to be theirs.
+    // The code mailed before still works, so it is kept rather than replaced by another mail.
     [Test]
-    public async Task Handoff_IdentityWithAPendingSignup_HoldsTheSignup_MailsACode_AndIsNotSignedIn()
+    public async Task Handoff_IdentityWithAPendingSignup_HoldsTheSignup_KeepsAUsableCode_AndIsNotSignedIn()
     {
         var externalId = NewExternalId();
         var email = UniqueNames.Email("oauth-handoff-pending");
         var pendingId = await CreatePendingOAuthSignupAsync(email, "oauthhandoffpending", externalId);
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
         var response = await HandoffAsync(client, MintFlowCookie(externalId));
 
         await AssertSentBackToSignupAsync(response, pending: true);
         await Assert.That(await FindUserByEmailAsync(WebApplicationFactory, email)).IsNull();
-        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(1);
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
 
         // The cookie it handed out completes the signup with the mailed code, and links the identity.
         var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
-        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
         await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
 
         var signIn = await HandoffAsync(client, MintFlowCookie(externalId));

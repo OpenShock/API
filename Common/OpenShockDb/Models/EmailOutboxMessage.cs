@@ -30,14 +30,14 @@ namespace OpenShock.Common.OpenShockDb;
 /// </para>
 ///
 /// <para>
-/// <b>Why the related auth flows mint their token lazily, and resends invalidate older links.</b>
-/// A working reset/verification link cannot be reconstructed from the stored hash, so "store the
+/// <b>Why the related auth flows mint their code lazily, and resends invalidate older codes.</b>
+/// A working code cannot be reconstructed from the stored hash, so "store the
 /// intent, mint on send" is the only model that keeps the queue free of usable secrets while still
-/// allowing a resend. The delivery job generates the secret at send time and writes only its hash to the
-/// request row (see <see cref="UserPasswordReset.TokenHash"/> etc.; the row is created with a seeded
+/// allowing a resend. The delivery job generates the code at send time and writes only its hash to the
+/// request row (see <see cref="IMailCodeRequest.CodeHash"/>; the row is created with a seeded
 /// throwaway hash that the delivery job overwrites on first send). Because each send overwrites that hash,
-/// <b>every newly sent link invalidates all previously sent ones</b> - only the most recent email's
-/// link is ever valid, which is the desired behaviour for security links.
+/// <b>every newly sent code invalidates all previously sent ones</b> - only the most recent email's
+/// code is ever valid, which is the desired behaviour for security codes.
 /// </para>
 ///
 /// <para>

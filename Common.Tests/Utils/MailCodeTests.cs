@@ -2,14 +2,14 @@ using OpenShock.Common.Utils;
 
 namespace OpenShock.Common.Tests.Utils;
 
-public sealed class SignupCodeTests
+public sealed class MailCodeTests
 {
     [Test]
     public async Task Generate_IsTwoGroupsOfFourUppercaseLettersOrDigits()
     {
         for (var i = 0; i < 50; i++)
         {
-            await Assert.That(SignupCode.Generate()).Matches("^[A-Z0-9]{4}-[A-Z0-9]{4}$");
+            await Assert.That(MailCode.Generate()).Matches("^[A-Z0-9]{4}-[A-Z0-9]{4}$");
         }
     }
 
@@ -23,7 +23,7 @@ public sealed class SignupCodeTests
     [Arguments(" aBcD-12x4 ", "ABCD-12X4")]
     public async Task TryNormalize_AcceptsCodeAsTyped(string typed, string expected)
     {
-        await Assert.That(SignupCode.TryNormalize(typed, out var code)).IsTrue();
+        await Assert.That(MailCode.TryNormalize(typed, out var code)).IsTrue();
         await Assert.That(code).IsEqualTo(expected);
     }
 
@@ -39,15 +39,15 @@ public sealed class SignupCodeTests
     [Arguments("ÄBCD-1234")]
     public async Task TryNormalize_RejectsWhatIsNotACode(string? typed)
     {
-        await Assert.That(SignupCode.TryNormalize(typed, out var code)).IsFalse();
+        await Assert.That(MailCode.TryNormalize(typed, out var code)).IsFalse();
         await Assert.That(code).IsNull();
     }
 
     [Test]
     public async Task Hash_IsBoundToTheSignup()
     {
-        var code = SignupCode.Generate();
+        var code = MailCode.Generate();
 
-        await Assert.That(SignupCode.Hash(Guid.NewGuid(), code)).IsNotEqualTo(SignupCode.Hash(Guid.NewGuid(), code));
+        await Assert.That(MailCode.Hash(Guid.NewGuid(), code)).IsNotEqualTo(MailCode.Hash(Guid.NewGuid(), code));
     }
 }

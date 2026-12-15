@@ -7,6 +7,7 @@ using OpenShock.API.IntegrationTests.Helpers;
 using OpenShock.API.Services.Signup;
 using OpenShock.Common.Constants;
 using OpenShock.Common.OpenShockDb;
+using OpenShock.Common.Utils;
 using OpenShock.IntegrationTests.Shared;
 using static OpenShock.API.IntegrationTests.Helpers.PendingSignupHelper;
 
@@ -349,7 +350,7 @@ public sealed class SignupActivationTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         await Assert.That(problem.RootElement.GetProperty("type").GetString()).IsEqualTo("Account.Activation.CodeInvalid");
-        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(SignupConstants.CodeMaxAttempts - 1);
+        await Assert.That(problem.RootElement.GetProperty("attemptsRemaining").GetInt32()).IsEqualTo(MailCode.MaxAttempts - 1);
 
         // A wrong guess does not cost the signup: the right code still works.
         await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -365,7 +366,7 @@ public sealed class SignupActivationTests
         var cookie = MintSignupBrowserCookie(WebApplicationFactory, pendingId);
 
         using var client = CreateClient();
-        for (var i = 0; i < SignupConstants.CodeMaxAttempts; i++)
+        for (var i = 0; i < MailCode.MaxAttempts; i++)
         {
             var wrong = await PostActivateAsync(client, "WRNG-0001", cookie);
             await Assert.That(await wrong.Content.ReadAsStringAsync()).Contains("Account.Activation.CodeInvalid");
@@ -696,13 +697,15 @@ public sealed class SignupActivationTests
     // --- Signing in with what a pending signup was started with ---
 
     // Whoever knows the password a signup carries is whoever started it. Signing in with it does not sign
-    // in (there is no account), but makes this browser hold the signup and mails a new code, so a signup
-    // can be completed from a browser other than the one it was started in.
+    // in (there is no account), but makes this browser hold the signup and mails a new code when the last
+    // one no longer works, so a signup can be completed from a browser other than the one it was started in.
     [Test]
     public async Task Login_PendingSignup_CorrectPassword_ReturnsNotActivated_HoldsTheSignup_AndMailsACode()
     {
         var email = UniqueNames.Email("login-pending");
         var pendingId = await CreateInDbAsync(WebApplicationFactory, email, UniqueNames.Username("loginpending"));
+        await MailCodeAsync(WebApplicationFactory, pendingId);
+        await BackdateCodeAsync(pendingId, Duration.ActivationCodeLifetime + TimeSpan.FromMinutes(1));
 
         using var client = CreateClient();
         var response = await PostLoginAsync(client, email, Password);
@@ -722,6 +725,25 @@ public sealed class SignupActivationTests
         // The cookie the sign-in handed out completes the signup with the mailed code.
         var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
         var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+        await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    // A code that still works stays: it may be on screen in this very browser, opened from the mail's link,
+    // and a new mail would replace it.
+    [Test]
+    public async Task Login_PendingSignup_WithAUsableCode_KeepsIt()
+    {
+        var email = UniqueNames.Email("login-pending-keep");
+        var pendingId = await CreateInDbAsync(WebApplicationFactory, email, UniqueNames.Username("loginpendingkeep"));
+        var code = await MailCodeAsync(WebApplicationFactory, pendingId);
+
+        using var client = CreateClient();
+        var response = await PostLoginAsync(client, email, Password);
+
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.AccountNotActivated");
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
+
+        var cookie = ReadSetCookie(response, AuthConstants.SignupBrowserSecureCookieName);
         await Assert.That((await PostActivateAsync(client, code, cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 

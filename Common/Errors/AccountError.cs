@@ -55,5 +55,8 @@ public static class AccountError
         "You have too many pending email change requests", HttpStatusCode.TooManyRequests);
 
     public static OpenShockProblem EmailChangeNotFound => new OpenShockProblem("Account.Email.VerifyNotFound",
-        "There is no email change request matching the supplied token", HttpStatusCode.BadRequest);
+        "There is no pending email change request. It may have expired, been replaced or already been confirmed", HttpStatusCode.BadRequest);
+
+    public static OpenShockProblem EmailChangeCodeInvalid => new OpenShockProblem("Account.Email.CodeInvalid",
+        "The code is not correct, or it was entered wrong too often. Request the change again if this keeps happening", HttpStatusCode.BadRequest);
 }

@@ -86,7 +86,7 @@ public sealed partial class OAuthController
 
                     // The identity started a signup that was never completed. The caller just proved they hold
                     // the identity, so this browser holds the signup from now on and can enter its code. A new
-                    // code is mailed as well (rate limited inside the service). The flow cookie is kept: the
+                    // code is mailed unless the last one still works (rate limited inside the service). The flow cookie is kept: the
                     // signup form lets someone who mistyped their email start over with the right one instead
                     // of waiting for a mail that never arrives (see OAuthSignupFinalize).
                     var pending = await _signups.GetPendingSignupByOAuthIdentityAsync(provider, auth.ExternalAccountId, cancellationToken);

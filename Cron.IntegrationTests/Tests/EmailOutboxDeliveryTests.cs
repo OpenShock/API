@@ -23,7 +23,7 @@ public sealed partial class EmailOutboxDeliveryTests
     public required CronApplicationFactory Factory { get; init; }
 
     [Test]
-    public async Task PasswordReset_IsDelivered_AndEmailedTokenMatchesStoredHash()
+    public async Task PasswordReset_IsDelivered_AndEmailedCodeMatchesStoredHash()
     {
         var email = UniqueNames.Email("cron-pwreset");
         using var mailpit = Factory.CreateMailpitHelper();
@@ -43,14 +43,15 @@ public sealed partial class EmailOutboxDeliveryTests
             var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == email);
             await Assert.That(row.Status).IsEqualTo(EmailStatus.Sent);
 
-            // The token was minted lazily at send time: the link in the email must hash to the value now
-            // stored on the reset row (which is exactly what the API's redeem endpoint checks).
+            // The code was minted at send time: the one in the link must hash to the value now stored on
+            // the reset row (which is exactly what the API checks), and the link must name this reset.
             var full = await mailpit.GetMessageAsync(message!.Id);
-            var token = ExtractResetToken(full!.Html);
-            await Assert.That(token).IsNotNull().And.IsNotEmpty();
+            var (linkId, code) = ExtractFlowLink(full!.Html, "/reset-password");
+            await Assert.That(linkId).IsEqualTo(resetId);
 
             var reset = await db.UserPasswordResets.AsNoTracking().SingleAsync(r => r.Id == resetId);
-            await Assert.That(HashingUtils.VerifyToken(token!, reset.TokenHash).Verified).IsTrue();
+            await Assert.That(reset.CodeHash).IsEqualTo(MailCode.Hash(resetId, code));
+            await Assert.That(full.Html).Contains(code);
         }
     }
 
@@ -79,7 +80,7 @@ public sealed partial class EmailOutboxDeliveryTests
     }
 
     [Test]
-    public async Task EmailVerification_IsDelivered_ToNewAddress_AndEmailedTokenMatchesStoredHash()
+    public async Task EmailVerification_IsDelivered_ToNewAddress_AndEmailedCodeMatchesStoredHash()
     {
         var oldEmail = UniqueNames.Email("cron-verify-old");
         var newEmail = UniqueNames.Email("cron-verify-new");
@@ -92,7 +93,8 @@ public sealed partial class EmailOutboxDeliveryTests
             UserId = userId,
             OldEmail = oldEmail,
             NewEmail = newEmail,
-            TokenHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
+            CodeHash = MailCode.Hash(Guid.NewGuid(), MailCode.Generate()),
+            FailedAttempts = 3,
             SecurityStampAtCreate = stamp,
             CreatedAt = DateTime.UtcNow
         };
@@ -108,15 +110,17 @@ public sealed partial class EmailOutboxDeliveryTests
         var message = await mailpit.WaitForMessageAsync(newEmail);
         await Assert.That(message).IsNotNull();
 
-        // The token is minted at send time: the link in the mail must hash to the value now stored on the change
+        // The code is minted at send time: the one in the link must hash to the value now stored on the change
         var full = await mailpit.GetMessageAsync(message!.Id);
-        var token = VerifyLinkRegex().Match(full!.Html).Groups[1].Value;
-        await Assert.That(token).IsNotEmpty();
+        var (linkId, code) = ExtractFlowLink(full!.Html, "/verify-email");
+        await Assert.That(linkId).IsEqualTo(change.Id);
 
         await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
         {
             var stored = await db.UserEmailChanges.AsNoTracking().SingleAsync(c => c.Id == change.Id);
-            await Assert.That(HashingUtils.VerifyToken(token, stored.TokenHash).Verified).IsTrue();
+            await Assert.That(stored.CodeHash).IsEqualTo(MailCode.Hash(change.Id, code));
+            // A new code starts with all its attempts.
+            await Assert.That(stored.FailedAttempts).IsEqualTo(0);
 
             var row = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == newEmail);
             await Assert.That(row.Status).IsEqualTo(EmailStatus.Sent);
@@ -213,17 +217,18 @@ public sealed partial class EmailOutboxDeliveryTests
         var message = await mailpit.WaitForMessageAsync(email);
         await Assert.That(message).IsNotNull();
 
-        // The mail carries a code to type in, and nothing to click that would complete the signup.
+        // The mail carries the code to type in, and a link with the same code for the page that completes
+        // the signup only in the browser that holds it.
         var full = await mailpit.GetMessageAsync(message!.Id);
         var code = Regex.Match(full!.Html, @">\s*([A-Z0-9]{4}-[A-Z0-9]{4})\s*<").Groups[1].Value;
         await Assert.That(code).IsNotEmpty();
-        await Assert.That(full.Html).DoesNotContain("activate?");
+        await Assert.That(ExtractFlowLink(full.Html, "/activate")).IsEqualTo((pendingSignupId, code));
 
         await using (var db = await Factory.DbContextFactory.CreateDbContextAsync())
         {
             var pending = await db.PendingSignups.AsNoTracking().SingleAsync(p => p.Id == pendingSignupId);
             await Assert.That(pending.CodeHash).IsNotEqualTo(seededHash);
-            await Assert.That(pending.CodeHash).IsEqualTo(SignupCode.Hash(pendingSignupId, code));
+            await Assert.That(pending.CodeHash).IsEqualTo(MailCode.Hash(pendingSignupId, code));
             await Assert.That(pending.CodeSentAt).IsNotNull();
             // A new code starts with all its attempts.
             await Assert.That(pending.FailedAttempts).IsEqualTo(0);
@@ -277,7 +282,7 @@ public sealed partial class EmailOutboxDeliveryTests
         {
             Id = Guid.CreateVersion7(),
             UserId = userId,
-            TokenHash = HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength)),
+            CodeHash = MailCode.Hash(Guid.NewGuid(), MailCode.Generate()),
             SecurityStampAtCreate = stamp,
             CreatedAt = DateTime.UtcNow
         };
@@ -288,16 +293,11 @@ public sealed partial class EmailOutboxDeliveryTests
         return (reset.Id, outbox.Id);
     }
 
-    private static string? ExtractResetToken(string html)
+    /// <summary>The flow id and code a mail's link to <paramref name="path"/> carries in its fragment.</summary>
+    private static (Guid Id, string Code) ExtractFlowLink(string html, string path)
     {
-        var match = ResetLinkRegex().Match(html);
-        return match.Success ? match.Groups[1].Value : null;
+        // HtmlEncoder may write the = and the & as character references.
+        var match = Regex.Match(html, Regex.Escape(path) + @"#id(?:=|&#x3D;|&#61;)([0-9a-fA-F\-]{36})(?:&|&amp;|&#x26;|&#38;)code(?:=|&#x3D;|&#61;)([A-Z0-9]{4}-[A-Z0-9]{4})");
+        return match.Success ? (Guid.Parse(match.Groups[1].Value), match.Groups[2].Value) : (Guid.Empty, "");
     }
-
-    [GeneratedRegex(@"/account/password/recover/[0-9a-fA-F\-]+/([A-Za-z0-9]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex ResetLinkRegex();
-
-    // HtmlEncoder may write the = as a character reference
-    [GeneratedRegex(@"/verify-email\?token(?:=|&#x3D;|&#61;)([A-Za-z0-9]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex VerifyLinkRegex();
 }

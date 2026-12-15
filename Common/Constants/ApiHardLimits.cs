@@ -20,8 +20,6 @@ public static class ApiHardLimits
     public const int EmailOutboxLastErrorMaxLength = 1024;
     public const int EmailOutboxCoalesceKeyMaxLength = 128;
 
-    public const int UserEmailChangeSecretMaxLength = 128;
-    public const int PasswordResetSecretMaxLength = 100;
     public const int AuditReasonMaxLength = 512;
 
     public const int ConfigurationNameMaxLength = 64;

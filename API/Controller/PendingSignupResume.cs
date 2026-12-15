@@ -7,8 +7,8 @@ internal static class PendingSignupResume
 {
     /// <summary>
     /// Lets this browser hold a pending signup from now on, so it can enter the signup's code, and mails a
-    /// new code (rate limited inside the service). Only call this for a caller who just proved they hold
-    /// the credential the signup carries.
+    /// new code unless the last one still works (rate limited inside the service). Only call this for a
+    /// caller who just proved they hold the credential the signup carries.
     /// </summary>
     /// <remarks>
     /// The mail is best effort: a failed resend is logged and must not change what the caller answers,
@@ -20,7 +20,7 @@ internal static class PendingSignupResume
 
         try
         {
-            await signups.ResendActivationCodeAsync(pendingSignupId, cancellationToken);
+            await signups.ResendActivationCodeAsync(pendingSignupId, onlyIfNoUsableCode: true, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

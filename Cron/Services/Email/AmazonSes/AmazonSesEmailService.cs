@@ -31,16 +31,16 @@ public sealed class AmazonSesEmailService : IEmailService
         _logger = logger;
     }
 
-    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default)
-        => SendMail(to, _templates.AccountActivation, new { To = to, ActivationCode = activationCode }, cancellationToken);
+    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, Uri activationLink, CancellationToken cancellationToken = default)
+        => SendMail(to, _templates.AccountActivation, new { To = to, ActivationCode = activationCode, ActivationLink = activationLink }, cancellationToken);
 
     /// <inheritdoc />
-    public Task<EmailSendResult> PasswordReset(Contact to, Uri resetLink, CancellationToken cancellationToken = default)
-        => SendMail(to, _templates.PasswordReset, new { To = to, ResetLink = resetLink }, cancellationToken);
+    public Task<EmailSendResult> PasswordReset(Contact to, string resetCode, Uri resetLink, CancellationToken cancellationToken = default)
+        => SendMail(to, _templates.PasswordReset, new { To = to, ResetCode = resetCode, ResetLink = resetLink }, cancellationToken);
 
     /// <inheritdoc />
-    public Task<EmailSendResult> VerifyEmail(Contact to, Uri verificationLink, CancellationToken cancellationToken = default)
-        => SendMail(to, _templates.EmailVerification, new { To = to, VerifyLink = verificationLink }, cancellationToken);
+    public Task<EmailSendResult> VerifyEmail(Contact to, string verificationCode, Uri verificationLink, CancellationToken cancellationToken = default)
+        => SendMail(to, _templates.EmailVerification, new { To = to, VerifyCode = verificationCode, VerifyLink = verificationLink }, cancellationToken);
 
     /// <inheritdoc />
     public Task<EmailSendResult> EmailChangeNotice(Contact to, string newEmail, CancellationToken cancellationToken = default)

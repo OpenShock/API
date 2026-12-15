@@ -5,9 +5,6 @@ namespace OpenShock.Common.Constants;
 /// </summary>
 public static class SignupConstants
 {
-    /// <summary>Wrong codes a signup may enter before the mailed code stops working and a new one must be requested.</summary>
-    public const int CodeMaxAttempts = 5;
-
     /// <summary>Most activation emails one signup, and one address, is sent per <see cref="Duration.ActivationResendWindow"/>.</summary>
     public const int MaxActivationEmailsPerWindow = 5;
 

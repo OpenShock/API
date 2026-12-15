@@ -326,10 +326,13 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.CreatedAt)
                 .HasDefaultValueSql("CURRENT_TIMESTAMP")
                 .HasColumnName("created_at");
-            entity.Property(e => e.TokenHash)
+            entity.Property(e => e.CodeHash)
                 .UseCollation("C")
-                .HasMaxLength(ApiHardLimits.PasswordResetSecretMaxLength)
-                .HasColumnName("token_hash");
+                .HasMaxLength(HardLimits.Sha256HashHexLength)
+                .HasColumnName("code_hash");
+            entity.Property(e => e.FailedAttempts)
+                .HasDefaultValue(0)
+                .HasColumnName("failed_attempts");
             entity.Property(e => e.SecurityStampAtCreate)
                 .HasColumnName("security_stamp_at_create");
             entity.Property(e => e.UsedAt)
@@ -842,10 +845,13 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.NewEmail)
                 .HasMaxLength(HardLimits.EmailAddressMaxLength)
                 .HasColumnName("email_new");
-            entity.Property(e => e.TokenHash)
+            entity.Property(e => e.CodeHash)
                 .UseCollation("C")
-                .HasMaxLength(ApiHardLimits.UserEmailChangeSecretMaxLength)
-                .HasColumnName("token_hash");
+                .HasMaxLength(HardLimits.Sha256HashHexLength)
+                .HasColumnName("code_hash");
+            entity.Property(e => e.FailedAttempts)
+                .HasDefaultValue(0)
+                .HasColumnName("failed_attempts");
             entity.Property(e => e.SecurityStampAtCreate)
                 .HasColumnName("security_stamp_at_create");
             entity.Property(e => e.UsedAt)

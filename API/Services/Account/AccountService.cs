@@ -53,12 +53,28 @@ public sealed class AccountService : IAccountService
     }
 
     /// <summary>
-    /// Seeds a random token hash for a freshly created request row. The plaintext is discarded
-    /// immediately: the email outbox delivery job mints the real token (and overwrites this hash) when it
-    /// sends, so this value is never the one delivered. It exists only to keep the column populated.
+    /// Seeds the code hash of a freshly created request row with a code nobody is told. The email outbox
+    /// delivery job mints the real code (and overwrites this hash) when it sends, and nothing is accepted
+    /// before that. It exists only to keep the column populated.
     /// </summary>
-    private static string SeedTokenHash()
-        => HashingUtils.HashToken(CryptoUtils.RandomString(AuthConstants.GeneratedTokenLength));
+    private static string SeedCodeHash()
+        => MailCode.Hash(Guid.NewGuid(), MailCode.Generate());
+
+    /// <summary>
+    /// Whether <paramref name="code"/> is the one mailed for <paramref name="request"/>, whose row is locked
+    /// in <paramref name="transaction"/>. A wrong code is counted and committed, so the caller must return
+    /// right away when this is false. Once the code was guessed at too often, none is accepted.
+    /// </summary>
+    private async Task<bool> MatchMailCodeAsync(IMailCodeRequest request, string code, IDbContextTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (request.FailedAttempts >= MailCode.MaxAttempts) return false;
+        if (MailCode.Matches(request.Id, code, request.CodeHash)) return true;
+
+        request.FailedAttempts++;
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return false;
+    }
 
     private async Task<bool> IsPrivilegedAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -353,25 +369,36 @@ public sealed class AccountService : IAccountService
     }
 
     /// <inheritdoc />
-    public async Task<Union3<Success, NotFound, SecretInvalid>> CheckPasswordResetExistsAsync(Guid passwordResetId, string secret,
-        CancellationToken cancellationToken = default)
+    public async Task<Union3<Success, MailCodeInvalid, NotFound>> CheckPasswordResetCodeAsync(Guid passwordResetId, string code, CancellationToken cancellationToken = default)
     {
-        var validSince = DateTime.UtcNow - Duration.PasswordResetRequestLifetime;
-        var reset = await _db.UserPasswordResets.FirstOrDefaultAsync(x =>
-                x.Id == passwordResetId && x.UsedAt == null && x.CreatedAt >= validSince
-                && x.SecurityStampAtCreate == x.User.SecurityStamp,
-            cancellationToken: cancellationToken);
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
 
+        var reset = await LockLivePasswordResetAsync(passwordResetId, cancellationToken);
         if (reset is null) return new NotFound();
 
-        var result = HashingUtils.VerifyToken(secret, reset.TokenHash);
-        if (!result.Verified) return new SecretInvalid();
+        var codeMatches = await MatchMailCodeAsync(reset, code, transaction, cancellationToken);
+        if (!codeMatches) return new MailCodeInvalid();
 
         return new Success();
     }
 
+    /// <summary>
+    /// Loads a password reset that can still be completed and locks its row until the current transaction
+    /// ends, so attempts are counted one at a time. Null when there is no such reset (any more).
+    /// </summary>
+    private async Task<UserPasswordReset?> LockLivePasswordResetAsync(Guid passwordResetId, CancellationToken cancellationToken)
+    {
+        var reset = await _db.UserPasswordResets.FindForUpdateAsync(passwordResetId, cancellationToken);
+        if (reset is null || reset.UsedAt is not null || reset.CreatedAt < DateTime.UtcNow - Duration.PasswordResetRequestLifetime)
+            return null;
+
+        // Any password or email change since the request supersedes it.
+        var stampCurrent = await IsSecurityStampCurrentAsync(reset.UserId, reset.SecurityStampAtCreate, cancellationToken);
+        return stampCurrent ? reset : null;
+    }
+
     /// <inheritdoc />
-    public async Task<Union4<Success, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken)
+    public async Task<Union4<PasswordResetCreated, TooManyPasswordResets, AccountDeactivated, NotFound>> CreatePasswordResetFlowAsync(string email, CancellationToken cancellationToken)
     {
         var validSince = DateTime.UtcNow - Duration.PasswordResetRequestLifetime;
         var user = await _db.Users
@@ -387,13 +414,13 @@ public sealed class AccountService : IAccountService
         if (user.IsDeactivated) return new AccountDeactivated();
         if (user.PasswordResetCount >= 3) return new TooManyPasswordResets();
 
-        // The reset token is minted lazily by the outbox delivery job at send time (and re-minted on any
-        // resend), so no usable reset link is ever stored. Here we only record the request and
-        // durably enqueue the email.
+        // The code is minted by the outbox delivery job at send time (and re-minted on any resend), so no
+        // usable code is ever stored. Here we only record the request and durably enqueue the email.
         var passwordReset = new UserPasswordReset
         {
+            Id = Guid.CreateVersion7(),
             UserId = user.User.Id,
-            TokenHash = SeedTokenHash(),
+            CodeHash = SeedCodeHash(),
             SecurityStampAtCreate = user.User.SecurityStamp
         };
         _db.UserPasswordResets.Add(passwordReset);
@@ -401,32 +428,24 @@ public sealed class AccountService : IAccountService
         await _db.SaveChangesAsync();
         await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
-        return new Success();
+        return new PasswordResetCreated(passwordReset.Id);
     }
 
     /// <inheritdoc />
-    public async Task<Union4<Success, NotFound, AccountDeactivated, SecretInvalid>> CompletePasswordResetFlowAsync(Guid passwordResetId,
-        string secret, string newPassword,
+    public async Task<Union4<Success, MailCodeInvalid, AccountDeactivated, NotFound>> CompletePasswordResetFlowAsync(Guid passwordResetId,
+        string code, string newPassword,
         CancellationToken cancellationToken)
     {
-        var validSince = DateTime.UtcNow - Duration.PasswordResetRequestLifetime;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
 
-        var reset = await _db.UserPasswordResets
-            .Select(x => new
-            {
-                Reset = x,
-                IsDeactivated = x.User.UserDeactivation != null,
-                UserSecurityStamp = x.User.SecurityStamp
-            })
-            .FirstOrDefaultAsync(x => x.Reset.Id == passwordResetId && x.Reset.UsedAt == null && x.Reset.CreatedAt >= validSince
-                && x.Reset.SecurityStampAtCreate == x.UserSecurityStamp, cancellationToken);
+        var reset = await LockLivePasswordResetAsync(passwordResetId, cancellationToken);
         if (reset is null) return new NotFound();
-        if (reset.IsDeactivated) return new AccountDeactivated();
 
-        var result = HashingUtils.VerifyToken(secret, reset.Reset.TokenHash);
-        if (!result.Verified) return new SecretInvalid();
+        var codeMatches = await MatchMailCodeAsync(reset, code, transaction, cancellationToken);
+        if (!codeMatches) return new MailCodeInvalid();
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        var isDeactivated = await _db.Users.AnyAsync(u => u.Id == reset.UserId && u.UserDeactivation != null, cancellationToken);
+        if (isDeactivated) return new AccountDeactivated();
 
         // Race-safe consume + apply: only updates if SecurityStamp still matches the snapshot.
         // If a sibling reset (or a separate password/email change) completed since the read above,
@@ -435,21 +454,21 @@ public sealed class AccountService : IAccountService
         var newStamp = Guid.CreateVersion7();
         var now = DateTime.UtcNow;
         var userRows = await _db.Users
-            .Where(u => u.Id == reset.Reset.UserId && u.SecurityStamp == reset.Reset.SecurityStampAtCreate)
+            .Where(u => u.Id == reset.UserId && u.SecurityStamp == reset.SecurityStampAtCreate)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(u => u.PasswordHash, newPasswordHash)
                 .SetProperty(u => u.SecurityStamp, newStamp));
         if (userRows == 0) return new NotFound();
 
         await _db.UserPasswordResets
-            .Where(r => r.Id == reset.Reset.Id && r.UsedAt == null)
+            .Where(r => r.Id == reset.Id && r.UsedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(r => r.UsedAt, now));
 
         // OAuth links are kept, like API tokens: an account only exists once its address was verified by
         // whoever holds its credential, so every link on it was added by its owner.
 
-        // Unauthenticated email-token flow proving control of the account, so the actor is the account itself.
-        await CommitPasswordChangeAsync(transaction, reset.Reset.UserId, actorId: reset.Reset.UserId);
+        // Unauthenticated flow proving control of the mailbox and the browser that asked, so the actor is the account itself.
+        await CommitPasswordChangeAsync(transaction, reset.UserId, actorId: reset.UserId);
 
         return new Success();
     }
@@ -674,7 +693,7 @@ public sealed class AccountService : IAccountService
     }
 
     /// <inheritdoc />
-    public async Task<Union7<Success, EmailAlreadyInUse, EmailUnchanged, TooManyEmailChanges, AccountNotActivated, AccountDeactivated, NotFound>> CreateEmailChangeFlowAsync(Guid userId, string newEmail, Guid? actorId, CancellationToken cancellationToken)
+    public async Task<Union7<EmailChangeCreated, EmailAlreadyInUse, EmailUnchanged, TooManyEmailChanges, AccountNotActivated, AccountDeactivated, NotFound>> CreateEmailChangeFlowAsync(Guid userId, string newEmail, Guid? actorId, CancellationToken cancellationToken)
     {
         var validSince = DateTime.UtcNow - Duration.EmailChangeRequestLifetime;
 
@@ -702,14 +721,14 @@ public sealed class AccountService : IAccountService
         if (emailInUse)
             return new EmailAlreadyInUse();
 
-        // The verification token is minted lazily by the outbox delivery job at send time, so no usable
-        // verification link is ever stored.
+        // The code is minted by the outbox delivery job at send time, so no usable code is ever stored.
         var emailChange = new UserEmailChange
         {
+            Id = Guid.CreateVersion7(),
             UserId = data.User.Id,
             OldEmail = data.User.Email,
             NewEmail = lowerCaseEmail,
-            TokenHash = SeedTokenHash(),
+            CodeHash = SeedCodeHash(),
             SecurityStampAtCreate = data.User.SecurityStamp
         };
         
@@ -739,35 +758,43 @@ public sealed class AccountService : IAccountService
         
         await _redisPubService.NotifyEmailOutboxAsync(_logger);
 
-        return new Success();
+        return new EmailChangeCreated(emailChange.Id);
     }
 
-    public async Task<Union3<VerifyEmailSuccess, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(string token, Guid userId, CancellationToken cancellationToken = default)
+    /// <inheritdoc />
+    public Task<PendingEmailChange?> GetPendingEmailChangeAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        var hash = HashingUtils.HashToken(token);
         var validSince = DateTime.UtcNow - Duration.EmailChangeRequestLifetime;
 
-        // Scoped to the signed-in user: the link goes to an address that is not the account's yet, so
-        // whoever opens it may be a stranger being asked to vouch for someone else's account.
-        var change = await _db.UserEmailChanges
-            .Where(x => x.UserId == userId && x.TokenHash == hash && x.UsedAt == null && x.CreatedAt >= validSince
-                && x.SecurityStampAtCreate == x.User.SecurityStamp
-                && x.User.UserDeactivation == null && x.User.ActivatedAt != null)
-            .Select(x => new
-            {
-                ChangeId = x.Id,
-                x.UserId,
-                // Use the email captured when the change was requested, not the user's current email,
-                // which may have changed via another flow between request creation and verification.
-                x.OldEmail,
-                x.NewEmail,
-                x.SecurityStampAtCreate
-            })
+        return _db.UserEmailChanges
+            .AsNoTracking()
+            .Where(x => x.UserId == userId && x.UsedAt == null && x.CreatedAt >= validSince
+                && x.SecurityStampAtCreate == x.User.SecurityStamp)
+            .OrderByDescending(x => x.CreatedAt)
+            .Select(x => new PendingEmailChange(x.Id, x.NewEmail))
             .FirstOrDefaultAsync(cancellationToken);
+    }
 
-        if (change is null) return new NotFound();
+    /// <inheritdoc />
+    public async Task<Union4<VerifyEmailSuccess, MailCodeInvalid, NotFound, EmailAlreadyInUse>> TryVerifyEmailAsync(Guid userId, Guid emailChangeId, string code, CancellationToken cancellationToken = default)
+    {
+        var validSince = DateTime.UtcNow - Duration.EmailChangeRequestLifetime;
 
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+
+        // Locked, so attempts are counted one at a time. Scoped to the signed-in user: the code goes to an
+        // address that is not the account's yet, so whoever reads it may be a stranger being asked to vouch
+        // for someone else's account.
+        var change = await _db.UserEmailChanges.FindForUpdateAsync(emailChangeId, cancellationToken);
+        if (change is null || change.UserId != userId || change.UsedAt is not null || change.CreatedAt < validSince)
+            return new NotFound();
+
+        var userLive = await _db.Users.AnyAsync(u => u.Id == userId && u.SecurityStamp == change.SecurityStampAtCreate
+            && u.UserDeactivation == null && u.ActivatedAt != null, cancellationToken);
+        if (!userLive) return new NotFound();
+
+        var codeMatches = await MatchMailCodeAsync(change, code, transaction, cancellationToken);
+        if (!codeMatches) return new MailCodeInvalid();
 
         // Race-safe consume + apply: only updates if SecurityStamp still matches the snapshot, so
         // sibling email changes / password resets that completed since the read above cleanly lose.
@@ -791,7 +818,7 @@ public sealed class AccountService : IAccountService
 
         var now = DateTime.UtcNow;
         await _db.UserEmailChanges
-            .Where(c => c.Id == change.ChangeId && c.UsedAt == null)
+            .Where(c => c.Id == change.Id && c.UsedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now));
 
         await _auditService.LogAsync(

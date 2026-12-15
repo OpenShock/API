@@ -2,8 +2,11 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using OpenShock.API.Models.Requests;
+using OpenShock.API.Services.Account;
 using OpenShock.API.Services.Turnstile;
 using OpenShock.Common.ApiVersioning;
+using OpenShock.Common.Authentication;
+using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Common.Services.AutomationTokens;
@@ -25,9 +28,15 @@ public sealed partial class AccountController
     /// <summary>
     /// Initiate a password reset
     /// </summary>
+    /// <remarks>
+    /// Mails a code and a link to the address if it has an account. This browser is marked by a cookie, so
+    /// the code can be entered here, and the link can tell whether it was opened here. The cookie is set
+    /// whether or not the address has an account, so the response says nothing about that.
+    /// </remarks>
     /// <response code="200">Password reset email sent if the email is associated to an registered account</response>
     [HttpPost("password-reset")]
     [ApiVersion(2)]
+    [TrustedOrigin]
     [EnableRateLimiting("auth")]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -44,10 +53,15 @@ public sealed partial class AccountController
         if (!useRecorded)
         {
             _logger.LogWarning("Refused a bypassed password reset for a privileged account");
+            FlowBrowserCookie.Set(HttpContext, BrowserFlow.PasswordReset, Guid.CreateVersion7());
             return Ok();
         }
 
-        await _accountService.CreatePasswordResetFlowAsync(body.Email, cancellationToken);
+        var result = await _accountService.CreatePasswordResetFlowAsync(body.Email, cancellationToken);
+
+        // A reset that does not exist is held just like a real one, and no code ever matches it.
+        var resetId = result is PasswordResetCreated created ? created.PasswordResetId : Guid.CreateVersion7();
+        FlowBrowserCookie.Set(HttpContext, BrowserFlow.PasswordReset, resetId);
 
         return Ok();
     }

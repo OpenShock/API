@@ -29,23 +29,23 @@ public sealed class MailjetEmailService : IEmailService, IDisposable
 
     #region Interface methods
 
-    public async Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default)
+    public async Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, Uri activationLink, CancellationToken cancellationToken = default)
     {
-        var (subject, htmlBody) = await _templates.AccountActivation.RenderAsync(new { To = to, ActivationCode = activationCode });
+        var (subject, htmlBody) = await _templates.AccountActivation.RenderAsync(new { To = to, ActivationCode = activationCode, ActivationLink = activationLink });
         return await SendMail(to, subject, htmlBody, cancellationToken);
     }
 
     /// <inheritdoc />
-    public async Task<EmailSendResult> PasswordReset(Contact to, Uri resetLink, CancellationToken cancellationToken = default)
+    public async Task<EmailSendResult> PasswordReset(Contact to, string resetCode, Uri resetLink, CancellationToken cancellationToken = default)
     {
-        var (subject, htmlBody) = await _templates.PasswordReset.RenderAsync(new { To = to, ResetLink = resetLink });
+        var (subject, htmlBody) = await _templates.PasswordReset.RenderAsync(new { To = to, ResetCode = resetCode, ResetLink = resetLink });
         return await SendMail(to, subject, htmlBody, cancellationToken);
     }
 
     /// <inheritdoc />
-    public async Task<EmailSendResult> VerifyEmail(Contact to, Uri verificationLink, CancellationToken cancellationToken = default)
+    public async Task<EmailSendResult> VerifyEmail(Contact to, string verificationCode, Uri verificationLink, CancellationToken cancellationToken = default)
     {
-        var (subject, htmlBody) = await _templates.EmailVerification.RenderAsync(new { To = to, VerifyLink = verificationLink });
+        var (subject, htmlBody) = await _templates.EmailVerification.RenderAsync(new { To = to, VerifyCode = verificationCode, VerifyLink = verificationLink });
         return await SendMail(to, subject, htmlBody, cancellationToken);
     }
 

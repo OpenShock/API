@@ -17,8 +17,8 @@ namespace OpenShock.API.IntegrationTests.Tests;
 /// The API's responsibility for transactional email is to write the correct <see cref="EmailOutboxMessage"/>
 /// row (and its business row) atomically - it never sends mail. These tests assert exactly that: the right
 /// outbox row is enqueued (type, recipient, coalesce key, payload) or, for rejected requests, that nothing
-/// is enqueued; and the password-reset and email-change links the Cron host mails are honoured as they
-/// should be. Actual delivery, lazy token minting, the emailed-link flows, and newest-wins coalescing are
+/// is enqueued; and the password-reset and email-change codes the Cron host mails are honoured as they
+/// should be. Actual delivery, lazy code minting, and newest-wins coalescing are
 /// the Cron host's job and are covered by Cron.IntegrationTests. Signing up and activating is covered by
 /// <see cref="SignupActivationTests"/>.
 /// </summary>
@@ -66,6 +66,34 @@ public sealed class MailTests
         await Assert.That(row.Status).IsEqualTo(EmailStatus.Pending);
         await Assert.That(row.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.PasswordReset(userId));
         await Assert.That(row.Payload[EmailOutboxPayloadKeys.PasswordResetId]).IsEqualTo(reset.Id.ToString());
+
+        // The browser that asked holds the reset, by the id the mail's link carries.
+        var status = await GetPendingPasswordResetAsync(PendingSignupHelper.ReadSetCookie(response, AuthConstants.PasswordResetBrowserSecureCookieName));
+        await Assert.That(status.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(await status.Content.ReadAsStringAsync()).Contains(reset.Id.ToString());
+    }
+
+    // An address without an account gets a cookie just the same, so the response does not tell them apart.
+    [Test]
+    public async Task V2PasswordReset_UnknownAddress_HoldsAResetAnyway()
+    {
+        var email = UniqueNames.Email("mail-pwreset-unknown");
+
+        using var client = CreateCookielessClient();
+        var response = await client.PostAsync("/2/account/password-reset", TestHelper.JsonContent(new
+        {
+            email,
+            turnstileResponse = "valid-token"
+        }));
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var cookie = PendingSignupHelper.ReadSetCookie(response, AuthConstants.PasswordResetBrowserSecureCookieName);
+        await Assert.That((await GetPendingPasswordResetAsync(cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var check = await PostWithCookieAsync("/1/account/password-reset/check", new { code = MailCode.Generate() }, cookie);
+        await Assert.That(check.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await check.Content.ReadAsStringAsync()).Contains("PasswordReset.CodeInvalid");
+        await Assert.That(await CountOutboxAsync(email)).IsEqualTo(0);
     }
 
     // A reset only signs sessions out. On an activated account every OAuth link and API token was put there
@@ -96,10 +124,10 @@ public sealed class MailTests
     [Test]
     public async Task EmailChangeVerify_WithoutSession_Returns401_AndLeavesEmail()
     {
-        var (user, token, _) = await CreateUserWithPendingEmailChangeAsync("mail-verify-anon");
+        var (user, change) = await CreateUserWithPendingEmailChangeAsync("mail-verify-anon");
 
         using var client = CreateCookielessClient();
-        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+        var response = await client.PostAsync("/1/account/email-change/verify", TestHelper.JsonContent(new { id = change.Id, code = change.Code }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
         await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
@@ -108,65 +136,109 @@ public sealed class MailTests
     [Test]
     public async Task EmailChangeVerify_FromAnotherAccountsSession_Returns400_AndLeavesEmail()
     {
-        var (user, token, _) = await CreateUserWithPendingEmailChangeAsync("mail-verify-other");
+        var (user, change) = await CreateUserWithPendingEmailChangeAsync("mail-verify-other");
         var other = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username("mailverifysecond"), UniqueNames.Email("mail-verify-second"), "SecurePassword123#");
 
         using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, other.SessionToken);
-        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+        var response = await client.PostAsync("/1/account/email-change/verify", TestHelper.JsonContent(new { id = change.Id, code = change.Code }));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Account.Email.VerifyNotFound");
         await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
     }
 
-    // The route the verification link used before email-change/verify existed still works, under the same rule.
+    // The browser that asked is only told apart, so a link can confirm there right away: the code works from any session of the account.
     [Test]
-    [Arguments("/1/account/email-change/verify")]
-    [Arguments("/1/account/verify-email")]
-    public async Task EmailChangeVerify_FromOwnSession_AppliesChange(string route)
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task EmailChangeVerify_FromOwnSession_AppliesChange(bool requestingBrowser)
     {
-        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-own");
+        var (user, change) = await CreateUserWithPendingEmailChangeAsync("mail-verify-own");
+        var flowCookie = requestingBrowser ? PendingSignupHelper.MintFlowBrowserCookie(WebApplicationFactory, BrowserFlow.EmailChange, change.Id) : null;
 
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.PostAsync($"{route}?token={token}", null);
+        var status = await SendAsSessionAsync(user, HttpMethod.Get, "/1/account/email-change", null, flowCookie);
+        await Assert.That(status.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var statusBody = await status.Content.ReadAsStringAsync();
+        await Assert.That(statusBody).Contains(change.Id.ToString());
+        await Assert.That(statusBody).Contains($"\"requestedInThisBrowser\":{(requestingBrowser ? "true" : "false")}");
+
+        var response = await SendAsSessionAsync(user, HttpMethod.Post, "/1/account/email-change/verify", new { id = change.Id, code = change.Code.ToLowerInvariant() }, flowCookie);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(newEmail);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(change.NewEmail);
+        await Assert.That(PendingSignupHelper.DeletesCookie(response, AuthConstants.EmailChangeBrowserSecureCookieName)).IsEqualTo(requestingBrowser);
+    }
+
+    [Test]
+    public async Task EmailChangeVerify_WrongCodes_UseUpTheCode()
+    {
+        var (user, change) = await CreateUserWithPendingEmailChangeAsync("mail-verify-wrong");
+
+        for (var i = 0; i < MailCode.MaxAttempts; i++)
+        {
+            var wrong = await SendAsSessionAsync(user, HttpMethod.Post, "/1/account/email-change/verify", new { id = change.Id, code = OtherCode(change.Code) });
+            await Assert.That(wrong.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+            await Assert.That(await wrong.Content.ReadAsStringAsync()).Contains("Account.Email.CodeInvalid");
+        }
+
+        var right = await SendAsSessionAsync(user, HttpMethod.Post, "/1/account/email-change/verify", new { id = change.Id, code = change.Code });
+        await Assert.That(right.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
     }
 
     [Test]
     public async Task EmailChangeVerify_AddressHeldByActivatedAccount_Returns409_AndLeavesEmail()
     {
-        var (user, token, newEmail) = await CreateUserWithPendingEmailChangeAsync("mail-verify-taken");
-        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailverifytaken"), newEmail, "HolderPassword123#");
+        var (user, change) = await CreateUserWithPendingEmailChangeAsync("mail-verify-taken");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailverifytaken"), change.NewEmail, "HolderPassword123#");
 
-        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
-        var response = await client.PostAsync($"/1/account/email-change/verify?token={token}", null);
+        var response = await SendAsSessionAsync(user, HttpMethod.Post, "/1/account/email-change/verify", new { id = change.Id, code = change.Code });
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
         await Assert.That(await GetEmailAsync(user.Id)).IsEqualTo(user.Email);
     }
 
-    private async Task<(AuthenticatedUser User, string Token, string NewEmail)> CreateUserWithPendingEmailChangeAsync(string prefix)
+    private sealed record SeededEmailChange(Guid Id, string Code, string NewEmail);
+
+    // Stands in for the Cron delivery job, which mints the real code.
+    private async Task<(AuthenticatedUser User, SeededEmailChange Change)> CreateUserWithPendingEmailChangeAsync(string prefix)
     {
         var user = await TestHelper.CreateAndLoginUser(WebApplicationFactory, UniqueNames.Username(prefix.Replace("-", "")), UniqueNames.Email(prefix + "-old"), "SecurePassword123#");
-        var newEmail = UniqueNames.Email(prefix + "-new");
-        var token = "email-change-" + Guid.NewGuid().ToString("N");
+        var change = new SeededEmailChange(Guid.CreateVersion7(), MailCode.Generate(), UniqueNames.Email(prefix + "-new"));
 
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
         var stamp = await db.Users.AsNoTracking().Where(u => u.Id == user.Id).Select(u => u.SecurityStamp).SingleAsync();
         db.UserEmailChanges.Add(new UserEmailChange
         {
-            Id = Guid.CreateVersion7(),
+            Id = change.Id,
             UserId = user.Id,
             OldEmail = user.Email,
-            NewEmail = newEmail,
-            TokenHash = HashingUtils.HashToken(token),
+            NewEmail = change.NewEmail,
+            CodeHash = MailCode.Hash(change.Id, change.Code),
             SecurityStampAtCreate = stamp
         });
         await db.SaveChangesAsync();
 
-        return (user, token, newEmail);
+        return (user, change);
+    }
+
+    private async Task<HttpResponseMessage> SendAsSessionAsync(AuthenticatedUser user, HttpMethod method, string path, object? body, string? flowCookie = null)
+    {
+        using var client = CreateCookielessClient();
+        var request = new HttpRequestMessage(method, path);
+        if (body is not null) request.Content = TestHelper.JsonContent(body);
+        var cookie = $"{AuthConstants.UserSessionCookieName}={user.SessionToken}";
+        request.Headers.Add("Cookie", flowCookie is null ? cookie : $"{cookie}; {flowCookie}");
+        return await client.SendAsync(request);
+    }
+
+    // A code of the right shape that is not the given one.
+    private static string OtherCode(string code)
+    {
+        string other;
+        do other = MailCode.Generate(); while (other == code);
+        return other;
     }
 
     private async Task<string> GetEmailAsync(Guid userId)
@@ -190,11 +262,13 @@ public sealed class MailTests
         await Assert.That(selfResponse.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
 
-    // Stands in for the Cron delivery job (which mints the real token), then completes the reset.
-    private async Task<(Guid ResetId, string Secret)> SeedPasswordResetAsync(Guid userId)
+    private sealed record SeededPasswordReset(Guid Id, string Code, string Cookie);
+
+    // Stands in for the Cron delivery job (which mints the real code), and for the browser that asked.
+    private async Task<SeededPasswordReset> SeedPasswordResetAsync(Guid userId)
     {
-        const string secret = "test-password-reset-secret";
         var resetId = Guid.CreateVersion7();
+        var code = MailCode.Generate();
         await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
         var stamp = await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.SecurityStamp).SingleAsync();
@@ -202,25 +276,37 @@ public sealed class MailTests
         {
             Id = resetId,
             UserId = userId,
-            TokenHash = HashingUtils.HashToken(secret),
+            CodeHash = MailCode.Hash(resetId, code),
             SecurityStampAtCreate = stamp
         });
         await db.SaveChangesAsync();
 
-        return (resetId, secret);
+        return new SeededPasswordReset(resetId, code, PendingSignupHelper.MintFlowBrowserCookie(WebApplicationFactory, BrowserFlow.PasswordReset, resetId));
     }
 
     private async Task<HttpResponseMessage> CompleteSeededPasswordResetAsync(Guid userId)
     {
-        var (resetId, secret) = await SeedPasswordResetAsync(userId);
-        return await CompletePasswordResetAsync(resetId, secret);
+        var reset = await SeedPasswordResetAsync(userId);
+        return await CompletePasswordResetAsync(reset.Code, reset.Cookie);
     }
 
-    private async Task<HttpResponseMessage> CompletePasswordResetAsync(Guid resetId, string secret, string password = "NewPassword123#")
+    private Task<HttpResponseMessage> CompletePasswordResetAsync(string code, string? cookie, string password = "NewPassword123#")
+        => PostWithCookieAsync("/1/account/password-reset/complete", new { code, password }, cookie);
+
+    private async Task<HttpResponseMessage> PostWithCookieAsync(string path, object body, string? cookie)
     {
-        using var client = WebApplicationFactory.CreateClient();
-        return await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
-            TestHelper.JsonContent(new { password }));
+        using var client = CreateCookielessClient();
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = TestHelper.JsonContent(body) };
+        if (cookie is not null) request.Headers.Add("Cookie", cookie);
+        return await client.SendAsync(request);
+    }
+
+    private async Task<HttpResponseMessage> GetPendingPasswordResetAsync(string? cookie)
+    {
+        using var client = CreateCookielessClient();
+        var request = new HttpRequestMessage(HttpMethod.Get, "/1/account/password-reset");
+        if (cookie is not null) request.Headers.Add("Cookie", cookie);
+        return await client.SendAsync(request);
     }
 
     private async Task AddOAuthConnectionAsync(Guid userId, string provider)
@@ -238,45 +324,86 @@ public sealed class MailTests
     }
 
     [Test]
-    public async Task PasswordResetCheck_OnlyTheRightSecretOfAnOpenReset_IsValid()
+    public async Task PasswordResetCheck_OnlyTheRightCode_IsValid()
     {
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetcheck"), UniqueNames.Email("mail-pwreset-check"), "OldPassword123#");
-        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+        var reset = await SeedPasswordResetAsync(userId);
 
-        using var client = WebApplicationFactory.CreateClient();
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}-wrong")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{Guid.CreateVersion7()}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await PostWithCookieAsync("/1/account/password-reset/check", new { code = reset.Code }, reset.Cookie)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await PostWithCookieAsync("/1/account/password-reset/check", new { code = OtherCode(reset.Code) }, reset.Cookie)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That((await PostWithCookieAsync("/1/account/password-reset/check", new { code = reset.Code }, null)).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    // Without the link's id the code only works for the reset this browser asked for.
+    [Test]
+    public async Task PasswordResetComplete_CodeAlone_InAnotherBrowser_KeepsThePassword()
+    {
+        var email = UniqueNames.Email("mail-pwreset-otherbrowser");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetother"), email, "OldPassword123#");
+        var reset = await SeedPasswordResetAsync(userId);
+        var otherReset = PendingSignupHelper.MintFlowBrowserCookie(WebApplicationFactory, BrowserFlow.PasswordReset, Guid.CreateVersion7());
+
+        await Assert.That((await CompletePasswordResetAsync(reset.Code, null)).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await CompletePasswordResetAsync(reset.Code, otherReset)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+        using var client = CreateCookielessClient();
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "OldPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    // The link names the reset, so whoever opens it can choose to reset in that browser. Another reset that
+    // browser holds is left alone.
+    [Test]
+    public async Task PasswordResetComplete_WithTheLinksId_WorksInAnyBrowser()
+    {
+        var email = UniqueNames.Email("mail-pwreset-link");
+        var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetlink"), email, "OldPassword123#");
+        var reset = await SeedPasswordResetAsync(userId);
+        var otherReset = PendingSignupHelper.MintFlowBrowserCookie(WebApplicationFactory, BrowserFlow.PasswordReset, Guid.CreateVersion7());
+
+        var check = await PostWithCookieAsync("/1/account/password-reset/check", new { id = reset.Id, code = reset.Code }, null);
+        await Assert.That(check.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        var response = await PostWithCookieAsync("/1/account/password-reset/complete", new { id = reset.Id, code = reset.Code, password = "NewPassword123#" }, otherReset);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(PendingSignupHelper.DeletesCookie(response, AuthConstants.PasswordResetBrowserSecureCookieName)).IsFalse();
+
+        using var client = CreateCookielessClient();
+        await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "NewPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]
-    public async Task PasswordResetComplete_WrongSecret_Returns404_AndKeepsThePassword()
+    public async Task PasswordResetComplete_WrongCodes_UseUpTheCode_AndKeepThePassword()
     {
-        var email = UniqueNames.Email("mail-pwreset-wrongsecret");
+        var email = UniqueNames.Email("mail-pwreset-wrongcode");
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetwrong"), email, "OldPassword123#");
-        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+        var reset = await SeedPasswordResetAsync(userId);
 
-        var response = await CompletePasswordResetAsync(resetId, secret + "-wrong");
+        for (var i = 0; i < MailCode.MaxAttempts; i++)
+        {
+            var wrong = await CompletePasswordResetAsync(OtherCode(reset.Code), reset.Cookie);
+            await Assert.That(wrong.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+            await Assert.That(await wrong.Content.ReadAsStringAsync()).Contains("PasswordReset.CodeInvalid");
+        }
 
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("PasswordReset.NotFound");
+        await Assert.That((await CompletePasswordResetAsync(reset.Code, reset.Cookie)).StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var client = CreateCookielessClient();
         await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "OldPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]
-    public async Task PasswordResetComplete_UsedLink_CannotBeUsedAgain()
+    public async Task PasswordResetComplete_UsedCode_CannotBeUsedAgain()
     {
         var email = UniqueNames.Email("mail-pwreset-reuse");
         var userId = await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("mailpwresetreuse"), email, "OldPassword123#");
-        var (resetId, secret) = await SeedPasswordResetAsync(userId);
+        var reset = await SeedPasswordResetAsync(userId);
 
-        await Assert.That((await CompletePasswordResetAsync(resetId, secret)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var first = await CompletePasswordResetAsync(reset.Code, reset.Cookie);
+        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(PendingSignupHelper.DeletesCookie(first, AuthConstants.PasswordResetBrowserSecureCookieName)).IsTrue();
 
-        var again = await CompletePasswordResetAsync(resetId, secret, "AnotherPassword123#");
-        await Assert.That(again.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var again = await CompletePasswordResetAsync(reset.Code, reset.Cookie, "AnotherPassword123#");
+        await Assert.That(again.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var client = CreateCookielessClient();
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "NewPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "AnotherPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }
@@ -311,6 +438,13 @@ public sealed class MailTests
         await Assert.That(verification.Status).IsEqualTo(EmailStatus.Pending);
         await Assert.That(verification.CoalesceKey).IsEqualTo(EmailOutboxCoalesceKeys.EmailVerification(user.Id));
         await Assert.That(verification.Payload[EmailOutboxPayloadKeys.EmailChangeId]).IsEqualTo(change.Id.ToString());
+
+        // This browser is the one that asked, by the id the mail's link carries.
+        var flowCookie = PendingSignupHelper.ReadSetCookie(initiateResponse, AuthConstants.EmailChangeBrowserSecureCookieName);
+        var status = await SendAsSessionAsync(user, HttpMethod.Get, "/1/account/email-change", null, flowCookie);
+        var statusBody = await status.Content.ReadAsStringAsync();
+        await Assert.That(statusBody).Contains(change.Id.ToString());
+        await Assert.That(statusBody).Contains("\"requestedInThisBrowser\":true");
 
         // Notice to the OLD address: always delivered (no coalesce key), carries the new address as data.
         var notice = await db.EmailOutbox.AsNoTracking().SingleAsync(m => m.Recipient == oldEmail);

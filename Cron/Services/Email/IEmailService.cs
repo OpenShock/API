@@ -12,33 +12,39 @@ namespace OpenShock.Cron.Services.Email;
 public interface IEmailService
 {
     /// <summary>
-    /// When a user signs up we send this email with the code that completes the signup. A code and not a
-    /// link: it has to be entered in a browser that holds the signup, so there must be nothing in the mail
-    /// that whoever merely receives it could click.
+    /// When a user signs up we send this email with the code that completes the signup. It has to be
+    /// entered in a browser that holds the signup. The link completes the signup when opened in that
+    /// browser, and only shows the code anywhere else, so whoever merely receives the mail cannot use it.
     /// </summary>
     /// <param name="to"></param>
     /// <param name="activationCode"></param>
+    /// <param name="activationLink"></param>
     /// <param name="cancellationToken"></param>
     /// <returns>The outcome of the send attempt.</returns>
-    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, CancellationToken cancellationToken = default);
+    public Task<EmailSendResult> ActivateAccount(Contact to, string activationCode, Uri activationLink, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Send a password reset email
+    /// Send a password reset email. The code is entered in the browser that asked for the reset; the link
+    /// opens the reset there right away, and anywhere else shows the code with a choice to reset there instead.
     /// </summary>
     /// <param name="to"></param>
+    /// <param name="resetCode"></param>
     /// <param name="resetLink"></param>
     /// <param name="cancellationToken"></param>
     /// <returns>The outcome of the send attempt.</returns>
-    public Task<EmailSendResult> PasswordReset(Contact to, Uri resetLink, CancellationToken cancellationToken = default);
+    public Task<EmailSendResult> PasswordReset(Contact to, string resetCode, Uri resetLink, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// When a user uses changes their email, we send them this email to let them verify it
+    /// When a user changes their email, we send this email to the new address to let them verify it. The
+    /// code is entered while signed in to the account; the link confirms the change right away in the
+    /// browser that asked for it, and shows the code anywhere else.
     /// </summary>
     /// <param name="to"></param>
+    /// <param name="verificationCode"></param>
     /// <param name="verificationLink"></param>
     /// <param name="cancellationToken"></param>
     /// <returns>The outcome of the send attempt.</returns>
-    public Task<EmailSendResult> VerifyEmail(Contact to, Uri verificationLink, CancellationToken cancellationToken = default);
+    public Task<EmailSendResult> VerifyEmail(Contact to, string verificationCode, Uri verificationLink, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Informational notice sent to the user's previous email address when an email change is

@@ -1,4 +1,5 @@
 import {
+  CodeDisplay,
   CtaButton,
   Greeting,
   Layout,
@@ -10,6 +11,7 @@ import {
 
 export interface EmailVerificationProps {
   'To.Name': string;
+  VerifyCode: string;
   VerifyLink: string;
 }
 
@@ -17,7 +19,8 @@ export const subject = 'Verify your new OpenShock email address';
 
 export const sampleProps: EmailVerificationProps = {
   'To.Name': 'shockee',
-  VerifyLink: 'https://openshock.app/verify?token=preview',
+  VerifyCode: 'ABCD-1234',
+  VerifyLink: 'https://openshock.app/verify-email#id=preview&code=ABCD-1234',
 };
 
 export function EmailVerification(props: EmailVerificationProps) {
@@ -28,8 +31,15 @@ export function EmailVerification(props: EmailVerificationProps) {
     >
       <Greeting name={props['To.Name']} />
       <Paragraph>
-        Please confirm this is your email address by clicking the button below.
-        The change will only take effect once this address has been verified.
+        Please confirm this is your email address by entering this code where
+        you asked for the change. The change will only take effect once this
+        address has been verified.
+      </Paragraph>
+      <CodeDisplay>{props.VerifyCode}</CodeDisplay>
+      <Paragraph>
+        Reading this in the browser where you asked for the change? The button
+        confirms it straight away. Anywhere else you can sign in to confirm it
+        there instead.
       </Paragraph>
       <CtaButton href={props.VerifyLink}>Verify email</CtaButton>
       <RawLinkFallback href={props.VerifyLink} />

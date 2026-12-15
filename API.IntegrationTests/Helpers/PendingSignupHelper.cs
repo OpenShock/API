@@ -53,8 +53,8 @@ public static class PendingSignupHelper
     /// </summary>
     public static async Task<string> MailCodeAsync(WebApplicationFactory factory, Guid pendingSignupId, string? code = null)
     {
-        code ??= SignupCode.Generate();
-        var hash = SignupCode.Hash(pendingSignupId, code);
+        code ??= MailCode.Generate();
+        var hash = MailCode.Hash(pendingSignupId, code);
         var now = DateTime.UtcNow;
 
         await using var scope = factory.Services.CreateAsyncScope();
@@ -97,6 +97,21 @@ public static class PendingSignupHelper
         var provider = factory.Services.GetRequiredService<IDataProtectionProvider>();
         return $"{AuthConstants.SignupBrowserSecureCookieName}={SignupBrowserCookie.CreateToken(provider, pendingSignupId, countryCode)}";
     }
+
+    /// <summary>The cookie that marks a browser as the one that started a flow, as the API would have set it over HTTPS.</summary>
+    public static string MintFlowBrowserCookie(WebApplicationFactory factory, BrowserFlow flow, Guid flowId)
+    {
+        var provider = factory.Services.GetRequiredService<IDataProtectionProvider>();
+        return $"{SecureFlowCookieName(flow)}={FlowBrowserCookie.CreateToken(provider, flow, flowId)}";
+    }
+
+    public static string SecureFlowCookieName(BrowserFlow flow) => flow switch
+    {
+        BrowserFlow.Signup => AuthConstants.SignupBrowserSecureCookieName,
+        BrowserFlow.PasswordReset => AuthConstants.PasswordResetBrowserSecureCookieName,
+        BrowserFlow.EmailChange => AuthConstants.EmailChangeBrowserSecureCookieName,
+        _ => throw new ArgumentOutOfRangeException(nameof(flow))
+    };
 
     /// <summary>The <c>name=value</c> part of a cookie a response sets, ready to send back in a Cookie header.</summary>
     public static string ReadSetCookie(HttpResponseMessage response, string name)

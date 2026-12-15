@@ -89,9 +89,13 @@ public interface ISignupService
     /// at most 5 per 24 hours (the signup email included), and capped per address across signups.
     /// </summary>
     /// <param name="pendingSignupId"></param>
+    /// <param name="onlyIfNoUsableCode">
+    /// Mail nothing while the code last mailed still works (or the first mail has yet to go out). That code
+    /// may be on screen in another browser, opened from the link in the mail.
+    /// </param>
     /// <param name="cancellationToken"></param>
     /// <returns>NotFound when there is nothing to resend (no such signup, or mail disabled).</returns>
-    Task<Union3<Success, TooManyActivationEmails, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, CancellationToken cancellationToken = default);
+    Task<Union3<Success, TooManyActivationEmails, NotFound>> ResendActivationCodeAsync(Guid pendingSignupId, bool onlyIfNoUsableCode = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Whether a pending signup started within <c>Duration.PendingSignupUsernameReservation</c> has
