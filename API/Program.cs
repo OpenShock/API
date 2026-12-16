@@ -1,6 +1,8 @@
+using System.Net.Http.Headers;
 using System.Security.Claims;
 using OpenShock.API.Services.Signup;
 using System.Text.Json;
+using AspNet.Security.OAuth.GitHub;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http.Connections;
 using OpenShock.API.Options.OAuth;
@@ -97,6 +99,56 @@ builder.Services
             });
         }
         
+        var gitHubOptions = builder.Configuration.GetSection(GitHubOAuthOptions.SectionName).Get<GitHubOAuthOptions>();
+        if (gitHubOptions is not null)
+        {
+            auth.AddGitHub(OAuthConstants.GitHubScheme, options => {
+                DefaultOptions(options, "github");
+                options.ClientId = gitHubOptions.ClientId;
+                options.ClientSecret = gitHubOptions.ClientSecret;
+
+                // /user only carries the email if the user made it public, and doesn't say whether it is verified.
+                // The package would fall back to the primary email from /user/emails without checking that either,
+                // so we turn its lookup off and read the primary email and its verified flag ourselves.
+                options.Scope.Add("user:email");
+                options.UserEmailsEndpoint = string.Empty;
+
+                options.ClaimActions.MapJsonKey(OAuthConstants.ClaimDisplayName, "name");
+
+                options.Events.OnCreatingTicket = async context =>
+                {
+                    if (context.Identity is not { } identity) return;
+
+                    foreach (var claim in identity.FindAll(ClaimTypes.Email).ToArray())
+                        identity.RemoveClaim(claim);
+
+                    using var request = new HttpRequestMessage(HttpMethod.Get, GitHubAuthenticationDefaults.UserEmailsEndpoint);
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", context.AccessToken);
+
+                    using var response = await context.Backchannel.SendAsync(request, context.HttpContext.RequestAborted);
+                    if (!response.IsSuccessStatusCode) return;
+
+                    using var payload = await JsonDocument.ParseAsync(
+                        await response.Content.ReadAsStreamAsync(context.HttpContext.RequestAborted),
+                        cancellationToken: context.HttpContext.RequestAborted);
+
+                    foreach (var entry in payload.RootElement.EnumerateArray())
+                    {
+                        if (!entry.TryGetProperty("primary", out var primary) || !primary.GetBoolean()) continue;
+                        if (entry.GetProperty("email").GetString() is not { } email) return;
+
+                        identity.AddClaim(new Claim(ClaimTypes.Email, email, ClaimValueTypes.String, context.Options.ClaimsIssuer));
+                        if (entry.TryGetProperty("verified", out var verified) && verified.GetBoolean())
+                            identity.AddClaim(new Claim(OAuthConstants.ClaimEmailVerified, "true", ClaimValueTypes.String, context.Options.ClaimsIssuer));
+                        return;
+                    }
+                };
+
+                options.Validate();
+            });
+        }
+
         var twitterOptions = builder.Configuration.GetSection(TwitterOAuthOptions.SectionName).Get<TwitterOAuthOptions>();
         if (twitterOptions is not null)
         {

@@ -7,9 +7,10 @@ public static class OAuthConstants
     public const string FlowSecureCookieName = "__Host-" + FlowCookieName;
     
     public const string DiscordScheme = "discord";
+    public const string GitHubScheme  = "github";
     public const string GoogleScheme  = "google";
     public const string TwitterScheme = "twitter";
-    public static readonly string[] OAuth2Schemes = [DiscordScheme, GoogleScheme, TwitterScheme];
+    public static readonly string[] OAuth2Schemes = [DiscordScheme, GitHubScheme, GoogleScheme, TwitterScheme];
     
     public const string ItemKeyFlowType = ".FlowType";
     
