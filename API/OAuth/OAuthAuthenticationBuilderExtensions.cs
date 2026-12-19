@@ -129,7 +129,7 @@ public static class OAuthAuthenticationBuilderExtensions
         // GitHub returns every address on the account; only the primary one is the account's email.
         var emails = await response.Content.ReadFromJsonAsync<GitHubUserEmail[]>(context.HttpContext.RequestAborted);
         var primary = emails?.FirstOrDefault(e => e.Primary);
-        if (primary is null || string.IsNullOrEmpty(primary.Email)) return;
+        if (string.IsNullOrEmpty(primary?.Email)) return;
 
         identity.AddClaim(new Claim(ClaimTypes.Email, primary.Email, ClaimValueTypes.String,
             context.Options.ClaimsIssuer));
