@@ -219,8 +219,8 @@ public sealed class MailTests
     private async Task<HttpResponseMessage> CompletePasswordResetAsync(Guid resetId, string secret, string password = "NewPassword123#")
     {
         using var client = WebApplicationFactory.CreateClient();
-        return await client.PostAsync($"/1/account/password-reset/{resetId}/{secret}/complete",
-            TestHelper.JsonContent(new { password }));
+        return await client.PostAsync($"/1/account/password-reset/{resetId}/complete",
+            TestHelper.JsonContent(new { secret, password }));
     }
 
     private async Task AddOAuthConnectionAsync(Guid userId, string provider)
@@ -244,9 +244,9 @@ public sealed class MailTests
         var (resetId, secret) = await SeedPasswordResetAsync(userId);
 
         using var client = WebApplicationFactory.CreateClient();
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}-wrong")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{Guid.CreateVersion7()}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await client.PostAsync($"/1/account/password-reset/{resetId}/validate", TestHelper.JsonContent(new { secret = $"{secret}" }))).StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await client.PostAsync($"/1/account/password-reset/{resetId}/validate", TestHelper.JsonContent(new { secret = $"{secret}-wrong" }))).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await client.PostAsync($"/1/account/password-reset/{Guid.CreateVersion7()}/validate", TestHelper.JsonContent(new { secret = $"{secret}" }))).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
     [Test]
@@ -276,7 +276,7 @@ public sealed class MailTests
         var again = await CompletePasswordResetAsync(resetId, secret, "AnotherPassword123#");
         await Assert.That(again.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         using var client = CreateCookielessClient();
-        await Assert.That((await client.GetAsync($"/1/account/password-reset/{resetId}/{secret}")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That((await client.PostAsync($"/1/account/password-reset/{resetId}/validate", TestHelper.JsonContent(new { secret = $"{secret}" }))).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "NewPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await PendingSignupHelper.PostLoginAsync(client, email, "AnotherPassword123#")).StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
     }

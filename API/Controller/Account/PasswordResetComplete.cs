@@ -15,37 +15,36 @@ namespace OpenShock.API.Controller.Account;
 public sealed partial class AccountController
 {
     /// <summary>
-    /// Complete a password reset process. Retired: use POST /1/account/password-reset/{passwordResetId}/{secret}/complete instead.
+    /// Complete a password reset process. Retired: use POST /1/account/password-reset/{passwordResetId}/complete instead.
     /// </summary>
     /// <param name="passwordResetId">The id of the password reset</param>
     /// <param name="secret">The secret of the password reset</param>
-    [Obsolete("Retired. Use POST /1/account/password-reset/{passwordResetId}/{secret}/complete instead.")]
+    [Obsolete("Retired. Use POST /1/account/password-reset/{passwordResetId}/complete instead.")]
     [HttpPost("recover/{passwordResetId}/{secret}")]
     [ApiVersion(1)]
     [ApiExplorerSettings(IgnoreApi = true)]
     public IActionResult PasswordResetCompleteLegacy([FromRoute] Guid passwordResetId, [FromRoute] string secret)
-        => Problem(GoneError.EndpointRetired("POST /1/account/password-reset/{passwordResetId}/{secret}/complete"));
+        => Problem(GoneError.EndpointRetired("POST /1/account/password-reset/{passwordResetId}/complete"));
 
     /// <summary>
     /// Complete a password reset process
     /// </summary>
     /// <param name="passwordResetId">The id of the password reset</param>
-    /// <param name="secret">The secret of the password reset</param>
     /// <param name="body"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Password successfully changed</response>
     /// <response code="404">Password reset process not found</response>
-    [HttpPost("password-reset/{passwordResetId}/{secret}/complete")]
+    [HttpPost("password-reset/{passwordResetId}/complete")]
     [ApiVersion(1)]
     [EnableRateLimiting("auth")]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LegacyEmptyResponse>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // PasswordResetNotFound
     public async Task<IActionResult> PasswordResetComplete([FromRoute] Guid passwordResetId,
-        [FromRoute] string secret, [FromBody] PasswordResetProcessData body,
+        [FromBody] PasswordResetProcessData body,
         CancellationToken cancellationToken)
     {
-        var passwordResetComplete = await _accountService.CompletePasswordResetFlowAsync(passwordResetId, secret, body.Password, cancellationToken);
+        var passwordResetComplete = await _accountService.CompletePasswordResetFlowAsync(passwordResetId, body.Secret, body.Password, cancellationToken);
 
         return passwordResetComplete switch
         {
@@ -59,6 +58,8 @@ public sealed partial class AccountController
 
     public sealed class PasswordResetProcessData
     {
+        public required string Secret { get; init; }
+
         [Password(true)]
         public required string Password { get; init; }
     }
