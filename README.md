@@ -48,6 +48,7 @@ Preferred way is a .env file.
 | `OPENSHOCK__DB__DEBUG`                    |          | `false`       | `true`, `false`                                                                                          |
 | `OPENSHOCK__ACCOUNT__REGISTRATIONENABLED` |          | `true`        | `true`, `false` - `false` disables new user sign-ups                                                     |
 | `OPENSHOCK__FRONTEND__BASEURL`            | x        |               | `https://my-openshock-instance.net` or `https://shocklink.net`                                           |
+| `OPENSHOCK__FRONTEND__ADDITIONALORIGINS` |          |               | Comma-separated trusted frontend origins, e.g. `https://ui.example.org:8443,https://preview.example.org` |
 | `OPENSHOCK__FRONTEND__SHORTURL`           | x        |               | `https://myoi.net` or `https://shockl.ink`                                                               |
 | `OPENSHOCK__FRONTEND__COOKIEDOMAIN`       | x        |               | `my-openshock-instance.net`                                                                              |
 | `OPENSHOCK__REDIS__CONN`                  | x        |               | `redis-server-host:6379`                                                                                 |
@@ -194,6 +195,12 @@ Once the `Expires` date has passed the file is no longer served (and a warning i
 date before it runs out. A `security.txt` only covers the exact host it is served from, and only from the root of
 that host: when the API is mounted under a path prefix, serve the file from whatever answers at the root instead
 (usually the frontend).
+
+## Browser origins
+
+The API and gateway accept browser sessions from the origin of `OPENSHOCK__FRONTEND__BASEURL`, including when the frontend is served under a path. The bundled Compose stack shares this setting between services. For a standalone gateway, set it to the frontend URL when using cross-origin sessions.
+
+For multiple frontends or a separate test client, set `OPENSHOCK__FRONTEND__ADDITIONALORIGINS` on both services. List only trusted origins with their exact scheme, hostname and port. Each can make authenticated requests. Omit paths and wildcards. For example, configure `https://local.example.org` on a test deployment for a local Vite frontend. Cookie domain and browser cookie policies still apply. Public and API-token calls without cookies remain available cross-origin.
 
 ## (Live Control) Gateway
 These are the environment variables for the live control gateway.

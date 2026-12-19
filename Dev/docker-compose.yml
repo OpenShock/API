@@ -8,6 +8,8 @@ x-openshock-env: &openshock-env
   OPENSHOCK__DB__CONN: Host=postgres;Port=5432;Database=openshock;Username=openshock;Password=openshock
   OPENSHOCK__REDIS__HOST: dragonfly
   OPENSHOCK__FRONTEND__BASEURL: http://localhost:8080
+  # Vite's local API proxy forwards this origin on WebSocket upgrades.
+  OPENSHOCK__FRONTEND__ADDITIONALORIGINS: http://localhost:5173
   OPENSHOCK__FRONTEND__SHORTURL: http://localhost:8080
   OPENSHOCK__FRONTEND__COOKIEDOMAIN: localhost
   OPENSHOCK__TURNSTILE__ENABLE: "false"

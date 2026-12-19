@@ -201,6 +201,7 @@ public static class ConfigurationExtensions
         
         var options = new FrontendOptions
         {
+            AdditionalOrigins = FrontendOptions.ReadAdditionalOrigins(section),
             BaseUrl = section.GetValue<Uri>("BaseUrl") ?? throw new InvalidOperationException("Frontend BaseUrl is required (OpenShock:Frontend:BaseUrl)."),
             ShortUrl = section.GetValue<Uri>("ShortUrl") ?? throw new InvalidOperationException("Frontend ShortUrl is required (OpenShock:Frontend:ShortUrl)."),
             CookieDomains = ParseDomainList(section["CookieDomain"] ?? throw new InvalidOperationException("Frontend CookieDomain is required (OpenShock:Frontend:CookieDomain).")),

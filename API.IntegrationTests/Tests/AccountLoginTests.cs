@@ -19,6 +19,56 @@ public sealed class AccountLoginTests
         HandleCookies = false
     });
 
+    [Test]
+    [Arguments("https://openshock.app", true)]
+    [Arguments("http://localhost:5173", true)]
+    [Arguments("https://ui.example.test:8443", true)]
+    [Arguments("https://ui.example.test", false)]
+    [Arguments("http://localhost:5174", false)]
+    [Arguments("https://other.openshock.app", false)]
+    [Arguments("https://openshock.app:8443", false)]
+    [Arguments("null", false)]
+    public async Task Preflight_OnlyFrontendAllowsCredentials(string origin, bool trusted)
+    {
+        using var client = CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Options, "/2/account/login");
+        request.Headers.Add("Origin", origin);
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        var response = await client.SendAsync(request);
+        await Assert.That(response.Headers.GetValues("Access-Control-Allow-Origin").Single()).IsEqualTo(trusted ? origin : "*");
+        await Assert.That(response.Headers.Contains("Access-Control-Allow-Credentials")).IsEqualTo(trusted);
+    }
+
+    [Test]
+    public async Task UntrustedOrigin_WithSessionCookie_IsRejectedBeforeDispatch()
+    {
+        using var client = CreateClient();
+        client.DefaultRequestHeaders.Add("Origin", "https://other.openshock.app");
+        client.DefaultRequestHeaders.Add("Cookie", $"{AuthConstants.UserSessionCookieName}=test");
+        var response = await client.GetAsync("/1/devices");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await response.Content.ReadAsStringAsync()).Contains("Authorization.Origin.NotTrusted");
+    }
+
+    [Test]
+    [Arguments("http://localhost:5173")]
+    [Arguments("https://ui.example.test:8443")]
+    public async Task ConfiguredFrontend_CanLoginAndUseSession(string origin)
+    {
+        var email = UniqueNames.Email("origin-login");
+        await TestHelper.CreateUserInDb(WebApplicationFactory, UniqueNames.Username("originlogin"), email, Password);
+        using var client = CreateClient();
+        client.DefaultRequestHeaders.Add("Origin", origin);
+        var login = await PostLoginAsync(client, email, Password);
+        await Assert.That(login.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var cookie = login.Headers.GetValues("Set-Cookie").Single(x => x.StartsWith(AuthConstants.UserSessionCookieName + "="));
+        client.DefaultRequestHeaders.Add("Cookie", cookie.Split(';')[0]);
+        var response = await client.GetAsync("/1/devices");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(response.Headers.GetValues("Access-Control-Allow-Origin").Single()).IsEqualTo(origin);
+        await Assert.That(response.Headers.GetValues("Access-Control-Allow-Credentials").Single()).IsEqualTo("true");
+    }
+
     // --- V2 Login ---
 
     [Test]

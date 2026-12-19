@@ -292,17 +292,7 @@ public static class OpenShockServiceHelper
         services.AddWebEncoders();
         services.AddProblemDetails();
 
-        services.AddCors(options =>
-        {
-            options.AddDefaultPolicy(builder =>
-            {
-                builder.SetIsOriginAllowed(_ => true);
-                builder.AllowAnyHeader();
-                builder.AllowCredentials();
-                builder.AllowAnyMethod();
-                builder.SetPreflightMaxAge(TimeSpan.FromHours(24));
-            });
-        });
+        services.AddCors();
 
         // This needs to be at this position, earlier will break validation error responses
         services.Configure<ApiBehaviorOptions>(options =>

@@ -2,6 +2,23 @@
 
 public sealed class FrontendOptions
 {
+    public IReadOnlyCollection<string> AdditionalOrigins { get; init; } = [];
+
+    internal static string[] ReadAdditionalOrigins(IConfigurationSection frontend)
+    {
+        var values = (frontend["AdditionalOrigins"] ?? "").Split(',',
+            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return values.Select(value =>
+        {
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var url) ||
+                url.Scheme is not ("https" or "http") || url.UserInfo.Length != 0 ||
+                url.PathAndQuery != "/" || url.Fragment.Length != 0 || value.Contains('*'))
+                throw new InvalidOperationException("Frontend AdditionalOrigins requires comma-separated HTTP(S) origins without paths or wildcards.");
+
+            return url.GetLeftPart(UriPartial.Authority);
+        }).ToArray();
+    }
+
     public required Uri BaseUrl { get; init; }
     public required Uri ShortUrl { get; init; }
     public required IReadOnlyCollection<string> CookieDomains { get; init; }
@@ -11,7 +28,8 @@ public sealed class FrontendOptions
     /// <c>TrustedOriginAttribute</c>.
     /// </summary>
     public bool IsFrontendOrigin(Uri origin)
-        => Uri.Compare(origin, BaseUrl, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
+        => Uri.Compare(origin, BaseUrl, UriComponents.SchemeAndServer, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0 ||
+           AdditionalOrigins.Contains(origin.GetLeftPart(UriPartial.Authority), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether the configured <see cref="BaseUrl"/> scheme calls for auth cookies to be flagged <c>Secure</c>.

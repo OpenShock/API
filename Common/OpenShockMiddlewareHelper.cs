@@ -127,9 +127,39 @@ public static class OpenShockMiddlewareHelper
         }
         app.UseExceptionHandler();
 
-        // global cors policy
-        app.UseCors();
+        // The gateway may run without frontend settings. In that case only non-credentialed
+        // cross-origin requests are supported. Never infer trust from the cookie domain.
+        var frontend = app.Configuration.GetSection("OpenShock:Frontend");
+        var origins = FrontendOptions.ReadAdditionalOrigins(frontend).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (frontend.GetValue<Uri>("BaseUrl") is { } baseUrl)
+            origins.Add(baseUrl.GetLeftPart(UriPartial.Authority));
+
+        bool TrustedFrontend(HttpContext context) => origins.Contains(context.Request.Headers.Origin.ToString());
+
+        app.UseWhen(TrustedFrontend, branch => branch.UseCors(policy => policy
+            .WithOrigins([.. origins]).AllowCredentials().AllowAnyHeader().AllowAnyMethod()));
+        app.UseWhen(context => !TrustedFrontend(context), branch => branch.UseCors(policy => policy
+            .AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
         
+        // CORS alone does not stop simple requests or WebSocket handshakes carrying a session.
+        app.Use(async (context, next) =>
+        {
+            var request = context.Request;
+            if (request.Headers.ContainsKey("Origin") &&
+                request.Cookies.ContainsKey(Constants.AuthConstants.UserSessionCookieName) &&
+                !TrustedFrontend(context) &&
+                !string.Equals(request.Headers.Origin.ToString(), $"{request.Scheme}://{request.Host}", StringComparison.OrdinalIgnoreCase) &&
+                // TLS can terminate at a self-hosted proxy before reaching the application.
+                !string.Equals(request.Headers.Origin.ToString(), $"https://{request.Host}", StringComparison.OrdinalIgnoreCase))
+            {
+                await Errors.AuthorizationError.OriginNotTrusted.WriteAsJsonAsync(context,
+                    JsonSerialization.JsonOptions.Default, context.RequestAborted);
+                return;
+            }
+
+            await next(context);
+        });
+
         app.UseWebSockets(new WebSocketOptions
         {
             KeepAliveInterval = TimeSpan.FromMinutes(1)

@@ -33,6 +33,7 @@ x-openshock-env: &openshock-env
   # cookie is shared with every service automatically.
   OPENSHOCK__FRONTEND__BASEURL: https://${OPENSHOCK_HOST:-openshock.local}${OPENSHOCK_PORT:+:${OPENSHOCK_PORT}}${OPENSHOCK_FRONTEND_PATH:-}
   OPENSHOCK__FRONTEND__SHORTURL: https://${OPENSHOCK_HOST:-openshock.local}${OPENSHOCK_PORT:+:${OPENSHOCK_PORT}}${OPENSHOCK_FRONTEND_PATH:-}
+  OPENSHOCK__FRONTEND__ADDITIONALORIGINS: "${OPENSHOCK__FRONTEND__ADDITIONALORIGINS:-}"
   OPENSHOCK__FRONTEND__COOKIEDOMAIN: ${OPENSHOCK_HOST:-openshock.local}
 
   # Feature flags

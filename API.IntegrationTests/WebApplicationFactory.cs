@@ -74,6 +74,7 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
             { "OPENSHOCK__REDIS__CONN", Redis.Container.GetConnectionString() },
 
             { "OPENSHOCK__FRONTEND__BASEURL", "https://openshock.app" },
+            { "OPENSHOCK__FRONTEND__ADDITIONALORIGINS", "http://localhost:5173, https://ui.example.test:8443" },
             { "OPENSHOCK__FRONTEND__SHORTURL", "https://openshock.app" },
             { "OPENSHOCK__FRONTEND__COOKIEDOMAIN", "openshock.app,localhost" },
 
