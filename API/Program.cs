@@ -25,6 +25,7 @@ using OpenShock.Common.Services;
 using OpenShock.Common.Services.Device;
 using OpenShock.Common.Services.Ota;
 using Serilog;
+using GitHubUserEmail = OpenShock.API.OAuth.GitHubUserEmail;
 using OAuthConstants = OpenShock.API.OAuth.OAuthConstants;
 
 var builder = OpenShockApplication.CreateDefaultBuilder<Program>(args);
@@ -114,13 +115,12 @@ builder.Services
                 options.UserEmailsEndpoint = string.Empty;
 
                 options.ClaimActions.MapJsonKey(OAuthConstants.ClaimDisplayName, "name");
+                options.ClaimActions.Remove(ClaimTypes.Email);
 
                 options.Events.OnCreatingTicket = async context =>
                 {
-                    if (context.Identity is not { } identity) return;
-
-                    foreach (var claim in identity.FindAll(ClaimTypes.Email).ToArray())
-                        identity.RemoveClaim(claim);
+                    var identity = context.Identity;
+                    if (identity is null) return;
 
                     using var request = new HttpRequestMessage(HttpMethod.Get, GitHubAuthenticationDefaults.UserEmailsEndpoint);
                     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -129,20 +129,14 @@ builder.Services
                     using var response = await context.Backchannel.SendAsync(request, context.HttpContext.RequestAborted);
                     if (!response.IsSuccessStatusCode) return;
 
-                    using var payload = await JsonDocument.ParseAsync(
-                        await response.Content.ReadAsStreamAsync(context.HttpContext.RequestAborted),
-                        cancellationToken: context.HttpContext.RequestAborted);
+                    // GitHub returns every address on the account; only the primary one is the account's email.
+                    var emails = await response.Content.ReadFromJsonAsync<GitHubUserEmail[]>(context.HttpContext.RequestAborted);
+                    var primary = emails?.FirstOrDefault(e => e.Primary);
+                    if (primary is null || string.IsNullOrEmpty(primary.Email)) return;
 
-                    foreach (var entry in payload.RootElement.EnumerateArray())
-                    {
-                        if (!entry.TryGetProperty("primary", out var primary) || !primary.GetBoolean()) continue;
-                        if (entry.GetProperty("email").GetString() is not { } email) return;
-
-                        identity.AddClaim(new Claim(ClaimTypes.Email, email, ClaimValueTypes.String, context.Options.ClaimsIssuer));
-                        if (entry.TryGetProperty("verified", out var verified) && verified.GetBoolean())
-                            identity.AddClaim(new Claim(OAuthConstants.ClaimEmailVerified, "true", ClaimValueTypes.String, context.Options.ClaimsIssuer));
-                        return;
-                    }
+                    identity.AddClaim(new Claim(ClaimTypes.Email, primary.Email, ClaimValueTypes.String, context.Options.ClaimsIssuer));
+                    if (primary.Verified)
+                        identity.AddClaim(new Claim(OAuthConstants.ClaimEmailVerified, "true", ClaimValueTypes.String, context.Options.ClaimsIssuer));
                 };
 
                 options.Validate();
