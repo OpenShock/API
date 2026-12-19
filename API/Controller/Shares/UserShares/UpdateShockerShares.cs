@@ -41,13 +41,13 @@ public sealed partial class UserSharesController
                 x.Shocker.Device.OwnerId == CurrentUser.Id).Select(x =>
                 new { Share = x, x.Shocker.DeviceId, Owner = x.Shocker.Device.OwnerId })
             .ToArrayAsync(cancellationToken);
-        
+
         var missingShockers = body.Shockers.Except(affected.Select(x => x.Share.ShockerId)).ToArray();
         if (missingShockers.Length > 0)
         {
             return Problem(ShockerError.ShockerNotFound);
         }
-        
+
         foreach (var share in affected)
         {
             share.Share.AllowShock = body.Permissions.Shock;
@@ -62,7 +62,7 @@ public sealed partial class UserSharesController
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        var uniqueHubIds = affected.Select(x => x.Share.Shocker.DeviceId).Distinct();
+        var uniqueHubIds = affected.Select(x => x.DeviceId).Distinct();
         var updateTasks = uniqueHubIds.Select(device =>
             deviceUpdateService.UpdateDevice(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated, userId));
         await Task.WhenAll(updateTasks);
