@@ -16,4 +16,10 @@ public static class OAuthConstants
     
     public const string ClaimEmailVerified = "openshock.oauth.email_verified";
     public const string ClaimDisplayName = "openshock.oauth.display_name";
+
+    // The failure messages OAuthHandler gives a callback without its state, correlation cookie or code.
+    // It has no other way to tell them apart from failures that are ours.
+    public const string CallbackStateInvalid = "The oauth state was missing or invalid.";
+    public const string CallbackCorrelationFailed = "Correlation failed.";
+    public const string CallbackCodeMissing = "Code was not found.";
 }

@@ -179,6 +179,23 @@ builder.Services
             options.AccessDeniedPath = $"/oauth/{provider}/rejected"; // TODO: Make this do something
                 
             options.SaveTokens = false;
+
+            // A callback without the browser's state, correlation cookie or code is a reload, a replay or a scanner,
+            // not our fault, so it ends on the frontend's error page instead of a 500. Anything else still throws.
+            options.Events.OnRemoteFailure = context =>
+            {
+                if (context.Failure?.Message is not (OAuthConstants.CallbackStateInvalid or OAuthConstants.CallbackCorrelationFailed or OAuthConstants.CallbackCodeMissing))
+                    return Task.CompletedTask;
+
+                var services = context.HttpContext.RequestServices;
+                services.GetRequiredService<ILoggerFactory>().CreateLogger("OpenShock.API.OAuth")
+                    .LogWarning("Rejected {Provider} OAuth callback: {Reason}", provider, context.Failure.Message);
+
+                var frontendOptions = services.GetRequiredService<FrontendOptions>();
+                context.Response.Redirect(new Uri(frontendOptions.BaseUrl, "/oauth/error?error=oauthFlowNotStarted").ToString());
+                context.HandleResponse();
+                return Task.CompletedTask;
+            };
         }
 
         static string? GetUserField(JsonElement user, string field) =>
