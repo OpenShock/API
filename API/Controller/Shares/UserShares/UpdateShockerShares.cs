@@ -25,7 +25,7 @@ public sealed partial class UserSharesController
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
     [HttpPatch("{userId:guid}/shockers")]
     [ApiVersion(2)]
-    [TokenPermission(PermissionType.Shockers_Edit)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound,

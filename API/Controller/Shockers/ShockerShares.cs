@@ -72,6 +72,7 @@ public sealed partial class ShockerController
     /// <response code="200">OK</response>
     [HttpGet("{shockerId}/shareCodes")]
     [ApiVersion(1)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [ProducesResponseType<LegacyDataResponse<ShareCodeInfo[]>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound    
     public async Task<IActionResult> ShockerShareCodeList([FromRoute] Guid shockerId, CancellationToken cancellationToken)
@@ -108,7 +109,7 @@ public sealed partial class ShockerController
     /// <response code="404">Shocker does not exists or you do not have access to it.</response>
     [HttpPost("{shockerId}/shares")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Shockers_Edit)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LegacyDataResponse<Guid>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound    
@@ -153,7 +154,7 @@ public sealed partial class ShockerController
     /// <response code="404">Share does not exists or device/shocker does not belong to you nor is shared with you</response>
     [HttpDelete("{shockerId}/shares/{sharedWithUserId}")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Shockers_Edit)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound    
     public async Task<IActionResult> ShockerShareRemove(
@@ -188,7 +189,7 @@ public sealed partial class ShockerController
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
     [HttpPatch("{shockerId}/shares/{sharedWithUserId}")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Shockers_Edit)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound
@@ -234,7 +235,7 @@ public sealed partial class ShockerController
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
     [HttpPost("{shockerId}/shares/{sharedWithUserId}/pause")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Shockers_Pause)]
+    [TokenPermission(PermissionType.Usershares_Pause)]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType<LegacyDataResponse<bool>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound    

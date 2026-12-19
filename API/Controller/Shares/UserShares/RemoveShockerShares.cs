@@ -14,7 +14,7 @@ public sealed partial class UserSharesController
 {
     [HttpDelete("{userId:guid}/shockers")]
     [ApiVersion(2)]
-    [TokenPermission(PermissionType.Shockers_Edit)]
+    [TokenPermission(PermissionType.Usershares_Edit)]
     [ProducesResponseType<RemoveUserSharesResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> BulkRemoveUserShareShockers([FromRoute] Guid userId , [FromBody] [MinLength(1)] Guid[] shockerIds, [FromServices] IDeviceUpdateService deviceUpdateService, CancellationToken cancellationToken)
     {
