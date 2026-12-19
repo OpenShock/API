@@ -22,7 +22,6 @@ public sealed class ShareTokenPermissionTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    [Arguments("GET", "/1/shockers/{shocker}/shares")]
     [Arguments("GET", "/1/shockers/{shocker}/shareCodes")]
     [Arguments("POST", "/1/shockers/{shocker}/shares")]
     [Arguments("PATCH", "/1/shockers/{shocker}/shares/{recipient}")]

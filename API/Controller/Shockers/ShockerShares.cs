@@ -25,7 +25,6 @@ public sealed partial class ShockerController
     /// <response code="404">The shocker does not exist or you do not have access to it.</response>
     [HttpGet("{shockerId}/shares")]
     [ApiVersion(1)]
-    [TokenPermission(PermissionType.Usershares_Edit)]
     [ProducesResponseType<LegacyDataResponse<ShareInfo[]>>(StatusCodes.Status200OK, MediaTypeNames.Application.Json)]
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status404NotFound, MediaTypeNames.Application.ProblemJson)] // ShockerNotFound    
     public async Task<IActionResult> GetUserShares([FromRoute] Guid shockerId, CancellationToken cancellationToken)
