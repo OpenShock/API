@@ -12,6 +12,7 @@ using OpenShock.Common.Services.Geo;
 using OpenShock.IntegrationTests.Shared;
 using Serilog;
 using Serilog.Events;
+using TUnit.Core.Interfaces;
 
 namespace OpenShock.API.IntegrationTests;
 
@@ -19,7 +20,7 @@ namespace OpenShock.API.IntegrationTests;
 // EmailOutboxMessage row (and its business row) atomically - it never sends mail. Delivery, token
 // minting, and newest-wins coalescing belong to the Cron host and are covered by Cron.IntegrationTests,
 // so this factory deliberately boots no Cron host, no SMTP server, and no delivery loop.
-public class WebApplicationFactory : WebApplicationFactory<Program>
+public class WebApplicationFactory : WebApplicationFactory<Program>, IAsyncInitializer
 {
     // Injected so the database is started and migrated before the host boots; the host reads PostgresFixture.ConnectionString.
     [ClassDataSource<PostgresFixture>(Shared = SharedType.PerTestSession)]
@@ -35,6 +36,14 @@ public class WebApplicationFactory : WebApplicationFactory<Program>
     /// <see cref="FrequentConnectionCheckWebApplicationFactory"/>.
     /// </summary>
     public virtual TimeSpan ConnectionCheckInterval => TimeSpan.FromMinutes(15);
+
+    // The host boots on first use, and WebApplicationFactory does not lock that. Tests that share this factory
+    // and start together could each boot one, leaving Server on one host and Services on another.
+    public Task InitializeAsync()
+    {
+        StartServer();
+        return Task.CompletedTask;
+    }
 
     /// <summary>Where this host says avatars are served from. Nothing is.</summary>
     public string AvatarPublicBaseUrl => "https://avatars.openshock.test";
