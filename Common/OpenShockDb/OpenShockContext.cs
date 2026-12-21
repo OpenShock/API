@@ -63,10 +63,6 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
     {
         optionsBuilder.UseNpgsql(connectionString, npgsqlBuilder =>
         {
-            // Required so Npgsql can serialize the email outbox's Dictionary<string,string> payload
-            // to its jsonb column. Without dynamic JSON, Npgsql maps Dictionary<string,string> to
-            // hstore by default and writing it to a jsonb column fails at runtime.
-            npgsqlBuilder.ConfigureDataSource(dataSourceBuilder => dataSourceBuilder.EnableDynamicJson());
             npgsqlBuilder.MapPgEnums();
         });
 
@@ -195,7 +191,7 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.UserId).HasColumnName("user_id");
             entity.Property(e => e.ValidUntil).HasColumnName("valid_until");
 
-            entity.Property(e => e.Permissions).HasColumnType("permission_type[]").HasColumnName("permissions");
+            entity.PrimitiveCollection(e => e.Permissions).HasColumnType("permission_type[]").HasColumnName("permissions");
 
             entity.Property(e => e.ShockerControlPaused)
                 .HasDefaultValue(false)
@@ -626,7 +622,7 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.SecurityStamp)
                 .HasDefaultValueSql("gen_random_uuid()")
                 .HasColumnName("security_stamp");
-            entity.Property(e => e.Roles)
+            entity.PrimitiveCollection(e => e.Roles)
                 .HasColumnType("role_type[]")
                 .HasColumnName("roles");
             entity.Property(e => e.CreatedAt)
@@ -991,7 +987,7 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .UseCollation("C")
                 .HasMaxLength(HardLimits.Sha256HashHexLength)
                 .HasColumnName("token_hash");
-            entity.Property(e => e.Types)
+            entity.PrimitiveCollection(e => e.Types)
                 .HasColumnType("automation_token_type[]")
                 .HasColumnName("types");
             entity.Property(e => e.CreatedAt)
@@ -1038,7 +1034,14 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
                 .HasColumnName("recipient_name");
             entity.Property(e => e.Payload)
                 .HasColumnType("jsonb")
-                .HasColumnName("payload");
+                .HasColumnName("payload")
+                .HasConversion(
+                    v => JsonSerializer.Serialize(v, (JsonSerializerOptions?)null),
+                    v => JsonSerializer.Deserialize<Dictionary<string, string>>(v, (JsonSerializerOptions?)null) ?? new Dictionary<string, string>(),
+                    new ValueComparer<Dictionary<string, string>>(
+                        (a, b) => a!.Count == b!.Count && !a.Except(b).Any(),
+                        v => v.Aggregate(0, (h, kv) => h ^ HashCode.Combine(kv.Key, kv.Value)),
+                        v => new Dictionary<string, string>(v)));
             entity.Property(e => e.CoalesceKey)
                 .HasMaxLength(ApiHardLimits.EmailOutboxCoalesceKeyMaxLength)
                 .HasColumnName("coalesce_key");
@@ -1085,10 +1088,9 @@ public class OpenShockContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.PasswordHashType)
                 .HasColumnType("character varying")
                 .HasColumnName("password_hash_type");
-            entity.Property(e => e.Roles)
+            entity.PrimitiveCollection(e => e.Roles)
                 .HasColumnType("role_type[]")
-                .HasColumnName("roles")
-                .HasConversion(x => x.ToArray(), x => x.ToList());
+                .HasColumnName("roles");
             entity.Property(e => e.CreatedAt)
                 .HasColumnName("created_at");
             entity.Property(e => e.ActivatedAt)

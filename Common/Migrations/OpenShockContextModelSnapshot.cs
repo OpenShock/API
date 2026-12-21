@@ -25,7 +25,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
 #pragma warning disable 612, 618
         modelBuilder
             .HasAnnotation("Npgsql:CollationDefinition:public.ndcoll", "und-u-ks-level2,und-u-ks-level2,icu,False")
-            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("ProductVersion", "11.0.1")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "audit_action", new[] { "login", "logout", "password_changed", "email_change_requested", "email_changed", "username_changed", "api_token_created", "api_token_deleted", "oauth_connected", "oauth_disconnected", "account_deactivated", "account_reactivated", "account_deleted", "automation_token_created", "automation_token_updated", "automation_token_rotated", "automation_token_deleted", "automation_token_used", "avatar_changed", "avatar_removed" });
@@ -123,7 +123,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("integer")
                     .HasColumnName("password_reset_count");
 
-                b.Property<RoleType[]>("Roles")
+                b.PrimitiveCollection<List<RoleType>>("Roles")
                     .IsRequired()
                     .HasColumnType("role_type[]")
                     .HasColumnName("roles");
@@ -177,7 +177,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(64)")
                     .HasColumnName("name");
 
-                b.Property<List<PermissionType>>("Permissions")
+                b.PrimitiveCollection<List<PermissionType>>("Permissions")
                     .IsRequired()
                     .HasColumnType("permission_type[]")
                     .HasColumnName("permissions");
@@ -344,7 +344,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnName("token_hash")
                     .UseCollation("C");
 
-                b.Property<List<AutomationTokenType>>("Types")
+                b.PrimitiveCollection<List<AutomationTokenType>>("Types")
                     .IsRequired()
                     .HasColumnType("automation_token_type[]")
                     .HasColumnName("types");
@@ -604,7 +604,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnName("next_attempt_at")
                     .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
-                b.Property<Dictionary<string, string>>("Payload")
+                b.Property<string>("Payload")
                     .IsRequired()
                     .HasColumnType("jsonb")
                     .HasColumnName("payload");
@@ -1161,7 +1161,7 @@ partial class OpenShockContextModelSnapshot : ModelSnapshot
                     .HasColumnName("password_hash")
                     .UseCollation("C");
 
-                b.Property<List<RoleType>>("Roles")
+                b.PrimitiveCollection<List<RoleType>>("Roles")
                     .IsRequired()
                     .HasColumnType("role_type[]")
                     .HasColumnName("roles");
