@@ -1,4 +1,4 @@
-namespace OpenShock.Common.OpenShockDb;
+﻿namespace OpenShock.Common.OpenShockDb;
 
 /// <summary>
 /// A durable, application-owned record of an email the system intends to deliver. This table is the
@@ -64,8 +64,7 @@ public sealed class EmailOutboxMessage
 
     /// <summary>
     /// Dynamic, non-secret parameters needed to render and send, stored as Postgres <c>jsonb</c>
-    /// (Npgsql maps the dictionary to jsonb via dynamic JSON; see <c>EnableDynamicJson</c> in the
-    /// context configuration). An open key/value bag keyed by the well-known names in
+    /// (serialized by a value converter in the context configuration). An open key/value bag keyed by the well-known names in
     /// <see cref="EmailOutboxPayloadKeys"/>, so new email types need no schema change. Never contains
     /// a rendered body or a usable secret.
     /// </summary>
