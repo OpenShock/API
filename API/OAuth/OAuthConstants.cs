@@ -10,7 +10,8 @@ public static class OAuthConstants
     public const string GitHubScheme  = "github";
     public const string GoogleScheme  = "google";
     public const string TwitterScheme = "twitter";
-    public static readonly string[] OAuth2Schemes = [DiscordScheme, GitHubScheme, GoogleScheme, TwitterScheme];
+    public const string OidcScheme = "oidc";
+    public static readonly string[] OAuth2Schemes = [DiscordScheme, GitHubScheme, GoogleScheme, TwitterScheme, OidcScheme];
     
     public const string ItemKeyFlowType = ".FlowType";
     
