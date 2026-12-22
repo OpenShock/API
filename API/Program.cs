@@ -1,9 +1,6 @@
-using System.Security.Claims;
 using OpenShock.API.Services.Signup;
-using System.Text.Json;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http.Connections;
-using OpenShock.API.Options.OAuth;
+using OpenShock.API.OAuth;
 using OpenShock.API.Realtime;
 using OpenShock.API.Services.Account;
 using OpenShock.API.Services.Avatars;
@@ -23,7 +20,6 @@ using OpenShock.Common.Services;
 using OpenShock.Common.Services.Device;
 using OpenShock.Common.Services.Ota;
 using Serilog;
-using OAuthConstants = OpenShock.API.OAuth.OAuthConstants;
 
 var builder = OpenShockApplication.CreateDefaultBuilder<Program>(args);
 
@@ -41,105 +37,7 @@ var avatarOptions = builder.RegisterAvatarOptions();
 builder.Services
     .AddOpenShockMemDB(redisOptions)
     .AddOpenShockDB(databaseOptions)
-    .AddOpenShockServices(auth =>
-    {
-        auth.AddCookie(OAuthConstants.FlowScheme, o => {
-            // The flow cookie says which provider identity the browser just signed in with, so it must not be
-            // one a sibling subdomain can plant: someone could put their own there and send a visitor through
-            // the handoff with it. Over HTTPS it gets the __Host- prefix, which browsers only accept from this
-            // exact host, and the unprefixed name is not read at all.
-            if (frontendOptions.CookieSecure)
-            {
-                o.Cookie.Name = OAuthConstants.FlowSecureCookieName;
-                o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-                o.Cookie.Path = "/";
-            }
-            else
-            {
-                o.Cookie.Name = OAuthConstants.FlowCookieName;
-            }
-            o.ExpireTimeSpan = TimeSpan.FromMinutes(10);
-            o.SlidingExpiration = false;
-        });
-            
-        var discordOptions = builder.Configuration.GetSection(DiscordOAuthOptions.SectionName).Get<DiscordOAuthOptions>();
-        if (discordOptions is not null)
-        {
-            auth.AddDiscord(OAuthConstants.DiscordScheme, options => {
-                DefaultOptions(options, "discord");
-                options.ClientId = discordOptions.ClientId;
-                options.ClientSecret = discordOptions.ClientSecret;
-                
-                options.Scope.Add("email");
-                
-                options.Prompt = "none";
-
-                options.ClaimActions.MapJsonKey(OAuthConstants.ClaimEmailVerified, "verified");
-                options.ClaimActions.MapJsonKey(OAuthConstants.ClaimDisplayName, "global_name");
-
-                options.Validate();
-            });
-        }
-        
-        var googleOptions = builder.Configuration.GetSection(GoogleOAuthOptions.SectionName).Get<GoogleOAuthOptions>();
-        if (googleOptions is not null)
-        {
-            auth.AddGoogle(OAuthConstants.GoogleScheme, options => {
-                DefaultOptions(options, "google");
-                options.ClientId = googleOptions.ClientId;
-                options.ClientSecret = googleOptions.ClientSecret;
-
-                // The default Google claim actions don't map email_verified (OIDC userinfo v3). Without it every
-                // Google signup is treated as an untrusted email and has to be completed with a mailed code.
-                options.ClaimActions.MapJsonKey(OAuthConstants.ClaimEmailVerified, "email_verified");
-
-                options.Validate();
-            });
-        }
-        
-        var twitterOptions = builder.Configuration.GetSection(TwitterOAuthOptions.SectionName).Get<TwitterOAuthOptions>();
-        if (twitterOptions is not null)
-        {
-            auth.AddTwitter(OAuthConstants.TwitterScheme, options => {
-                DefaultOptions(options, "twitter");
-                options.ClientId = twitterOptions.ClientId;
-                options.ClientSecret = twitterOptions.ClientSecret;
-
-                // The package default of tweet.read + users.read covers id/username/name. tweet.read looks
-                // redundant for a login, but X's spec requires both for /2/users/me, so it stays.
-                // Email needs its own scope and field, and the X app must have "Request email from users"
-                // enabled in the developer dashboard - without that the field is silently absent.
-                options.Scope.Add("users.email");
-                options.UserFields.Add("confirmed_email");
-
-                // The user info payload is wrapped in a "data" object, so these need custom resolvers.
-                options.ClaimActions.MapCustomJson(OAuthConstants.ClaimDisplayName, user => GetUserField(user, "name"));
-                options.ClaimActions.MapCustomJson(ClaimTypes.Email, user => GetUserField(user, "confirmed_email"));
-                // X only ever returns an address it has confirmed itself, so its presence is the verification signal.
-                options.ClaimActions.MapCustomJson(OAuthConstants.ClaimEmailVerified, user =>
-                    GetUserField(user, "confirmed_email") is null ? null : "true");
-
-                options.Validate();
-            });
-        }
-
-        return;
-
-        static void DefaultOptions(RemoteAuthenticationOptions options, string provider)
-        {
-            options.SignInScheme = OAuthConstants.FlowScheme;
-            
-            options.CallbackPath = $"/oauth/{provider}/callback";
-            options.AccessDeniedPath = $"/oauth/{provider}/rejected"; // TODO: Make this do something
-                
-            options.SaveTokens = false;
-        }
-
-        static string? GetUserField(JsonElement user, string field) =>
-            user.TryGetProperty("data", out var data) && data.TryGetProperty(field, out var value)
-                ? value.GetString()
-                : null;
-    })
+    .AddOpenShockServices(auth => auth.AddOpenShockOAuth(builder.Configuration, frontendOptions))
     .AddOpenShockSignalR(redisOptions);
 
 // XML documentation comments are applied by a source generator that intercepts these calls, so they have to be made here in the host.

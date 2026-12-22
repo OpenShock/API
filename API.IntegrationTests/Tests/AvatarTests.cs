@@ -16,10 +16,12 @@ using OpenShock.IntegrationTests.Shared;
 
 namespace OpenShock.API.IntegrationTests.Tests;
 
+// All uploads share the one processor of the shared host, which turns away a burst
+[NotInParallel(nameof(AvatarTests))]
 public sealed class AvatarTests
 {
     private const string Password = "SecurePassword123#";
-    private const string OpenShockIcon = "https://openshock.app/static/images/Icon512.png";
+    private const string OpenShockIcon = "https://openshock.org/branding/Icon/Icon512.webp";
     private const string GravatarPrefix = "https://www.gravatar.com/avatar/";
 
     /// <summary>A WebP file is a RIFF container of type WEBP.</summary>

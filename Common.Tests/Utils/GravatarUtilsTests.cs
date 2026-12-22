@@ -4,7 +4,7 @@ namespace OpenShock.Common.Tests.Utils;
 
 public sealed class GravatarUtilsTests
 {
-    private const string DefaultImageQuery = "?d=https%3a%2f%2fopenshock.app%2fstatic%2fimages%2fIcon512.png";
+    private const string DefaultImageQuery = "?d=https%3a%2f%2fopenshock.org%2fbranding%2fIcon%2fIcon512.webp";
 
     [Test]
     public async Task GuestImageUrl_IsZeroHashWithDefaultImage()
