@@ -64,7 +64,7 @@ public sealed partial class AdminController
             return Problem(ExpressionError.ExpressionExceptionError(e.Message));
         }
 
-        // NOTE: unlike the users listing we do NOT batch these with Z.EntityFramework.Plus .Future():
+        // NOTE: we do NOT batch these with Z.EntityFramework.Plus .Future():
         // its custom data reader can't apply Npgsql's jsonb -> Dictionary<string,string> conversion for
         // the Payload column and blindly casts the raw jsonb string to the dictionary, throwing
         // InvalidCastException. Plain async queries let Npgsql materialize Payload correctly.

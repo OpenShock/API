@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
@@ -12,6 +13,20 @@ public sealed class AdminUserLifecycleTests
 {
     [ClassDataSource<WebApplicationFactory>(Shared = SharedType.PerTestSession)]
     public required WebApplicationFactory WebApplicationFactory { get; init; }
+
+    [Test]
+    public async Task Admin_CanListUsersWithRoles()
+    {
+        using var admin = await CreateAdminClient("adminlclist");
+
+        var response = await admin.GetAsync("/1/admin/users?$offset=0&$limit=1000");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var users = json.RootElement.GetProperty("data").EnumerateArray().ToArray();
+        await Assert.That(json.RootElement.GetProperty("total").GetInt64()).IsGreaterThanOrEqualTo(users.Length);
+        await Assert.That(users.Any(u => u.GetProperty("roles").GetArrayLength() > 0)).IsTrue();
+    }
 
     [Test]
     public async Task Admin_CanDeactivateAndReactivateAUser()

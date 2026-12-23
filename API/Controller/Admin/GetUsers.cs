@@ -8,7 +8,6 @@ using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.Internal.DynamicLinq.Extensions;
 using OpenShock.Internal.DynamicLinq.Query;
-using Z.EntityFramework.Plus;
 
 namespace OpenShock.API.Controller.Admin;
 
@@ -65,21 +64,22 @@ public sealed partial class AdminController
             return Problem(ExpressionError.ExpressionExceptionError(e.Message));
         }
 
-        var deferredCount = query.DeferredLongCount().FutureValue();
+        // Not batched with Z.EntityFramework.Plus .Future(): its data reader can't materialize Roles, see EmailOutboxList.
+        var total = await query.LongCountAsync(cancellationToken);
 
         if (offset != 0)
         {
             query = query.Skip(offset);
         }
 
-        var deferredUsers = query.Take(limit).Future();
+        var users = await query.Take(limit).ToArrayAsync(cancellationToken);
 
         return Ok(new Paginated<AdminUsersView>
         {
-            Data = await deferredUsers.ToArrayAsync(cancellationToken),
+            Data = users,
             Offset = offset,
             Limit = limit,
-            Total = await deferredCount.ValueAsync(cancellationToken),
+            Total = total,
         });
     }
 }
