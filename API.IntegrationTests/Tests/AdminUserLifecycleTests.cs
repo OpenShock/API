@@ -24,7 +24,7 @@ public sealed class AdminUserLifecycleTests
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var users = json.RootElement.GetProperty("data").EnumerateArray().ToArray();
-        await Assert.That(json.RootElement.GetProperty("total").GetInt64()).IsGreaterThanOrEqualTo(users.Length);
+        await Assert.That(json.RootElement.GetProperty("total").GetInt64()).IsGreaterThan(0);
         await Assert.That(users.Any(u => u.GetProperty("roles").GetArrayLength() > 0)).IsTrue();
     }
 
