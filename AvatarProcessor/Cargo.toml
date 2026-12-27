@@ -14,7 +14,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 libwebp-sys = "0.14.5"
 # Converts a still image's colors from the ICC profile it came with to sRGB. All Rust, and what image
 # itself uses for color.
-moxcms = "0.8.1"
+moxcms = "0.9.0"
 
 # For the limits the process sets on itself before it reads the upload, see confine.rs.
 [target.'cfg(target_os = "linux")'.dependencies]
