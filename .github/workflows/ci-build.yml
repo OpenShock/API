@@ -25,7 +25,8 @@ env:
   REGISTRY: ghcr.io
   DOTNET_VERSION: 11.0.x
 
-# A new push replaces the branch's older run. On develop and master, runs wait for each other instead.
+# A new push cancels the branch's older run. On develop and master the running one is finished first,
+# and only the newest of those waiting runs after it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'master' }}

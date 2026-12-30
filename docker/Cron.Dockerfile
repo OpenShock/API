@@ -7,10 +7,9 @@ RUN dotnet restore Cron/Cron.csproj
 
 COPY --link Cron/. Cron/
 
-# After everything that doesn't depend on it, because it changes with every commit. Common is already
-# built, and --no-dependencies keeps the hash from causing it to be built again.
+# Read by the project file. Down here because it changes with every commit.
 ARG GIT_COMMIT_SHA=unknown
-RUN dotnet publish --no-restore --no-dependencies -c Release -p:SourceRevisionId=$GIT_COMMIT_SHA Cron/Cron.csproj -o /app
+RUN dotnet publish --no-restore -c Release Cron/Cron.csproj -o /app
 
 # final is the final runtime stage for running the app
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-alpine3.24 AS final-cron
