@@ -25,10 +25,17 @@ env:
   REGISTRY: ghcr.io
   DOTNET_VERSION: 11.0.x
 
+# A new push replaces the branch's older run. On develop and master, runs wait for each other instead.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'master' }}
+
 jobs:
 
+  # Pull requests only run for forks, other branches already run on push.
   tests:
     name: Tests
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ubuntu-latest
 
     steps:
@@ -38,6 +45,16 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '${{ env.DOTNET_VERSION }}'
+
+      - name: Cache avatar processor build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            AvatarProcessor/target
+          key: avatar-processor-${{ runner.os }}-${{ hashFiles('AvatarProcessor/**') }}
+          restore-keys: avatar-processor-${{ runner.os }}-
 
       # The API build below builds the processor as well (cargo is preinstalled on the runner), and
       # its integration tests upload avatars through it.
@@ -62,10 +79,11 @@ jobs:
           path: artifacts/test-results
           if-no-files-found: warn
 
-  # Each image builds on a runner matching its own architecture (no QEMU) and pushes an untagged
-  # image by digest. `merge` then stitches each image's digests into one multi-arch tag.
+  # Each platform builds on a runner matching its own architecture (no QEMU) and pushes untagged
+  # images by digest. `merge` then stitches each image's digests into one multi-arch tag.
   build:
-    name: Build (${{ matrix.image.name }} / ${{ matrix.platform.name }})
+    name: Build (${{ matrix.platform.name }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     runs-on: ${{ matrix.platform.runner }}
     permissions:
       contents: read
@@ -73,13 +91,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image:
-          - name: api
-            dockerfile: docker/API.Dockerfile
-          - name: live-control-gateway
-            dockerfile: docker/LiveControlGateway.Dockerfile
-          - name: cron
-            dockerfile: docker/Cron.Dockerfile
         platform:
           - name: linux/amd64
             runner: ubuntu-latest
@@ -94,11 +105,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build ${{ matrix.image.name }}
-        uses: ./.github/actions/build-app
+      - name: Build images
+        uses: ./.github/actions/build-images
         with:
-          dockerfile: ${{ matrix.image.dockerfile }}
-          image: ${{ matrix.image.name }}
           platform: ${{ matrix.platform.name }}
           push: ${{ env.PUSH_IMAGE }}
           registry: ${{ env.REGISTRY }}
@@ -108,7 +117,7 @@ jobs:
   # Not a matrix: matrix jobs can't expose a per-entry output, and deploys need every image's digest.
   merge:
     name: Merge images
-    needs: [build]
+    needs: [tests, build]
     runs-on: ubuntu-latest
     if: needs.build.outputs.push-image == 'true'
     permissions:

@@ -7,7 +7,10 @@ RUN dotnet restore LiveControlGateway/LiveControlGateway.csproj
 
 COPY --link LiveControlGateway/. LiveControlGateway/
 
-RUN dotnet publish --no-restore -c Release LiveControlGateway/LiveControlGateway.csproj -o /app
+# After everything that doesn't depend on it, because it changes with every commit. Common is already
+# built, and --no-dependencies keeps the hash from causing it to be built again.
+ARG GIT_COMMIT_SHA=unknown
+RUN dotnet publish --no-restore --no-dependencies -c Release -p:SourceRevisionId=$GIT_COMMIT_SHA LiveControlGateway/LiveControlGateway.csproj -o /app
 
 # final is the final runtime stage for running the app
 FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-alpine3.24 AS final-gateway

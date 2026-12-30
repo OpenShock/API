@@ -1,0 +1,86 @@
+name: build-images
+description: Builds all backend images for a single platform and pushes them by digest. Tags are applied later, to the merged manifests, by `merge-image`.
+inputs:
+  platform:
+    required: true
+    description: Target platform (e.g. `linux/amd64`). Should match the runner's native architecture so no QEMU emulation is needed.
+  push:
+    required: true
+    description: If true, pushes the untagged per-platform images and uploads their digests as an artifact
+  registry:
+    required: true
+    description: Container registry to push the images to
+  registry-username:
+    required: true
+    description: Username to log in to the container registry
+  registry-password:
+    required: true
+    description: Password to log in to the container registry
+
+runs:
+  using: composite
+
+  steps:
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ${{ inputs.registry }}
+        username: ${{ inputs.registry-username }}
+        password: ${{ inputs.registry-password }}
+
+    # Image references must be lowercase, but the owner is `OpenShock`.
+    - name: Resolve image prefix
+      id: prefix
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.registry }}/${{ github.repository_owner }}
+      run: echo "name=${PREFIX,,}" >> "$GITHUB_OUTPUT"
+
+    # Only labels are used here; tags go on the multi-arch manifest in `merge-image`.
+    - name: Extract metadata (labels) for Docker
+      id: meta
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+
+    - name: Build and push Docker images by digest
+      id: build
+      uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+      env:
+        GIT_COMMIT_SHA: ${{ github.sha }}
+        PLATFORM: ${{ inputs.platform }}
+        IMAGE_PREFIX: ${{ steps.prefix.outputs.name }}
+        PUSH: ${{ inputs.push }}
+        GHA_CACHE: 'true'
+      with:
+        source: .
+        files: |
+          docker/bake.hcl
+          cwd://${{ steps.meta.outputs.bake-file-labels }}
+
+    # One directory per image, with the digest as the file name.
+    - name: Export digests
+      id: digests
+      if: inputs.push == 'true'
+      shell: bash
+      env:
+        METADATA: ${{ steps.build.outputs.metadata }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        set -euo pipefail
+        for image in api live-control-gateway cron; do
+          digest=$(jq -er --arg image "$image" '.[$image]["containerimage.digest"]' <<<"$METADATA")
+          mkdir -p "$RUNNER_TEMP/digests/$image"
+          touch "$RUNNER_TEMP/digests/$image/${digest#sha256:}"
+        done
+        echo "artifact-name=digests-${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+
+    - name: Upload digests
+      if: inputs.push == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.digests.outputs.artifact-name }}
+        path: ${{ runner.temp }}/digests/
+        if-no-files-found: error
+        retention-days: 1
