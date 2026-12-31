@@ -76,12 +76,6 @@ public sealed class ControlSender : IControlSender
         return await ControlInternal(controls, sender, controllerUserId, hubClients, publicShareShockers, ControlMetrics.Source.PublicShare);
     }
     
-    private static void Clamp(Control control, SharePermsAndLimits limits)
-    {
-        control.Intensity = ControlLimitUtils.ClampIntensity(control.Intensity, limits.Intensity);
-        control.Duration = ControlLimitUtils.ClampDuration(control.Duration, limits.Duration);
-    }
-
     private async Task<ShockerControlResult> ControlInternal(IReadOnlyList<Control> controls, ControlLogSender sender, Guid? controllerUserId, IHubClients<IUserHub> hubClients, ControlShockerObj[] allowedShockers, string source, ApiTokenControlLimits? tokenLimits = null)
     {
         var shockersById = allowedShockers.ToDictionary(s => s.ShockerId, s => s);
@@ -91,46 +85,37 @@ public sealed class ControlSender : IControlSender
         var messagesByDevice = new Dictionary<Guid, List<ShockerControlCommand>>();
         var logsByOwner = new Dictionary<Guid, List<ControlLog>>();
 
-        foreach (var control in controls.DistinctBy(x => x.Id))
+        foreach (var input in controls.DistinctBy(x => x.Id))
         {
-            if (!shockersById.TryGetValue(control.Id, out var shocker))
+            var shocker = shockersById.GetValueOrDefault(input.Id);
+            var grant = shocker is null ? null : ControlPolicy.GrantFor(shocker);
+            var control = ControlPolicy.Evaluate(grant, tokenLimits, input.Type, input.Intensity, input.Duration);
+            switch (control.Outcome)
             {
-                _metrics.Rejected(source, ControlMetrics.Outcome.ShockerNotFound);
-                return new NotFound<Guid>(control.Id);
+                case ControlOutcome.NotFound:
+                    _metrics.Rejected(source, ControlMetrics.Outcome.ShockerNotFound);
+                    return new NotFound<Guid>(input.Id);
+                case ControlOutcome.Paused:
+                    _metrics.Rejected(source, ControlMetrics.Outcome.ShockerPaused);
+                    return new ShockerPaused(input.Id);
+                case ControlOutcome.NoPermission:
+                    _metrics.Rejected(source, ControlMetrics.Outcome.NoPermission);
+                    return new ShockerNoPermission(input.Id);
+                case ControlOutcome.Allowed:
+                    break;
+                default:
+                    throw new InvalidOperationException();
             }
 
-            if (shocker.Paused)
-            {
-                _metrics.Rejected(source, ControlMetrics.Outcome.ShockerPaused);
-                return new ShockerPaused(control.Id);
-            }
-
-            var permsAndLimits = SharePermsAndLimits.Intersect(shocker.ShockerPermsAndLimits, shocker.PermsAndLimits);
-
-            if (!PermissionUtils.IsAllowed(control.Type, false, permsAndLimits))
-            {
-                _metrics.Rejected(source, ControlMetrics.Outcome.NoPermission);
-                return new ShockerNoPermission(control.Id);
-            }
-
-            // The token may scope intensity/duration into its own range.
-            if (tokenLimits is ApiTokenControlLimits limits)
-            {
-                control.Intensity = limits.ApplyIntensity(control.Intensity);
-                control.Duration = limits.ApplyDuration(control.Duration);
-            }
-
-            Clamp(control, permsAndLimits);
-
-            messagesByDevice.AppendValue(shocker.DeviceId, new ShockerControlCommand
+            messagesByDevice.AppendValue(shocker!.DeviceId, new ShockerControlCommand
             {
                 ShockerId = shocker.ShockerId,
                 RfId = shocker.ShockerRfId,
                 Duration = control.Duration,
                 Intensity = control.Intensity,
-                Type = control.Type,
+                Type = input.Type,
                 Model = shocker.ShockerModel,
-                Exclusive = control.Exclusive
+                Exclusive = input.Exclusive
             });
             logsByOwner.AppendValue(shocker.OwnerId, new ControlLog
             {
@@ -139,7 +124,7 @@ public sealed class ControlSender : IControlSender
                     Id = shocker.ShockerId,
                     Name = shocker.ShockerName
                 },
-                Type = control.Type,
+                Type = input.Type,
                 Intensity = control.Intensity,
                 Duration = control.Duration,
                 ExecutedAt = now
@@ -154,7 +139,7 @@ public sealed class ControlSender : IControlSender
                 Intensity = control.Intensity,
                 MaxIntensity = control.Intensity,
                 Duration = control.Duration,
-                Type = control.Type,
+                Type = input.Type,
                 CustomName = sender.CustomName,
                 CreatedAt = now
             });

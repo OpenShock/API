@@ -82,7 +82,7 @@ public sealed class GrantResolver : IGrantResolver
         {
             Shockers = controllable.ToFrozenDictionary(
                 x => x.ShockerId,
-                x => new ShockerGrant(x.Paused, SharePermsAndLimits.Intersect(x.ShockerPermsAndLimits, x.PermsAndLimits)))
+                ControlPolicy.GrantFor)
         };
     }
 

@@ -57,7 +57,7 @@ public sealed partial class PublicController
 
     private async Task<IActionResult> GetPublicShareResponse(IQueryable<Common.OpenShockDb.PublicShare> query, string? unlockToken, CancellationToken cancellationToken)
     {
-        var publicShare = await query
+        var publicShare = await query.AsNoTracking()
             .Where(x => x.Owner.UserDeactivation == null && (x.ExpiresAt == null || x.ExpiresAt > DateTime.UtcNow))
             .Select(x => new
         {
@@ -86,24 +86,10 @@ public sealed partial class PublicController
             {
                 DeviceId = y.Shocker.Device.Id,
                 DeviceName = y.Shocker.Device.Name,
-                Shocker = new PublicShareShocker
-                {
-                    Id = y.Shocker.Id,
-                    Name = y.Shocker.Name,
-                    Limits = new ShockerLimits
-                    {
-                        Intensity = ControlLimitUtils.MinCap(y.MaxIntensity, y.Shocker.MaxIntensity),
-                        Duration = ControlLimitUtils.MinCap(y.MaxDuration, y.Shocker.MaxDuration)
-                    },
-                    Permissions = new ShockerPermissions
-                    {
-                        Vibrate = y.AllowVibrate && y.Shocker.AllowVibrate,
-                        Sound = y.AllowSound && y.Shocker.AllowSound,
-                        Shock = y.AllowShock && y.Shocker.AllowShock,
-                        Live = y.AllowLiveControl && y.Shocker.AllowLiveControl
-                    },
-                    Paused = PublicShareUtils.GetPausedReason(y.IsPaused, y.Shocker.IsPaused),
-                }
+                y.Shocker.Id,
+                y.Shocker.Name,
+                Access = EffectiveAccess.From(y.Shocker, y),
+                Paused = PublicShareUtils.GetPausedReason(y.IsPaused, y.Shocker.IsPaused)
             })
         }).FirstOrDefaultAsync(cancellationToken);
 
@@ -139,7 +125,14 @@ public sealed partial class PublicController
                     Shockers = []
                 });
 
-            final.Devices.Single(x => x.Id == shocker.DeviceId).Shockers.Add(shocker.Shocker);
+            final.Devices.Single(x => x.Id == shocker.DeviceId).Shockers.Add(new PublicShareShocker
+            {
+                Id = shocker.Id,
+                Name = shocker.Name,
+                Limits = shocker.Access.Limits,
+                Permissions = shocker.Access.Permissions,
+                Paused = shocker.Paused
+            });
         }
 
         return LegacyDataOk(final);
