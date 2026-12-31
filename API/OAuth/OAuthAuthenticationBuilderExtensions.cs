@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authentication.OAuth;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using OpenShock.API.Options.OAuth;
 using OpenShock.Common.Options;
 
@@ -39,7 +41,39 @@ public static class OAuthAuthenticationBuilderExtensions
         if (twitterOptions is not null)
             auth.AddTwitter(OAuthConstants.TwitterScheme, options => ConfigureTwitter(options, twitterOptions));
 
+        var oidc = configuration.GetSection(OidcOAuthOptions.SectionName).Get<OidcOAuthOptions>();
+        if (oidc is not null)
+        {
+            if (!Uri.TryCreate(oidc.Authority, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ||
+                issuer.Query.Length != 0 || issuer.Fragment.Length != 0 || issuer.UserInfo.Length != 0 ||
+                string.IsNullOrWhiteSpace(oidc.ClientId) || string.IsNullOrWhiteSpace(oidc.ClientSecret))
+                throw new InvalidOperationException($"{OidcOAuthOptions.SectionName} requires an HTTPS issuer, ClientId and ClientSecret.");
+
+            auth.AddOpenIdConnect(OAuthConstants.OidcScheme, options => ConfigureOidc(options, oidc));
+        }
+
         return auth;
+    }
+
+    private static void ConfigureOidc(OpenIdConnectOptions options, OidcOAuthOptions config)
+    {
+        DefaultOptions(options, OAuthConstants.OidcScheme);
+        options.Authority = config.Authority;
+        options.ClientId = config.ClientId;
+        options.ClientSecret = config.ClientSecret;
+        options.ResponseType = OpenIdConnectResponseType.Code;
+        options.ResponseMode = OpenIdConnectResponseMode.Query;
+        options.UsePkce = true;
+        options.Scope.Add("email");
+        options.MapInboundClaims = false;
+        options.GetClaimsFromUserInfoEndpoint = true;
+        options.ClaimActions.Clear();
+        options.RemoteSignOutPath = PathString.Empty;
+        options.SignedOutCallbackPath = PathString.Empty;
+        options.AccessDeniedPath = PathString.Empty;
+        options.Events.OnTokenValidated = OidcClaims.TokenValidated;
+        options.Events.OnUserInformationReceived = OidcClaims.UserInformationReceived;
+        options.Events.OnRemoteFailure = RedirectFailedCallback;
     }
 
     private static void ConfigureFlowCookie(
@@ -187,11 +221,15 @@ public static class OAuthAuthenticationBuilderExtensions
             services.GetRequiredService<ILoggerFactory>().CreateLogger("OpenShock.API.OAuth")
                 .LogWarning(context.Failure, "Rejected {Provider} OAuth callback:", provider);
 
-            var frontendOptions = services.GetRequiredService<FrontendOptions>();
-            context.Response.Redirect(new Uri(frontendOptions.BaseUrl, "/oauth/error?error=oauthFlowNotStarted")
-                .ToString());
-            context.HandleResponse();
-            return Task.CompletedTask;
+            return RedirectFailedCallback(context);
         };
+    }
+
+    private static Task RedirectFailedCallback(RemoteFailureContext context)
+    {
+        var frontend = context.HttpContext.RequestServices.GetRequiredService<FrontendOptions>();
+        context.Response.Redirect(new Uri(frontend.BaseUrl, "/oauth/error?error=oauthFlowNotStarted").ToString());
+        context.HandleResponse();
+        return Task.CompletedTask;
     }
 }

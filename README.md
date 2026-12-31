@@ -69,6 +69,26 @@ primary. The read connections (`READCONN`, or `CONN` when it is unset) are opene
 Refer to [StackExchange.Redis Configuration](https://stackexchange.github.io/StackExchange.Redis/Configuration.html)
 documentation page for details about `OPENSHOCK__REDIS__CONN`.
 
+## OpenID Connect
+
+Self-hosted instances can enable one OpenID Connect provider for sign-up, login and account linking.
+Register a confidential web client with the provider. Enable the authorization code flow with PKCE
+(S256), allow the `openid`, `profile` and `email` scopes, and register the exact redirect URI
+`https://api.example.org/oauth/oidc/callback` using your public API hostname.
+
+Set all three variables on the API and restart it. Leave the section unset to disable the provider.
+
+| Variable | Value |
+| --- | --- |
+| `OPENSHOCK__OAUTH2__OIDC__AUTHORITY` | Exact HTTPS issuer from discovery, including any path or trailing slash, e.g. `https://id.example.org/realms/openshock` |
+| `OPENSHOCK__OAUTH2__OIDC__CLIENTID` | Client ID |
+| `OPENSHOCK__OAUTH2__OIDC__CLIENTSECRET` | Client secret |
+
+The API advertises `oidc` in `GET /1`. Accounts are identified by issuer and subject (`sub`).
+Changing the issuer or the subject mapping breaks existing links. Users with an existing account should
+sign in first and link the provider in Settings → Connections. Matching email addresses never link accounts
+automatically. Only a provider-confirmed address (`email_verified: true`) counts as verified.
+
 ## Turnstile
 
 When Turnstile enable is set to `true`, the following environment variable is required:
