@@ -15,30 +15,20 @@ namespace OpenShock.Common.Hubs;
 public sealed class PublicShareHub : Hub<IPublicShareHub>
 {
     private readonly OpenShockContext _db;
-    private readonly IHubContext<UserHub, IUserHub> _userHub;
     private readonly ISessionService _sessionService;
     private readonly IControlSender _controlSender;
     private readonly HubConnectionAuthority _connectionAuthority;
     private readonly IPublicShareAccessService _publicShareAccess;
     private readonly ILogger<PublicShareHub> _logger;
-    /// <summary>
-    /// Permissions of the API token this connection authenticated with, or null for a session
-    /// connection. Derived per access, as SignalR creates a hub instance per invocation.
-    /// </summary>
-    private IReadOnlyList<PermissionType>? TokenPermissions => Context.User?.HasOpenShockApiTokenIdentity() == true
-        ? Context.User.GetApiTokenPermissions()
-        : null;
-
     /// <summary>Query parameter carrying the unlock token of a password-protected share.</summary>
     public const string UnlockTokenQueryName = "unlockToken";
 
-    public PublicShareHub(OpenShockContext db, IHubContext<UserHub, IUserHub> userHub, ISessionService sessionService, IControlSender controlSender,
+    public PublicShareHub(OpenShockContext db, ISessionService sessionService, IControlSender controlSender,
         HubConnectionAuthority connectionAuthority, IPublicShareAccessService publicShareAccess, ILogger<PublicShareHub> logger)
     {
         _connectionAuthority = connectionAuthority;
         _publicShareAccess = publicShareAccess;
         _db = db;
-        _userHub = userHub;
         _sessionService = sessionService;
         _controlSender = controlSender;
         _logger = logger;
@@ -114,36 +104,9 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
             return;
         }
 
-        var additionalItems = new Dictionary<string, object>
-        {
-            [ControlLogAdditionalItem.PublicShareId] = id
-        };
-
-        Context.Items[PublicShareCustomData] = new CustomDataHolder
-        {
-            PublicShareId = id,
-            CustomName = customName,
-            User = user,
-            CachedControlLogSender = user is null
-                ? new ControlLogSender
-                {
-                    Id = Guid.Empty,
-                    Name = "Guest",
-                    Image = UserImageUrls.GuestImageUrl,
-                    ConnectionId = Context.ConnectionId,
-                    CustomName = customName,
-                    AdditionalItems = additionalItems
-                }
-                : new ControlLogSender
-                {
-                    Id = user.Id,
-                    Image = user.Image,
-                    Name = user.Name,
-                    ConnectionId = Context.ConnectionId,
-                    CustomName = null,
-                    AdditionalItems = additionalItems
-                }
-        };
+        Context.Items[PublicShareCustomData] = user is null
+            ? new ControlDisplay("Guest", UserImageUrls.GuestImageUrl, Context.ConnectionId, customName)
+            : new ControlDisplay(user.Name, user.Image, Context.ConnectionId, null);
         // Closed when the share's password is set or changed, the share is deleted or its owner deactivated. Left unvalidated so the
         // first call checks the share again, covering a change made since it was read above.
         _connectionAuthority.AttachPublicShare(Context, id, share.OwnerId, share.PasswordStamp);
@@ -154,15 +117,14 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
 
     public Task Control(IReadOnlyList<Control> shocks)
     {
-        if (!TokenPermissions.IsAllowedAllowOrNull(PermissionType.Shockers_Use)) return Task.CompletedTask;
-        
-        return _controlSender.ControlPublicShare(shocks, CustomData.CachedControlLogSender, CustomData.User?.Id,
-            _userHub.Clients, CustomData.PublicShareId, Context.ConnectionAborted);
+        var actor = ControlActor.FromConnection(HubConnectionAuthority.Get(Context));
+        if (actor?.PublicShareId is null || Context.Items[PublicShareCustomData] is not ControlDisplay display)
+            return Task.CompletedTask;
+        return _controlSender.ExecuteAsync(actor, shocks, display, Context.ConnectionAborted);
     }
 
     public static string GroupName(Guid publicShareId) => $"share-link-{publicShareId}";
 
-    private CustomDataHolder CustomData => (CustomDataHolder)Context.Items[PublicShareCustomData]!;
     private const string PublicShareCustomData = "ShareLinkCustomData";
 
     private async Task<BasicUserInfo?> SessionAuth(string sessionToken)
@@ -178,14 +140,6 @@ public sealed class PublicShareHub : Hub<IPublicShareHub>
         }).FirstAsync(user => user.Id == session.UserId);
     }
 
-    private sealed class CustomDataHolder
-    {
-        public required Guid PublicShareId { get; init; }
-        public required BasicUserInfo? User { get; init; }
-        public required string? CustomName { get; init; }
-        public required ControlLogSender CachedControlLogSender { get; init; }
-    }
-    
     public enum AuthType
     {
         Authenticated,
