@@ -69,7 +69,7 @@ public sealed partial class SharesController
         if (savedRows <= 1) throw new Exception("Error while linking share code to your account");
         await tx.CommitAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDevice(shareCode.OwnerId, shareCode.DeviceId, DeviceUpdateType.ShockerUpdated, CurrentUser.Id);
+        await deviceUpdateService.UserShareChanged(shareCode.OwnerId, shareCode.DeviceId, CurrentUser.Id);
 
         return LegacyEmptyOk("Successfully linked share code");
     }

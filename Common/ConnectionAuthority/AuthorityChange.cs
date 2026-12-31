@@ -25,6 +25,8 @@ public closed record AuthorityChange
 
     public static AuthorityChange ApiToken(Guid tokenId) => new ApiTokenChanged(tokenId);
     public static AuthorityChange Device(Guid deviceId) => new DeviceChanged(deviceId);
+    public static AuthorityChange UserShare(Guid deviceId, Guid recipientId) =>
+        new DeviceChanged(deviceId) { RecipientId = recipientId };
     public static AuthorityChange PublicShare(Guid publicShareId) => new PublicShareChanged(publicShareId);
 }
 
@@ -47,7 +49,11 @@ public sealed record ApiTokenChanged([property: Key(0)] Guid TokenId) : Authorit
 
 /// <summary>A hub was deleted or got a new token, or its shockers or the shares on them changed.</summary>
 [MessagePackObject]
-public sealed record DeviceChanged([property: Key(0)] Guid DeviceId) : AuthorityChange;
+public sealed record DeviceChanged([property: Key(0)] Guid DeviceId) : AuthorityChange
+{
+    // Older readers ignore the extra key and safely refresh the whole device.
+    [Key(1)] public Guid? RecipientId { get; init; }
+}
 
 /// <summary>A public share was edited or deleted, or its password was set or changed.</summary>
 [MessagePackObject]

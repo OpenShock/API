@@ -138,7 +138,7 @@ public sealed partial class ShockerController
         _db.ShockerShareCodes.Add(newCode);
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated);
+        await deviceUpdateService.NotifyOwner(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated);
 
         return LegacyDataOk(newCode.Id);
     }
@@ -172,7 +172,7 @@ public sealed partial class ShockerController
         var device = await _db.Shockers.Where(x => x.Id == shockerId)
             .Select(x => new { x.DeviceId, x.Device.OwnerId }).SingleAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDevice(device.OwnerId, device.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        await deviceUpdateService.UserShareChanged(device.OwnerId, device.DeviceId, sharedWithUserId);
 
         return Ok();
     }
@@ -218,7 +218,7 @@ public sealed partial class ShockerController
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDevice(affected.Owner, affected.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        await deviceUpdateService.UserShareChanged(affected.Owner, affected.DeviceId, sharedWithUserId);
 
         return Ok();
     }
@@ -257,7 +257,7 @@ public sealed partial class ShockerController
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDevice(affected.Owner, affected.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        await deviceUpdateService.UserShareChanged(affected.Owner, affected.DeviceId, sharedWithUserId);
 
         return LegacyDataOk(body.Pause);
     }

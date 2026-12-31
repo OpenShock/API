@@ -36,7 +36,7 @@ public sealed partial class UserSharesController
         var deletedRecords = await _db.SaveChangesAsync(cancellationToken);
 
         var updateTasks = affected.DistinctBy(x => x.DeviceId).Select(x =>
-            deviceUpdateService.UpdateDevice(x.OwnerId, x.DeviceId, DeviceUpdateType.ShockerUpdated, userId));
+            deviceUpdateService.UserShareChanged(x.OwnerId, x.DeviceId, userId));
         await Task.WhenAll(updateTasks);
         
         return Ok(new RemoveUserSharesResponse { AffectedRecords = deletedRecords });

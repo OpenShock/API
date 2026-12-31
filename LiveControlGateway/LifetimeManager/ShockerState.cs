@@ -1,70 +1,62 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using OpenShock.Common.ConnectionAuthority;
 using OpenShock.Common.Models;
 using OpenShock.Common.OpenShockDb;
-using OpenShock.Internal.Common.Constants;
 
 namespace OpenShock.LiveControlGateway.LifetimeManager;
 
 /// <summary>
 /// Represents the state of a single shocker within a device lifetime
 /// </summary>
-public sealed class ShockerState
+public sealed record ShockerConfiguration(Guid Id, Guid OwnerId, string Name, ushort RfId, ShockerModelType Model)
 {
-    // Backend Configuration Variables
-    
-    /// <summary>
-    /// Shocker Id
-    /// </summary>
-    public required Guid Id { get; init; }
-    
-    /// <summary>
-    /// User owning the shocker
-    /// </summary>
-    public required Guid OwnerId { get; init; }
-
-    /// <summary>
-    /// Name of the shocker
-    /// </summary>
-    public required string Name { get; init; }
-
-    /// <summary>
-    /// RfId of the shocker
-    /// </summary>
-    public required ushort RfId { get; init; }
-    
-    /// <summary>
-    /// Model type of the shocker
-    /// </summary>
-    public required ShockerModelType Model { get; init; }
-    
-    // Last state
-
-    /// <summary>
-    /// Last live control frame received for the shocker. Replaced as a whole on every frame, so a reader always
-    /// sees one frame's type, intensity, controller and expiry together, never a mix of two frames.
-    /// </summary>
-    public LiveFrame? LastFrame { get; set; }
-
-    /// <summary>
-    /// The live control burst running as of the previous tick
-    /// </summary>
-    public LiveBurst? Burst { get; set; }
-    
-    /// <summary>
-    /// When an exclusive command is sent to the shocker, this is the time it will be exclusive until so we dont allow other live commands
-    /// </summary>
-    public DateTimeOffset ExclusiveUntil = DateTimeOffset.MinValue;
+    public bool HasSameRoute(ShockerConfiguration other) =>
+        Id == other.Id && OwnerId == other.OwnerId && RfId == other.RfId && Model == other.Model;
 }
 
-/// <summary>
-/// A live control frame as received from a client
-/// </summary>
-/// <param name="Type">Control type</param>
-/// <param name="Intensity">Intensity, already clamped to the controller's permissions</param>
-/// <param name="Controller">User who sent the frame</param>
-/// <param name="ActiveUntil">Until when the frame keeps the shocker going, determined by client TPS interval + receive time</param>
-public sealed record LiveFrame(
-    ControlType Type,
-    [property: Range(HardLimits.MinControlIntensity, HardLimits.MaxControlIntensity)] byte Intensity,
-    ControlLogSender Controller,
-    DateTimeOffset ActiveUntil);
+public sealed record ShockerState(ShockerConfiguration Configuration, ShockerRuntimeState Runtime)
+{
+    public static ShockerState Reconcile(ShockerConfiguration config, ShockerState? previous) =>
+        new(config, previous is not null && config.HasSameRoute(previous.Configuration)
+            ? previous.Runtime : new ShockerRuntimeState());
+}
+
+public sealed class ShockerRuntimeState
+{
+    private LiveFrame? _lastFrame;
+    private long _exclusiveUntilTicks;
+    public DateTimeOffset ExclusiveUntil => new(Volatile.Read(ref _exclusiveUntilTicks), TimeSpan.Zero);
+    public LiveBurst? Burst { get; set; }
+
+    public void SetFrame(LiveFrame? frame) => Volatile.Write(ref _lastFrame, frame);
+
+    public void ApplyCommand(ControlType type, bool exclusive, ushort duration, DateTimeOffset now)
+    {
+        var until = exclusive && type != ControlType.Stop ? now.AddMilliseconds(duration).UtcTicks : 0;
+        Volatile.Write(ref _exclusiveUntilTicks, until);
+        if (type == ControlType.Stop || exclusive) SetFrame(null);
+    }
+
+    public LiveFrame? ReadFrame(Guid id, DateTimeOffset now)
+    {
+        var frame = Volatile.Read(ref _lastFrame);
+        if (frame is null) return null;
+        if (frame.ActiveUntil >= now && frame.StillAllowed(id, now)) return frame;
+        // A new frame may have arrived during the check.
+        Interlocked.CompareExchange(ref _lastFrame, null, frame);
+        return null;
+    }
+}
+
+// A tick can repeat only while the original effective access is still valid.
+// A routine refresh with the same values leaves the frame intact.
+public sealed record LiveFrame(ControlType Type, byte Intensity, ControlLogSender Controller,
+    DateTimeOffset ActiveUntil, ConnectionHandle Authority, ShockerGrant Access, ApiTokenControlLimits? TokenLimits)
+{
+    public bool StillAllowed(Guid id, DateTimeOffset now)
+    {
+        var current = Authority.Grant;
+        return current is not null && !current.IsExpired(now.UtcDateTime) &&
+               current.Token is not { Paused: true } && current.Token?.Limits == TokenLimits &&
+               current.Shockers.GetValueOrDefault(id) == Access;
+    }
+}

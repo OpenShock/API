@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\LiveControlGateway\LiveControlGateway.csproj" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+</Project>

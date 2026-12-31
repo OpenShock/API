@@ -45,7 +45,7 @@ public sealed partial class ShockerController
         _db.Shockers.Remove(affected);
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, affected.DeviceId, DeviceUpdateType.ShockerUpdated);
+        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, affected.DeviceId, DeviceChange.ShockerMapping);
 
         return LegacyEmptyOk("Shocker removed successfully");
     }

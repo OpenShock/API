@@ -484,7 +484,7 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         var permCheck = CheckFramePermissions(grant, frame.Shocker, frame.Type);
         await (permCheck switch
         {
-            SharePermsAndLimits perms => ForwardFrame(frame, perms, grant.Token?.Limits),
+            SharePermsAndLimits perms => ForwardFrame(frame, grant.Shockers[frame.Shocker], grant.Token?.Limits),
             Results.NotFound => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerNotFound, LiveResponseType.ShockerNotFound),
             NoPermission => RejectFrame(frame, GatewayMetrics.FrameOutcome.NoPermission, LiveResponseType.ShockerMissingPermission),
             ShockerPaused => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerPaused, LiveResponseType.ShockerPaused)
@@ -500,13 +500,15 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         });
     }
 
-    private async Task ForwardFrame(ClientLiveFrame frame, SharePermsAndLimits perms, ApiTokenControlLimits? tokenLimits)
+    private async Task ForwardFrame(ClientLiveFrame frame, ShockerGrant access, ApiTokenControlLimits? tokenLimits)
     {
         // Apply the token's intensity scoping first (if any), then clamp to the shocker and share limits.
         var scopedIntensity = tokenLimits?.ApplyIntensity(frame.Intensity) ?? frame.Intensity;
-        var intensity = ControlLimitUtils.ClampIntensity(scopedIntensity, perms.Intensity);
+        var intensity = ControlLimitUtils.ClampIntensity(scopedIntensity, access.PermsAndLimits.Intensity);
 
-        var result = HubLifetime.ReceiveFrame(frame.Shocker, _logSender, frame.Type, intensity, _tps);
+        var until = DateTimeOffset.UtcNow.AddMilliseconds(Math.Max(1000.0 / _tps * 2.5, 250.0));
+        var result = HubLifetime.ReceiveFrame(frame.Shocker,
+            new LiveFrame(frame.Type, intensity, _logSender, until, Authority, access, tokenLimits));
 
         switch (result)
         {

@@ -18,7 +18,7 @@ public sealed class UserSharesTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    public async Task BulkUpdate_SavesTheShare_AndAnnouncesTheHub()
+    public async Task BulkUpdate_SavesTheShare_AndAnnouncesTheRecipient()
     {
         var owner = await CreateUser("bulkshowner");
         var recipient = await CreateUser("bulkshrecip");
@@ -43,7 +43,7 @@ public sealed class UserSharesTests
         }
 
         // Open live control connections only learn of the change through this announcement.
-        var announced = await ListenForAuthorityChange(AuthorityChange.Device(deviceId));
+        var announced = await ListenForAuthorityChange(AuthorityChange.UserShare(deviceId, recipient.Id));
 
         using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
         var response = await ownerClient.PatchAsync($"/2/shares/user/{recipient.Id}/shockers", TestHelper.JsonContent(new

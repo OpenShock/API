@@ -64,7 +64,7 @@ public sealed partial class UserSharesController
 
         var uniqueHubIds = affected.Select(x => x.DeviceId).Distinct();
         var updateTasks = uniqueHubIds.Select(device =>
-            deviceUpdateService.UpdateDevice(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated, userId));
+            deviceUpdateService.UserShareChanged(CurrentUser.Id, device, userId));
         await Task.WhenAll(updateTasks);
 
         return Ok();
