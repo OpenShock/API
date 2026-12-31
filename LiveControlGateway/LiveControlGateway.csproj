@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
     <ProjectReference Include="..\Common\Common.csproj" />
   </ItemGroup>
 

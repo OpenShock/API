@@ -18,8 +18,6 @@ using OpenShock.Internal.Common.Extensions;
 using OpenShock.Internal.Common.Utils;
 using OpenShock.LiveControlGateway.Controllers;
 using OpenShock.LiveControlGateway.Metrics;
-using OpenShock.LiveControlGateway.Mappers;
-using OpenShock.Serialization.Gateway;
 using Redis.OM.Contracts;
 using StackExchange.Redis;
 
@@ -391,7 +389,7 @@ public sealed class HubLifetime : IAsyncDisposable
     private async Task Update()
     {
         var now = DateTimeOffset.UtcNow;
-        List<ShockerCommand> commandList = [with(capacity: _shockerStates.Count)];
+        List<HubCommand> commandList = [with(capacity: _shockerStates.Count)];
         List<(ShockerState State, LiveFrame Frame)> emittingFrames = [with(capacity: _shockerStates.Count)];
 
         foreach (var state in _shockerStates.Values)
@@ -406,14 +404,8 @@ public sealed class HubLifetime : IAsyncDisposable
 
             emittingFrames.Add((state, frame));
 
-            commandList.Add(new ShockerCommand
-            {
-                Model = FbsMapper.ToFbsModelType(state.Configuration.Model),
-                Id = state.Configuration.RfId,
-                Type = FbsMapper.ToFbsCommandType(frame.Type),
-                Intensity = frame.Intensity,
-                Duration = _commandDuration,
-            });
+            commandList.Add(new HubCommand(state.Configuration.Model, state.Configuration.RfId,
+                frame.Type, frame.Intensity, _commandDuration));
         }
 
         if (commandList.Count == 0) return;
@@ -498,14 +490,14 @@ public sealed class HubLifetime : IAsyncDisposable
     /// <returns></returns>
     public ValueTask Control(IReadOnlyList<ShockerControlCommand> commands)
     {
-        List<ShockerCommand> shocksTransformed = [with(capacity: commands.Count)];
+        List<HubCommand> shocksTransformed = [with(capacity: commands.Count)];
 
         foreach (var command in commands)
         {
             if (!_shockerStates.TryGetValue(command.ShockerId, out var state)) continue;
 
             state.Runtime.ApplyCommand(command.Type, command.Exclusive, command.Duration, DateTimeOffset.UtcNow);
-            shocksTransformed.Add(FbsMapper.ToFbsShockerCommand(command));
+            shocksTransformed.Add(new HubCommand(command.Model, command.RfId, command.Type, command.Intensity, command.Duration));
         }
 
         return HubController.Control(shocksTransformed);

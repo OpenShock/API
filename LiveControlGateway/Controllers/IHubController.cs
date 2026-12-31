@@ -1,12 +1,12 @@
 ﻿using OpenShock.Common.Models;
 using OpenShock.Common.Services.Geo;
-using OpenShock.Serialization.Gateway;
+using OpenShock.Common.OpenShockDb;
 
 namespace OpenShock.LiveControlGateway.Controllers;
 
-/// <summary>
-/// 
-/// </summary>
+public readonly record struct HubCommand(ShockerModelType Model, ushort RfId, ControlType Type,
+    byte Intensity, ushort Duration);
+
 public interface IHubController : IAsyncDisposable
 {
     /// <summary>
@@ -25,14 +25,14 @@ public interface IHubController : IAsyncDisposable
     /// </summary>
     /// <param name="controlCommands"></param>
     /// <returns></returns>
-    public ValueTask Control(IList<ShockerCommand> controlCommands);
+    public ValueTask Control(List<HubCommand> controlCommands);
 
     /// <summary>
     /// Control shockers and wait until the commands have been written to the hub's websocket
     /// </summary>
     /// <param name="controlCommands"></param>
     /// <returns>Whether the commands were written, false if the connection closed or failed first</returns>
-    public Task<bool> SendControl(IList<ShockerCommand> controlCommands);
+    public Task<bool> SendControl(List<HubCommand> controlCommands);
 
     /// <summary>
     /// Turn the captive portal on or off
