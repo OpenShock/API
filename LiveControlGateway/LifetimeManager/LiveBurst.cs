@@ -56,18 +56,20 @@ public sealed class LiveBurst
     {
         List<(ControlLogSender, List<LiveControlActivity>)> announcements = [];
 
+        // Each burst is read once, removing a shocker can end it while this runs
         var byController = shockers
+            .Select(x => (Shocker: x, x.Burst))
             .Where(x => x.Burst?.IsAnnounceable(now) == true)
-            .GroupBy(x => x.Burst!.Controller.Id);
+            .Select(x => (x.Shocker, Burst: x.Burst!))
+            .GroupBy(x => x.Burst.Controller.Id);
 
         foreach (var group in byController)
         {
-            if (!group.Any(x => x.Burst!.IsAnnounceDue(now))) continue;
+            if (!group.Any(x => x.Burst.IsAnnounceDue(now))) continue;
 
             List<LiveControlActivity> activities = [];
-            foreach (var shocker in group)
+            foreach (var (shocker, burst) in group)
             {
-                var burst = shocker.Burst!;
                 burst._announcedAt = now;
                 activities.Add(new LiveControlActivity
                 {
@@ -78,7 +80,7 @@ public sealed class LiveBurst
                 });
             }
 
-            announcements.Add((group.First().Burst!.Controller, activities));
+            announcements.Add((group.First().Burst.Controller, activities));
         }
 
         return announcements;
