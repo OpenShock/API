@@ -10,6 +10,13 @@ public interface IUserHub
     Task Welcome(string connectionId);
     Task DeviceStatus(IList<DeviceOnlineState> deviceOnlineStates);
     Task Log(ControlLogSender sender, IEnumerable<ControlLog> logs);
+
+    /// <summary>
+    /// Sent to the owner about once a second while somebody live controls their shockers. There is no end message,
+    /// a burst is over once its <see cref="Log"/> arrives or no update came for a few seconds.
+    /// </summary>
+    Task LiveControlActive(ControlLogSender sender, IEnumerable<LiveControlActivity> shockers);
+
     Task DeviceUpdate(Guid deviceId, DeviceUpdateType type);
     
     // OTA

@@ -4,6 +4,7 @@
   <Project Path="Common\Common.csproj" Type="Classic C#" />
   <Project Path="Common.Tests\Common.Tests.csproj" Type="Classic C#" />
   <Project Path="LiveControlGateway\LiveControlGateway.csproj" Type="Classic C#" />
+  <Project Path="LiveControlGateway.Tests\LiveControlGateway.Tests.csproj" Type="Classic C#" />
   <Project Path="Cron\Cron.csproj" Type="Classic C#" />
   <Project Path="Cron.Tests\Cron.Tests.csproj" Type="Classic C#" />
   <Project Path="Cron.IntegrationTests\Cron.IntegrationTests.csproj" Type="Classic C#" />
