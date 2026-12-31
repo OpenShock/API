@@ -1,8 +1,7 @@
 ﻿using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Requests;
-using OpenShock.API.Services.DeviceUpdate;
+using OpenShock.API.Services;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
@@ -19,7 +18,7 @@ public sealed partial class UserSharesController
     /// </summary>
     /// <param name="userId"></param>
     /// <param name="body"></param>
-    /// <param name="deviceUpdateService"></param>
+    /// <param name="shares"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully updated share code</response>
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
@@ -33,40 +32,11 @@ public sealed partial class UserSharesController
     public async Task<IActionResult> BulkUserShareShockersUpdate(
         [FromRoute] Guid userId,
         [FromBody] BulkUserShareShockersUpdateRequest body,
-        [FromServices] IDeviceUpdateService deviceUpdateService,
+        [FromServices] UserShareService shares,
         CancellationToken cancellationToken)
     {
-        var affected = await _db.UserShares.Where(x =>
-                body.Shockers.Contains(x.ShockerId) && x.SharedWithUserId == userId &&
-                x.Shocker.Device.OwnerId == CurrentUser.Id).Select(x =>
-                new { Share = x, x.Shocker.DeviceId, Owner = x.Shocker.Device.OwnerId })
-            .ToArrayAsync(cancellationToken);
-
-        var missingShockers = body.Shockers.Except(affected.Select(x => x.Share.ShockerId)).ToArray();
-        if (missingShockers.Length > 0)
-        {
+        if (!await shares.Update(CurrentUser.Id, userId, body.Shockers, body, cancellationToken))
             return Problem(ShockerError.ShockerNotFound);
-        }
-
-        foreach (var share in affected)
-        {
-            share.Share.AllowShock = body.Permissions.Shock;
-            share.Share.AllowVibrate = body.Permissions.Vibrate;
-            share.Share.AllowSound = body.Permissions.Sound;
-            share.Share.AllowLiveControl = body.Permissions.Live;
-            share.Share.MaxIntensity = body.Limits.Intensity;
-            share.Share.MaxDuration = body.Limits.Duration;
-
-            _db.UserShares.Update(share.Share);
-        }
-
-        await _db.SaveChangesAsync(cancellationToken);
-
-        var uniqueHubIds = affected.Select(x => x.DeviceId).Distinct();
-        var updateTasks = uniqueHubIds.Select(device =>
-            deviceUpdateService.UserShareChanged(CurrentUser.Id, device, userId));
-        await Task.WhenAll(updateTasks);
-
         return Ok();
     }
 }
