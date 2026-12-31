@@ -18,7 +18,7 @@ RUN dotnet restore API/API.csproj
 
 COPY --link API/. API/
 
-# Read by the project file. Down here because it changes with every commit.
+# Read by Directory.Build.props. Down here because it changes with every commit.
 ARG GIT_COMMIT_SHA=unknown
 # The avatar processor comes from its own stage above, this one has no cargo
 RUN dotnet publish --no-restore -c Release -p:SkipAvatarProcessorBuild=true API/API.csproj -o /app

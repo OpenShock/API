@@ -31,11 +31,6 @@
   </ItemGroup>
 
   <!-- Git stuff -->
-  <PropertyGroup Condition="'$(GIT_COMMIT_SHA)' != ''">
-    <!-- From the environment, for the container image, which is built without .git. Not passed as
-         -p:SourceRevisionId, because that would also apply to Common and compile it again. -->
-    <SourceRevisionId>$(GIT_COMMIT_SHA)</SourceRevisionId>
-  </PropertyGroup>
   <Target Name="SetHash" AfterTargets="InitializeSourceControlInformation">
     <ItemGroup>
       <AssemblyAttribute Include="OpenShock.Internal.Common.Utils.GitHashAttribute">

@@ -55,4 +55,10 @@
     <!-- Disable Prefer framework type warning -->
     <NoWarn>$(NoWarn);IDE0049</NoWarn>
   </PropertyGroup>
+
+  <!-- From the environment, for the container images, which are built without .git.
+       Not for Common, which would be compiled again for every commit. -->
+  <PropertyGroup Condition="'$(GIT_COMMIT_SHA)' != '' And '$(MSBuildProjectName)' != 'Common'">
+    <SourceRevisionId>$(GIT_COMMIT_SHA)</SourceRevisionId>
+  </PropertyGroup>
 </Project>
