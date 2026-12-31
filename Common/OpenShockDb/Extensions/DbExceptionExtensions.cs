@@ -15,4 +15,17 @@ public static class DbExceptionExtensions
     /// </summary>
     public static bool IsUniqueViolation(this PostgresException exception)
         => exception.SqlState == PostgresErrorCodes.UniqueViolation;
+
+    /// <summary>
+    /// Whether saving failed because jsonb can't store a value that is valid JSON, like an escaped null character,
+    /// a lone surrogate or a number out of range.
+    /// </summary>
+    public static bool IsInvalidJsonb(this DbUpdateException exception)
+        => exception.InnerException is PostgresException postgresException && postgresException.IsInvalidJsonb();
+
+    /// <inheritdoc cref="IsInvalidJsonb(DbUpdateException)"/>
+    public static bool IsInvalidJsonb(this PostgresException exception)
+        => exception.SqlState is PostgresErrorCodes.UntranslatableCharacter
+            or PostgresErrorCodes.InvalidTextRepresentation
+            or PostgresErrorCodes.NumericValueOutOfRange;
 }

@@ -125,6 +125,26 @@ public sealed class DashboardsTests
     }
 
     [Test]
+    [Arguments("""{"a":"\u0000"}""")]
+    [Arguments("""{"a":"\ud800"}""")]
+    [Arguments("""{"a":1e200000}""")]
+    public async Task LayoutNotStorableAsJsonb_Returns400AndKeepsDashboard(string layout)
+    {
+        var user = await CreateUser("dashjsonb");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, user.SessionToken);
+        var id = await CreateDashboard(client, "Keep");
+
+        await AssertProblem(await client.PostAsync("/1/dashboards", TestHelper.JsonContent(new { name = "Bad", layout })),
+            HttpStatusCode.BadRequest, "Dashboard.LayoutInvalid");
+        await AssertProblem(await client.PutAsync($"/1/dashboards/{id}", TestHelper.JsonContent(new { name = "Changed", layout })),
+            HttpStatusCode.BadRequest, "Dashboard.LayoutInvalid");
+
+        await using var scope = WebApplicationFactory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
+        await Assert.That((await db.Dashboards.SingleAsync(x => x.UserId == user.Id)).Name).IsEqualTo("Keep");
+    }
+
+    [Test]
     public async Task Create_LayoutTooLong_Returns400()
     {
         var user = await CreateUser("dashlong");

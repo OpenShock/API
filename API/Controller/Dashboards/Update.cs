@@ -1,10 +1,12 @@
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Errors;
+using OpenShock.Common.OpenShockDb;
 using OpenShock.Internal.Common.Problems;
 
 namespace OpenShock.API.Controller.Dashboards;
@@ -15,7 +17,7 @@ public sealed partial class DashboardsController
     /// Replace the name and layout of one of the current user's dashboards
     /// </summary>
     /// <response code="200">The updated dashboard</response>
-    /// <response code="400">The layout is not a JSON object</response>
+    /// <response code="400">The layout is not a JSON object, or contains values that can't be stored</response>
     /// <response code="404">Dashboard not found or does not belong to you</response>
     [HttpPut("{dashboardId}")]
     [ApiVersion(1)]
@@ -27,12 +29,20 @@ public sealed partial class DashboardsController
     {
         if (!IsJsonObject(body.Layout)) return Problem(DashboardError.LayoutInvalid);
 
-        var updated = await _db.Dashboards
-            .Where(x => x.Id == dashboardId && x.UserId == CurrentUser.Id)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(x => x.Name, body.Name.Trim())
-                .SetProperty(x => x.Layout, body.Layout)
-                .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), cancellationToken);
+        int updated;
+        try
+        {
+            updated = await _db.Dashboards
+                .Where(x => x.Id == dashboardId && x.UserId == CurrentUser.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(x => x.Name, body.Name.Trim())
+                    .SetProperty(x => x.Layout, body.Layout)
+                    .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), cancellationToken);
+        }
+        catch (PostgresException e) when (e.IsInvalidJsonb())
+        {
+            return Problem(DashboardError.LayoutInvalid);
+        }
         if (updated == 0) return Problem(DashboardError.DashboardNotFound);
 
         // Read back so the response carries the stored (jsonb-normalized) layout

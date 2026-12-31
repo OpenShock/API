@@ -17,7 +17,7 @@ public sealed partial class DashboardsController
     /// Create a dashboard
     /// </summary>
     /// <response code="201">The created dashboard</response>
-    /// <response code="400">The layout is not a JSON object</response>
+    /// <response code="400">The layout is not a JSON object, or contains values that can't be stored</response>
     /// <response code="409">You have reached the maximum number of dashboards</response>
     [HttpPost]
     [ApiVersion(1)]
@@ -46,7 +46,14 @@ public sealed partial class DashboardsController
             Layout = body.Layout
         };
         _db.Dashboards.Add(dashboard);
-        await _db.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException e) when (e.IsInvalidJsonb())
+        {
+            return Problem(DashboardError.LayoutInvalid);
+        }
         await tx.CommitAsync(cancellationToken);
 
         // Read back so the response carries the stored (jsonb-normalized) layout and the database timestamps
