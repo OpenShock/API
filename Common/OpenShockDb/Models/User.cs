@@ -60,5 +60,6 @@ public sealed class User
     public ICollection<UserPasswordReset> PasswordResets { get; } = [];
     public ICollection<UserAuditLog> AuditLogs { get; } = [];
     public ICollection<UserAuditLog> ActorAuditLogs { get; } = [];
+    public ICollection<Dashboard> Dashboards { get; } = [];
     public AutomationToken? CreatedByAutomationToken { get; init; }
 }

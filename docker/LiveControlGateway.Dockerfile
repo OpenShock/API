@@ -7,6 +7,8 @@ RUN dotnet restore LiveControlGateway/LiveControlGateway.csproj
 
 COPY --link LiveControlGateway/. LiveControlGateway/
 
+# Read by Directory.Build.props. Down here because it changes with every commit.
+ARG GIT_COMMIT_SHA=unknown
 RUN dotnet publish --no-restore -c Release LiveControlGateway/LiveControlGateway.csproj -o /app
 
 # final is the final runtime stage for running the app

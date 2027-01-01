@@ -54,7 +54,7 @@
   </ItemGroup>
 
   <!-- Capture git commit only if we're in a git repo; pipe output back to MSBuild -->
-  <Target Name="SetSourceRevisionId" BeforeTargets="InitializeSourceControlInformation">
+  <Target Name="SetSourceRevisionId" BeforeTargets="InitializeSourceControlInformation" Condition="'$(SourceRevisionId)' == '' And Exists('$(MSBuildThisFileDirectory)../.git')">
     <Exec Command="git rev-parse HEAD" IgnoreExitCode="False">
       <Output PropertyName="SourceRevisionId" TaskParameter="ConsoleOutput" />
     </Exec>

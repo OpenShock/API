@@ -427,6 +427,13 @@ public sealed class HubLifetime : IAsyncDisposable
 
             burst.AddTick(frame.Intensity, tickMs);
         }
+
+        // Tell the owner who is in control right now, without holding up the tick
+        var owner = emittingFrames[0].State.Configuration.OwnerId.ToString();
+        foreach (var (controller, shockers) in LiveBurst.TakeDueAnnouncements(emittingFrames.Select(x => x.State), now.UtcDateTime))
+        {
+            _ = OsTask.Run(() => _userHub.Clients.User(owner).LiveControlActive(controller, shockers));
+        }
     }
 
     private void EndBurst(ShockerState state)

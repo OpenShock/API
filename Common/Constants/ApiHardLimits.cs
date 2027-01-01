@@ -57,6 +57,10 @@ public static class ApiHardLimits
     /// <summary>The same for an animated avatar, which is far larger per pixel.</summary>
     public const int AvatarAnimatedSize = 256;
 
+    public const int MaxDashboardsPerUser = 25;
+    public const int DashboardNameMaxLength = 64;
+    public const int DashboardLayoutMaxLength = 65536;
+
     public const int MaxTurnstileResponseTokenLength = 2048; // https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
 
     // Don't allow any firmware prior to 2024.

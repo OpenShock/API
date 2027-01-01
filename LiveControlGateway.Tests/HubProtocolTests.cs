@@ -76,6 +76,7 @@ public sealed class HubProtocolTests
         public Task<IReadOnlyCollection<OtaItem>> GetUpdates(Guid hub, CancellationToken ct) => throw new NotSupportedException();
         public Task OtaInstallFailed(Guid hub, int id, bool fatal, string message) => throw new NotSupportedException();
         public Task OtaInstallSucceeded(Guid hub, int id) => throw new NotSupportedException();
+        public Task LiveControlActive(ControlLogSender sender, IEnumerable<LiveControlActivity> shockers) => throw new NotSupportedException();
         public Task Welcome(string connectionId) => throw new NotSupportedException();
         public Task DeviceStatus(IList<DeviceOnlineState> states) => throw new NotSupportedException();
         public Task Log(ControlLogSender sender, IEnumerable<ControlLog> logs) => throw new NotSupportedException();
