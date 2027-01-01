@@ -22,18 +22,13 @@ public class LiveBurstTests
 
     private static ShockerState Shocker(ControlLogSender? controller, ControlType type = ControlType.Vibrate, DateTime? startedAt = null)
     {
-        var state = new ShockerState
-        {
-            Id = Guid.CreateVersion7(),
-            OwnerId = Guid.CreateVersion7(),
-            Name = "Shocker",
-            RfId = 1,
-            Model = ShockerModelType.CaiXianlin
-        };
+        var state = new ShockerState(
+            new ShockerConfiguration(Guid.CreateVersion7(), Guid.CreateVersion7(), "Shocker", 1, ShockerModelType.CaiXianlin),
+            new ShockerRuntimeState());
         if (controller is not null)
         {
-            state.Burst = new LiveBurst(type, controller, startedAt ?? Start);
-            state.Burst.AddTick(20, 100);
+            state.Runtime.Burst = new LiveBurst(type, controller, startedAt ?? Start);
+            state.Runtime.Burst.AddTick(20, 100);
         }
         return state;
     }
@@ -60,13 +55,13 @@ public class LiveBurstTests
         await Assert.That(LiveBurst.TakeDueAnnouncements([shocker], At(300))).Count().IsEqualTo(1);
         await Assert.That(LiveBurst.TakeDueAnnouncements([shocker], At(1200))).IsEmpty();
 
-        shocker.Burst!.AddTick(70, 100);
+        shocker.Runtime.Burst!.AddTick(70, 100);
         var due = LiveBurst.TakeDueAnnouncements([shocker], At(1300));
 
         await Assert.That(due).Count().IsEqualTo(1);
         await Assert.That(due[0].Shockers[0].Intensity).IsEqualTo((byte)70);
         // Clients match the end of a burst by this
-        await Assert.That(due[0].Shockers[0].StartedAt).IsEqualTo(shocker.Burst.ToLog(shocker).CreatedAt);
+        await Assert.That(due[0].Shockers[0].StartedAt).IsEqualTo(shocker.Runtime.Burst.ToLog(shocker.Configuration).CreatedAt);
     }
 
     [Test]

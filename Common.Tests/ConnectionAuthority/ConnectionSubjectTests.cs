@@ -6,6 +6,17 @@ namespace OpenShock.Common.Tests.ConnectionAuthority;
 
 public sealed class ConnectionSubjectTests
 {
+    [Test]
+    public async Task ShareChangeOnlyRefreshesRecipientOnThatHub()
+    {
+        var change = AuthorityChange.UserShare(Device, User);
+        await Assert.That(LiveControl.IsAffectedBy(change)).IsTrue();
+        await Assert.That(new LiveControlSubject(new SessionCredential(User, "test"), Device, Owner).IsAffectedBy(change)).IsTrue();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.UserShare(Device, Owner))).IsFalse();
+        await Assert.That(LiveControl.IsAffectedBy(AuthorityChange.UserShare(Share, User))).IsFalse();
+        await Assert.That(HubSocket.IsAffectedBy(change)).IsFalse();
+    }
+
     private static readonly Guid User = Guid.NewGuid();
     private static readonly Guid Owner = Guid.NewGuid();
     private static readonly Guid Token = Guid.NewGuid();
@@ -79,6 +90,7 @@ public sealed class ConnectionSubjectTests
         yield return () => AuthorityChange.Session("stored-id");
         yield return () => AuthorityChange.ApiToken(Guid.NewGuid());
         yield return () => AuthorityChange.Device(Guid.NewGuid());
+        yield return () => AuthorityChange.UserShare(Guid.NewGuid(), Guid.NewGuid());
         yield return () => AuthorityChange.PublicShare(Guid.NewGuid());
     }
 

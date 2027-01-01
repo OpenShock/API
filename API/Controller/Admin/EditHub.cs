@@ -36,7 +36,7 @@ public sealed partial class AdminController
         _logger.LogInformation("Admin {AdminId} renamed hub {HubId} of user {OwnerId} from {OldName} to {NewName}", CurrentUser.Id, hub.Id, hub.OwnerId, oldName, hub.Name);
 
         // Announced on behalf of the owner, not the admin, so the owner's and shared users' clients refresh.
-        await updateService.UpdateDeviceForAllShared(hub.OwnerId, hub.Id, DeviceUpdateType.Updated);
+        await updateService.UpdateDeviceForAllShared(hub.OwnerId, hub.Id, DeviceChange.Metadata);
 
         return Ok();
     }
@@ -64,7 +64,7 @@ public sealed partial class AdminController
         _logger.LogInformation("Admin {AdminId} deleted hub {HubId} ({HubName}) of user {OwnerId}", CurrentUser.Id, hub.Id, hub.Name, hub.OwnerId);
 
         // Also what makes the gateway drop the hub's connection if it is online.
-        await updateService.UpdateDeviceForAllShared(hub.OwnerId, hub.Id, DeviceUpdateType.Deleted);
+        await updateService.UpdateDeviceForAllShared(hub.OwnerId, hub.Id, DeviceChange.Deleted);
 
         return Ok();
     }

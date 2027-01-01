@@ -18,8 +18,6 @@ using OpenShock.Internal.Common.Extensions;
 using OpenShock.Internal.Common.Utils;
 using OpenShock.LiveControlGateway.Controllers;
 using OpenShock.LiveControlGateway.Metrics;
-using OpenShock.LiveControlGateway.Mappers;
-using OpenShock.Serialization.Gateway;
 using Redis.OM.Contracts;
 using StackExchange.Redis;
 
@@ -45,7 +43,7 @@ public sealed class HubLifetime : IAsyncDisposable
     private readonly TimeSpan _waitBetweenTicks;
     private readonly ushort _commandDuration;
 
-    private Dictionary<Guid, ShockerState> _shockerStates = [];
+    private volatile Dictionary<Guid, ShockerState> _shockerStates = [];
     private readonly CancellationTokenSource _cancellationSource;
 
     private readonly IDbContextFactory<OpenShockContext> _dbContextFactory;
@@ -391,14 +389,14 @@ public sealed class HubLifetime : IAsyncDisposable
     private async Task Update()
     {
         var now = DateTimeOffset.UtcNow;
-        List<ShockerCommand> commandList = [with(capacity: _shockerStates.Count)];
+        List<HubCommand> commandList = [with(capacity: _shockerStates.Count)];
         List<(ShockerState State, LiveFrame Frame)> emittingFrames = [with(capacity: _shockerStates.Count)];
 
         foreach (var state in _shockerStates.Values)
         {
             // Read once, the command and its stats are both built from this one frame even if another one arrives
-            var frame = state.LastFrame;
-            if (frame is null || frame.ActiveUntil < now || state.ExclusiveUntil >= now)
+            var frame = state.Runtime.ReadFrame(state.Configuration.Id, now);
+            if (frame is null || state.Runtime.ExclusiveUntil >= now)
             {
                 EndBurst(state);
                 continue;
@@ -406,14 +404,8 @@ public sealed class HubLifetime : IAsyncDisposable
 
             emittingFrames.Add((state, frame));
 
-            commandList.Add(new ShockerCommand
-            {
-                Model = FbsMapper.ToFbsModelType(state.Model),
-                Id = state.RfId,
-                Type = FbsMapper.ToFbsCommandType(frame.Type),
-                Intensity = frame.Intensity,
-                Duration = _commandDuration,
-            });
+            commandList.Add(new HubCommand(state.Configuration.Model, state.Configuration.RfId,
+                frame.Type, frame.Intensity, _commandDuration));
         }
 
         if (commandList.Count == 0) return;
@@ -426,18 +418,18 @@ public sealed class HubLifetime : IAsyncDisposable
         foreach (var (state, frame) in emittingFrames)
         {
             // Each sent tick is one tick interval of activity, a new type or controller starts a new burst
-            var burst = state.Burst;
+            var burst = state.Runtime.Burst;
             if (burst is null || burst.Type != frame.Type || burst.Controller.Id != frame.Controller.Id)
             {
                 EndBurst(state);
-                burst = state.Burst = new LiveBurst(frame.Type, frame.Controller, now.UtcDateTime);
+                burst = state.Runtime.Burst = new LiveBurst(frame.Type, frame.Controller, now.UtcDateTime);
             }
 
             burst.AddTick(frame.Intensity, tickMs);
         }
 
         // Tell the owner who is in control right now, without holding up the tick
-        var owner = emittingFrames[0].State.OwnerId.ToString();
+        var owner = emittingFrames[0].State.Configuration.OwnerId.ToString();
         foreach (var (controller, shockers) in LiveBurst.TakeDueAnnouncements(emittingFrames.Select(x => x.State), now.UtcDateTime))
         {
             _ = OsTask.Run(() => _userHub.Clients.User(owner).LiveControlActive(controller, shockers));
@@ -446,15 +438,15 @@ public sealed class HubLifetime : IAsyncDisposable
 
     private void EndBurst(ShockerState state)
     {
-        var burst = state.Burst;
+        var burst = state.Runtime.Burst;
         if (burst is null) return;
-        state.Burst = null;
+        state.Runtime.Burst = null;
 
         if (burst.Type == ControlType.Stop) return;
 
-        var log = burst.ToLog(state);
+        var log = burst.ToLog(state.Configuration);
         _batchUpdateService.InsertControlLog(log);
-        OsTask.Run(() => _userHub.Clients.User(state.OwnerId.ToString()).Log(burst.Controller, [LiveBurst.ToHubLog(state, log)]));
+        OsTask.Run(() => _userHub.Clients.User(state.Configuration.OwnerId.ToString()).Log(burst.Controller, [LiveBurst.ToHubLog(state.Configuration, log)]));
     }
 
     /// <summary>
@@ -473,46 +465,30 @@ public sealed class HubLifetime : IAsyncDisposable
     {
         _logger.LogDebug("Updating shockers for device [{DeviceId}]", HubController.Id);
 
-        var shockerStates = await db.Shockers.Where(x => x.DeviceId == HubController.Id).Select(x => new ShockerState
-        {
-            Id = x.Id,
-            OwnerId = x.Device.OwnerId,
-            Name = x.Name,
-            Model = x.Model,
-            RfId = x.RfId
-        }).ToDictionaryAsync(x => x.Id, x => x, cancellationToken);
+        var configurations = await db.Shockers.Where(x => x.DeviceId == HubController.Id)
+            .Select(x => new ShockerConfiguration(x.Id, x.Device.OwnerId, x.Name, x.RfId, x.Model))
+            .ToArrayAsync(cancellationToken);
 
-        foreach (var (id, state) in _shockerStates)
-        {
-            if (shockerStates.TryGetValue(id, out var updated)) updated.Burst = state.Burst;
-            else EndBurst(state);
-        }
+        var previous = _shockerStates;
+        var shockerStates = configurations.ToDictionary(x => x.Id,
+            x => ShockerState.Reconcile(x, previous.GetValueOrDefault(x.Id)));
+
+        foreach (var (id, old) in previous)
+            if (!shockerStates.TryGetValue(id, out var current) || current.Runtime != old.Runtime)
+                EndBurst(old);
 
         _shockerStates = shockerStates;
     }
 
-    /// <summary>
-    /// Receive a control frame by a client, this implies that limits and permissions have been checked before
-    /// </summary>
-    /// <param name="shocker"></param>
-    /// <param name="controller">User sending the frame</param>
-    /// <param name="type"></param>
-    /// <param name="intensity"></param>
-    /// <param name="tps"></param>
-    /// <returns></returns>
-    public Union3<Success, NotFound, ShockerExclusive> ReceiveFrame(Guid shocker, ControlLogSender controller, ControlType type,
-        byte intensity, byte tps)
+    public Union3<Success, NotFound, ShockerExclusive> ReceiveFrame(Guid shocker, LiveFrame frame)
     {
         if (!_shockerStates.TryGetValue(shocker, out var state)) return new NotFound();
-        if (state.ExclusiveUntil > DateTimeOffset.UtcNow)
-            return new ShockerExclusive(state.ExclusiveUntil);
+        var until = state.Runtime.ExclusiveUntil;
+        if (until > DateTimeOffset.UtcNow) return new ShockerExclusive(until);
 
-        state.LastFrame = new LiveFrame(type, intensity, controller, CalculateActiveUntil(tps));
+        state.Runtime.SetFrame(frame);
         return new Success();
     }
-
-    private static DateTimeOffset CalculateActiveUntil(byte tps) =>
-        DateTimeOffset.UtcNow.AddMilliseconds(Math.Max(1000.0 / tps * 2.5, 250.0));
 
     /// <summary>
     /// Control from redis, aka a regular command
@@ -521,17 +497,14 @@ public sealed class HubLifetime : IAsyncDisposable
     /// <returns></returns>
     public ValueTask Control(IReadOnlyList<ShockerControlCommand> commands)
     {
-        List<ShockerCommand> shocksTransformed = [with(capacity: commands.Count)];
+        List<HubCommand> shocksTransformed = [with(capacity: commands.Count)];
 
         foreach (var command in commands)
         {
             if (!_shockerStates.TryGetValue(command.ShockerId, out var state)) continue;
 
-            state.ExclusiveUntil = command.Exclusive && command.Type != ControlType.Stop
-                ? DateTimeOffset.UtcNow.AddMilliseconds(command.Duration)
-                : DateTimeOffset.MinValue;
-
-            shocksTransformed.Add(FbsMapper.ToFbsShockerCommand(command));
+            state.Runtime.ApplyCommand(command.Type, command.Exclusive, command.Duration, DateTimeOffset.UtcNow);
+            shocksTransformed.Add(new HubCommand(command.Model, command.RfId, command.Type, command.Intensity, command.Duration));
         }
 
         return HubController.Control(shocksTransformed);
@@ -548,7 +521,11 @@ public sealed class HubLifetime : IAsyncDisposable
     /// Emergency stop from redis
     /// </summary>
     /// <returns></returns>
-    public ValueTask<bool> EmergencyStop() => HubController.EmergencyStop();
+    public ValueTask<bool> EmergencyStop()
+    {
+        foreach (var state in _shockerStates.Values) state.Runtime.SetFrame(null);
+        return HubController.EmergencyStop();
+    }
 
     /// <summary>
     /// Ota install from redis

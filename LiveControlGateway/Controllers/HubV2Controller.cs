@@ -1,22 +1,18 @@
 ﻿using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.SignalR;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
 using OpenShock.Common.Constants;
-using OpenShock.Common.Hubs;
 using OpenShock.Common.Models;
-using OpenShock.Common.OpenShockDb;
-using OpenShock.Common.Services.Ota;
 using OpenShock.LiveControlGateway.LifetimeManager;
+using OpenShock.LiveControlGateway.Mappers;
 using OpenShock.LiveControlGateway.Options;
 using OpenShock.Serialization.Gateway;
 using OpenShock.Serialization.Types;
-using Serilog;
 
 namespace OpenShock.LiveControlGateway.Controllers;
-//TODO: Implement new keep alive ping pong mechanism
+
 /// <summary>
 /// Communication with the hubs aka ESP-32 microcontrollers
 /// </summary>
@@ -26,7 +22,6 @@ namespace OpenShock.LiveControlGateway.Controllers;
 [Authorize(AuthenticationSchemes = OpenShockAuthSchemes.HubToken)]
 public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, GatewayToHubMessage>
 {
-    private readonly IHubContext<UserHub, IUserHub> _userHubContext;
     private readonly Timer _pingTimer;
     private long _pingTimestamp = Stopwatch.GetTimestamp();
     private ushort _latencyMs;
@@ -35,20 +30,17 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
     /// DI
     /// </summary>
     /// <param name="hubLifetimeManager"></param>
-    /// <param name="userHubContext"></param>
     /// <param name="serviceProvider"></param>
     /// <param name="options"></param>
     /// <param name="logger"></param>
     public HubV2Controller(
         HubLifetimeManager hubLifetimeManager,
-        IHubContext<UserHub, IUserHub> userHubContext,
         IServiceProvider serviceProvider,
         LcgOptions options,
         ILogger<HubV2Controller> logger
         )
         : base(HubToGatewayMessage.Serializer, GatewayToHubMessage.Serializer, hubLifetimeManager, serviceProvider, options, logger)
     {
-        _userHubContext = userHubContext;
         _pingTimer = new Timer(PingTimerElapsed, null, Duration.DevicePingInitialDelay, Duration.DevicePingPeriod);
     }
 
@@ -70,18 +62,11 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
             Logger.LogError(e, "Error while sending ping message to hub [{HubId}]", CurrentHubId);
         }
     }
-    
-    private OtaUpdateStatus? _lastStatus;
-    
-    private IUserHub HcOwner => _userHubContext.Clients.User(CurrentHubOwnerId.ToString());
-    
+
     /// <inheritdoc />
     protected override async Task<bool> Handle(HubToGatewayMessage data, CancellationToken cancellationToken)
     {
         var payload = data.Payload;
-
-        await using var scope = ServiceProvider.CreateAsyncScope();
-        var otaService = scope.ServiceProvider.GetRequiredService<IOtaService>();
 
         Logger.LogTrace("Received payload [{Kind}] from hub [{HubId}]", payload.Kind, CurrentHubId);
         switch (payload.Kind)
@@ -105,91 +90,19 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
                 break;
 
             case HubToGatewayMessagePayload.ItemKind.OtaUpdateStarted:
-                _lastStatus = OtaUpdateStatus.Started;
-                await HcOwner.OtaInstallStarted(
-                    CurrentHubId,
-                    payload.OtaUpdateStarted.UpdateId,
-                    SemVersion.FromFbs(payload.OtaUpdateStarted.Version));
-                await otaService.Started(
-                    CurrentHubId,
-                    payload.OtaUpdateStarted.UpdateId,
-                    SemVersion.FromFbs(payload.OtaUpdateStarted.Version),
-                    cancellationToken);
+                var started = payload.OtaUpdateStarted;
+                await HandleOta(new OtaEvent.Started(started.UpdateId, SemVersion.FromFbs(started.Version!)), cancellationToken);
                 break;
-
             case HubToGatewayMessagePayload.ItemKind.OtaUpdateProgress:
-                await HcOwner.OtaInstallProgress(
-                    CurrentHubId,
-                    payload.OtaUpdateProgress.UpdateId,
-                    payload.OtaUpdateProgress.Task,
-                    payload.OtaUpdateProgress.Progress);
-
-                if (_lastStatus == OtaUpdateStatus.Started)
-                {
-                    _lastStatus = OtaUpdateStatus.Running;
-                    await otaService.Progress(CurrentHubId, payload.OtaUpdateProgress.UpdateId, cancellationToken);
-                }
-
+                var progress = payload.OtaUpdateProgress;
+                await HandleOta(new OtaEvent.Progress(progress.UpdateId, progress.Task, progress.Progress), cancellationToken);
                 break;
-
             case HubToGatewayMessagePayload.ItemKind.OtaUpdateFailed:
-                await HcOwner.OtaInstallFailed(
-                    CurrentHubId,
-                    payload.OtaUpdateFailed.UpdateId,
-                    payload.OtaUpdateFailed.Fatal,
-                    payload.OtaUpdateFailed.Message!);
-
-                await otaService.Error(CurrentHubId, payload.OtaUpdateFailed.UpdateId,
-                    payload.OtaUpdateFailed.Fatal, payload.OtaUpdateFailed.Message!,
-                    cancellationToken);
-
-                _lastStatus = OtaUpdateStatus.Error;
+                var failed = payload.OtaUpdateFailed;
+                await HandleOta(new OtaEvent.Failed(failed.UpdateId, failed.Fatal, failed.Message!), cancellationToken);
                 break;
-
             case HubToGatewayMessagePayload.ItemKind.BootStatus:
-                if (payload.BootStatus.BootType == FirmwareBootType.NewFirmware)
-                {
-                    await HcOwner.OtaInstallSucceeded(
-                        CurrentHubId, payload.BootStatus.OtaUpdateId);
-
-                    await otaService.Success(CurrentHubId, payload.BootStatus.OtaUpdateId, cancellationToken);
-                    _lastStatus = OtaUpdateStatus.Finished;
-                    break;
-                }
-
-                if (payload.BootStatus.BootType == FirmwareBootType.Rollback)
-                {
-                    await HcOwner.OtaRollback(
-                        CurrentHubId, payload.BootStatus.OtaUpdateId);
-
-                    await otaService.Error(CurrentHubId, payload.BootStatus.OtaUpdateId, false,
-                        "Hub booted with firmware rollback",
-                        cancellationToken);
-                    _lastStatus = OtaUpdateStatus.Error;
-                    break;
-                }
-
-                if (payload.BootStatus.BootType == FirmwareBootType.Normal)
-                {
-                    if (payload.BootStatus.OtaUpdateId == 0) break;
-
-                    var unfinished = await otaService.UpdateUnfinished(CurrentHubId,
-                        payload.BootStatus.OtaUpdateId,
-                        cancellationToken);
-
-                    if (!unfinished) break;
-
-                    Log.Warning("OTA update unfinished, rolling back");
-
-                    await HcOwner.OtaRollback(
-                        CurrentHubId, payload.BootStatus.OtaUpdateId);
-
-                    await otaService.Error(CurrentHubId, payload.BootStatus.OtaUpdateId, false,
-                        "Hub booted with normal boot, update seems unfinished",
-                        cancellationToken);
-                    _lastStatus = OtaUpdateStatus.Error;
-                }
-
+                await HandleOta(new OtaEvent.Boot(payload.BootStatus.OtaUpdateId, payload.BootStatus.BootType), cancellationToken);
                 break;
 
             case HubToGatewayMessagePayload.ItemKind.NONE:
@@ -201,20 +114,12 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
         return true;
     }
 
-    /// <inheritdoc />
-    public override ValueTask Control(IList<ShockerCommand> controlCommands)
-        => QueueMessage(ControlMessage(controlCommands), Duration.HubControlMaxQueueAge);
-
-    /// <inheritdoc />
-    public override Task<bool> SendControl(IList<ShockerCommand> controlCommands)
-        => SendMessage(ControlMessage(controlCommands));
-
-    private static GatewayToHubMessage ControlMessage(IList<ShockerCommand> controlCommands)
+    protected override GatewayToHubMessage ControlMessage(List<HubCommand> controlCommands)
         => new()
         {
             Payload = new GatewayToHubMessagePayload(new ShockerCommandList
             {
-                Commands = controlCommands
+                Commands = controlCommands.ConvertAll(FbsMapper.ToFbsShockerCommand)
             })
         };
 
@@ -263,7 +168,6 @@ public sealed class HubV2Controller : HubControllerBase<HubToGatewayMessage, Gat
         });
         return true;
     }
-
 
     /// <inheritdoc />
     protected override async ValueTask DisposeControllerAsync()

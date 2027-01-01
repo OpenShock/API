@@ -38,7 +38,7 @@ public sealed partial class ShockerController
         shocker.IsPaused = body.Pause;
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, shocker.DeviceId, DeviceUpdateType.ShockerUpdated);
+        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, shocker.DeviceId, DeviceChange.Restrictions);
 
         return LegacyDataOk(body.Pause);
     }

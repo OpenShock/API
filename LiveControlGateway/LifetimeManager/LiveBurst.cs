@@ -58,7 +58,7 @@ public sealed class LiveBurst
 
         // Each burst is read once, removing a shocker can end it while this runs
         var byController = shockers
-            .Select(x => (Shocker: x, x.Burst))
+            .Select(x => (Shocker: x.Configuration, x.Runtime.Burst))
             .Where(x => x.Burst?.IsAnnounceable(now) == true)
             .Select(x => (x.Shocker, Burst: x.Burst!))
             .GroupBy(x => x.Burst.Controller.Id);
@@ -86,7 +86,7 @@ public sealed class LiveBurst
         return announcements;
     }
 
-    public ShockerControlLog ToLog(ShockerState shocker) => new()
+    public ShockerControlLog ToLog(ShockerConfiguration shocker) => new()
     {
         Id = _id,
         OwnerUserId = shocker.OwnerId,
@@ -101,7 +101,7 @@ public sealed class LiveBurst
         CreatedAt = _startedAt
     };
 
-    public static ControlLog ToHubLog(ShockerState shocker, ShockerControlLog log) => new()
+    public static ControlLog ToHubLog(ShockerConfiguration shocker, ShockerControlLog log) => new()
     {
         Shocker = new BasicShockerInfo { Id = shocker.Id, Name = shocker.Name },
         Type = log.Type,

@@ -36,7 +36,7 @@ public sealed partial class AdminController
         _logger.LogInformation("Admin {AdminId} renamed shocker {ShockerId} of user {OwnerId} from {OldName} to {NewName}", CurrentUser.Id, shocker.Id, shocker.Device.OwnerId, oldName, shocker.Name);
 
         // Announced on behalf of the owner, not the admin, so the owner's and shared users' clients refresh.
-        await updateService.UpdateDeviceForAllShared(shocker.Device.OwnerId, shocker.DeviceId, DeviceUpdateType.ShockerUpdated);
+        await updateService.UpdateDeviceForAllShared(shocker.Device.OwnerId, shocker.DeviceId, DeviceChange.ShockerMapping);
 
         return Ok();
     }
@@ -65,7 +65,7 @@ public sealed partial class AdminController
 
         _logger.LogInformation("Admin {AdminId} deleted shocker {ShockerId} ({ShockerName}) of user {OwnerId}", CurrentUser.Id, shocker.Id, shocker.Name, ownerId);
 
-        await updateService.UpdateDeviceForAllShared(ownerId, shocker.DeviceId, DeviceUpdateType.ShockerUpdated);
+        await updateService.UpdateDeviceForAllShared(ownerId, shocker.DeviceId, DeviceChange.ShockerMapping);
 
         return Ok();
     }

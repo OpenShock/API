@@ -18,7 +18,8 @@ using OpenShock.LiveControlGateway.LifetimeManager;
 using OpenShock.LiveControlGateway.Metrics;
 using OpenShock.LiveControlGateway.Options;
 using OpenShock.LiveControlGateway.Websocket;
-using OpenShock.Serialization.Gateway;
+using Microsoft.AspNetCore.SignalR;
+using OpenShock.Common.Hubs;
 using SemVersion = OpenShock.Common.Models.SemVersion;
 using Timer = System.Timers.Timer;
 
@@ -230,13 +231,27 @@ public abstract class HubControllerBase<TIn, TOut> : FlatbuffersWebsocketBaseCon
         await _hubLifetimeManager.RemoveDeviceConnection(this);
     }
 
-    /// <inheritdoc />
-    [NonAction]
-    public abstract ValueTask Control(IList<ShockerCommand> controlCommands);
+    private HubOtaSession? _ota;
+
+    private protected Task HandleOta(OtaEvent message, CancellationToken ct)
+    {
+        _ota ??= new HubOtaSession(CurrentHubId,
+            ServiceProvider.GetRequiredService<IHubContext<UserHub, IUserHub>>().Clients.User(CurrentHubOwnerId.ToString()),
+            ServiceProvider.GetRequiredService<IServiceScopeFactory>(), Logger);
+        return _ota.Handle(message, ct);
+    }
+
+    protected abstract TOut ControlMessage(List<HubCommand> commands);
 
     /// <inheritdoc />
     [NonAction]
-    public abstract Task<bool> SendControl(IList<ShockerCommand> controlCommands);
+    public ValueTask Control(List<HubCommand> controlCommands) =>
+        QueueMessage(ControlMessage(controlCommands), Duration.HubControlMaxQueueAge);
+
+    /// <inheritdoc />
+    [NonAction]
+    public Task<bool> SendControl(List<HubCommand> controlCommands) =>
+        SendMessage(ControlMessage(controlCommands));
 
     /// <inheritdoc />
     [NonAction]

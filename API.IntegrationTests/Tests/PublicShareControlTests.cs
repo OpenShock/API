@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenShock.API.IntegrationTests.Helpers;
+using OpenShock.Common.Constants;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
 using OpenShock.IntegrationTests.Shared;
@@ -20,6 +21,20 @@ public sealed class PublicShareControlTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
+    public async Task SignedInOwnerOnPublicShareIsStillBoundByShareLimits()
+    {
+        var (owner, shareId, shockerId) = await CreateShareWithShocker("pscowner");
+        using var client = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
+        await EditShareShocker(client, shareId, shockerId, shock: false, vibrate: true, intensity: 15, duration: 500);
+        await using var connection = await ConnectAsync(shareId, owner.SessionToken);
+        await connection.InvokeAsync("Control", new[] { Shock(shockerId, ControlType.Vibrate, 60, 2000) });
+        var log = (await Logs(shockerId)).Single();
+        await Assert.That(log.ControlledByUserId).IsEqualTo((Guid?)owner.Id);
+        await Assert.That(log.Intensity).IsEqualTo((byte)15);
+        await Assert.That(log.Duration).IsEqualTo(500u);
+    }
+
+    [Test]
     public async Task GuestControl_IsClampedToTheTighterOfShareAndShockerLimits()
     {
         var (owner, shareId, shockerId) = await CreateShareWithShocker("pscclamp");
@@ -33,7 +48,7 @@ public sealed class PublicShareControlTests
         await Assert.That(shockerLimits.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await EditShareShocker(ownerClient, shareId, shockerId, shock: true, vibrate: true, intensity: 60, duration: 1000);
 
-        await using var connection = await ConnectGuestAsync(shareId);
+        await using var connection = await ConnectAsync(shareId);
         await connection.InvokeAsync("Control", new[] { Shock(shockerId, ControlType.Shock, 90, 8000) });
 
         var log = (await Logs(shockerId)).Single();
@@ -64,7 +79,7 @@ public sealed class PublicShareControlTests
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         }
 
-        await using var connection = await ConnectGuestAsync(shareId);
+        await using var connection = await ConnectAsync(shareId);
         await connection.InvokeAsync("Control", new[] { Shock(shockerId, ControlType.Shock, 50, 1000) });
         await connection.InvokeAsync("Control", new[] { Shock(shockerId, ControlType.Vibrate, 50, 1000) });
 
@@ -79,7 +94,7 @@ public sealed class PublicShareControlTests
     {
         var (owner, shareId, shockerId) = await CreateShareWithShocker("pscpause");
         using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
-        await using var connection = await ConnectGuestAsync(shareId);
+        await using var connection = await ConnectAsync(shareId);
 
         await connection.InvokeAsync("Control", new[] { Shock(shockerId, ControlType.Vibrate, 50, 1000) });
         await Assert.That((await Logs(shockerId)).Length).IsEqualTo(1);
@@ -138,8 +153,8 @@ public sealed class PublicShareControlTests
         return await db.ShockerControlLogs.AsNoTracking().Where(x => x.ShockerId == shockerId).ToArrayAsync();
     }
 
-    /// <summary>Connects as a guest and waits until the hub admitted the connection (it sends Welcome after its checks).</summary>
-    private async Task<HubConnection> ConnectGuestAsync(Guid shareId)
+    /// <summary>Connects and waits until the hub admitted the connection (it sends Welcome after its checks).</summary>
+    private async Task<HubConnection> ConnectAsync(Guid shareId, string? session = null)
     {
         var server = WebApplicationFactory.Server;
         var connection = new HubConnectionBuilder()
@@ -148,7 +163,12 @@ public sealed class PublicShareControlTests
                 options.Transports = HttpTransportType.WebSockets;
                 options.SkipNegotiation = true;
                 options.WebSocketFactory = async (context, cancellationToken) =>
-                    await server.CreateWebSocketClient().ConnectAsync(context.Uri, cancellationToken);
+                {
+                    var socket = server.CreateWebSocketClient();
+                    if (session is not null)
+                        socket.ConfigureRequest = request => request.Headers.Cookie = $"{AuthConstants.UserSessionCookieName}={session}";
+                    return await socket.ConnectAsync(context.Uri, cancellationToken);
+                };
             })
             .Build();
 

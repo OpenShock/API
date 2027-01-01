@@ -2,7 +2,7 @@
 
 namespace OpenShock.Common.Models;
 
-public sealed class SharePermsAndLimits
+public sealed record SharePermsAndLimits
 {
     public required bool Sound { get; init; }
     public required bool Vibrate { get; init; }

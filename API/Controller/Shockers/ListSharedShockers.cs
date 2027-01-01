@@ -41,24 +41,10 @@ public sealed partial class ShockerController
                 OwnerUseGravatar = x.Shocker.Device.Owner.UseGravatar,
                 DeviceId = x.Shocker.Device.Id,
                 DeviceName = x.Shocker.Device.Name,
-                Shocker = new OwnerShockerResponse.SharedDevice.SharedShocker
-                {
-                    Id = x.Shocker.Id,
-                    Name = x.Shocker.Name,
-                    IsPaused = x.Shocker.IsPaused || x.IsPaused,
-                    Permissions = new ShockerPermissions
-                    {
-                        Vibrate = x.AllowVibrate && x.Shocker.AllowVibrate,
-                        Sound = x.AllowSound && x.Shocker.AllowSound,
-                        Shock = x.AllowShock && x.Shocker.AllowShock,
-                        Live = x.AllowLiveControl && x.Shocker.AllowLiveControl
-                    },
-                    Limits = new ShockerLimits
-                    {
-                        Intensity = ControlLimitUtils.MinCap(x.MaxIntensity, x.Shocker.MaxIntensity),
-                        Duration = ControlLimitUtils.MinCap(x.MaxDuration, x.Shocker.MaxDuration)
-                    }
-                }
+                x.Shocker.Id,
+                x.Shocker.Name,
+                IsPaused = x.Shocker.IsPaused || x.IsPaused,
+                Access = EffectiveAccess.From(x.Shocker, x)
             })
             .ToArrayAsync(cancellationToken);
 
@@ -76,7 +62,11 @@ public sealed partial class ShockerController
                         Id = deviceGroup.Key.DeviceId,
                         Name = deviceGroup.Key.DeviceName,
                         Shockers = deviceGroup
-                            .Select(x => x.Shocker)
+                            .Select(x => new OwnerShockerResponse.SharedDevice.SharedShocker
+                            {
+                                Id = x.Id, Name = x.Name, IsPaused = x.IsPaused,
+                                Permissions = x.Access.Permissions, Limits = x.Access.Limits
+                            })
                             .ToArray(),
                     })
                     .ToArray()

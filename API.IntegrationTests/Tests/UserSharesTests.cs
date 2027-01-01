@@ -18,7 +18,7 @@ public sealed class UserSharesTests
     public required WebApplicationFactory WebApplicationFactory { get; init; }
 
     [Test]
-    public async Task BulkUpdate_SavesTheShare_AndAnnouncesTheHub()
+    public async Task BulkUpdate_SavesTheShare_AndAnnouncesTheRecipient()
     {
         var owner = await CreateUser("bulkshowner");
         var recipient = await CreateUser("bulkshrecip");
@@ -43,7 +43,7 @@ public sealed class UserSharesTests
         }
 
         // Open live control connections only learn of the change through this announcement.
-        var announced = await ListenForAuthorityChange(AuthorityChange.Device(deviceId));
+        var announced = await ListenForAuthorityChange(AuthorityChange.UserShare(deviceId, recipient.Id));
 
         using var ownerClient = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, owner.SessionToken);
         var response = await ownerClient.PatchAsync($"/2/shares/user/{recipient.Id}/shockers", TestHelper.JsonContent(new
@@ -56,14 +56,26 @@ public sealed class UserSharesTests
 
         await announced.WaitAsync(TimeSpan.FromSeconds(10));
 
+        using var visitor = TestHelper.CreateAuthenticatedClient(WebApplicationFactory, recipient.SessionToken);
+        var single = $"/1/shockers/{shockerId}/shares/{recipient.Id}";
+        var bulk = $"/2/shares/user/{recipient.Id}/shockers";
+        var denied = await visitor.PostAsync(single + "/pause", TestHelper.JsonContent(new { pause = true }));
+        await Assert.That(denied.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var partial = await ownerClient.PostAsync(bulk + "/pause",
+            TestHelper.JsonContent(new { shockers = new[] { shockerId, Guid.NewGuid() }, pause = true }));
+        await Assert.That(partial.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
         await using (var scope = WebApplicationFactory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OpenShockContext>();
             var share = await db.UserShares.AsNoTracking().SingleAsync(x => x.ShockerId == shockerId && x.SharedWithUserId == recipient.Id);
+            await Assert.That(share.IsPaused).IsFalse();
             await Assert.That(share.AllowShock).IsFalse();
             await Assert.That(share.MaxIntensity).IsEqualTo((byte?)20);
             await Assert.That(share.MaxDuration).IsEqualTo((ushort?)1000);
         }
+        var removed = await visitor.DeleteAsync(single);
+        await Assert.That(removed.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
     private async Task<Task> ListenForAuthorityChange(AuthorityChange change)

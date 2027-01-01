@@ -9,6 +9,7 @@ using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.ConnectionAuthority;
+using OpenShock.Common.DeviceControl;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
 using OpenShock.Common.Models;
@@ -481,13 +482,15 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
             return;
         }
 
-        var permCheck = CheckFramePermissions(grant, frame.Shocker, frame.Type);
-        await (permCheck switch
+        var access = grant.Shockers.GetValueOrDefault(frame.Shocker);
+        var decision = ControlPolicy.Evaluate(access, grant.Token?.Limits, frame.Type, frame.Intensity, null);
+        await (decision.Outcome switch
         {
-            SharePermsAndLimits perms => ForwardFrame(frame, perms, grant.Token?.Limits),
-            Results.NotFound => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerNotFound, LiveResponseType.ShockerNotFound),
-            NoPermission => RejectFrame(frame, GatewayMetrics.FrameOutcome.NoPermission, LiveResponseType.ShockerMissingPermission),
-            ShockerPaused => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerPaused, LiveResponseType.ShockerPaused)
+            ControlOutcome.Allowed => ForwardFrame(frame, access!, grant.Token?.Limits, decision.Intensity),
+            ControlOutcome.NotFound => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerNotFound, LiveResponseType.ShockerNotFound),
+            ControlOutcome.NoPermission => RejectFrame(frame, GatewayMetrics.FrameOutcome.NoPermission, LiveResponseType.ShockerMissingPermission),
+            ControlOutcome.Paused => RejectFrame(frame, GatewayMetrics.FrameOutcome.ShockerPaused, LiveResponseType.ShockerPaused),
+            _ => throw new UnreachableException()
         });
     }
 
@@ -500,13 +503,11 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         });
     }
 
-    private async Task ForwardFrame(ClientLiveFrame frame, SharePermsAndLimits perms, ApiTokenControlLimits? tokenLimits)
+    private async Task ForwardFrame(ClientLiveFrame frame, ShockerGrant access, ApiTokenControlLimits? tokenLimits, byte intensity)
     {
-        // Apply the token's intensity scoping first (if any), then clamp to the shocker and share limits.
-        var scopedIntensity = tokenLimits?.ApplyIntensity(frame.Intensity) ?? frame.Intensity;
-        var intensity = ControlLimitUtils.ClampIntensity(scopedIntensity, perms.Intensity);
-
-        var result = HubLifetime.ReceiveFrame(frame.Shocker, _logSender, frame.Type, intensity, _tps);
+        var until = DateTimeOffset.UtcNow.AddMilliseconds(Math.Max(1000.0 / _tps * 2.5, 250.0));
+        var result = HubLifetime.ReceiveFrame(frame.Shocker,
+            new LiveFrame(frame.Type, intensity, _logSender, until, Authority, access, tokenLimits));
 
         switch (result)
         {
@@ -534,17 +535,6 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
                 throw new UnreachableException();
         }
     }
-
-    private Results.Union4<SharePermsAndLimits, Results.NotFound, NoPermission, ShockerPaused> CheckFramePermissions(Grant grant, Guid shocker, ControlType controlType)
-    {
-        if (!grant.Shockers.TryGetValue(shocker, out var shockerShare)) return new Results.NotFound();
-
-        if (shockerShare.Paused) return new ShockerPaused();
-        if (!PermissionUtils.IsAllowed(controlType, true, shockerShare.PermsAndLimits)) return new NoPermission();
-
-        return shockerShare.PermsAndLimits;
-    }
-
 
     /// <summary>
     /// Send a ping to the client, the client should respond with a pong
@@ -611,13 +601,3 @@ public sealed class LiveControlController : WebsocketBaseController<LiveControlR
         await base.DisposeControllerAsync();
     }
 }
-
-/// <summary>
-/// Union case
-/// </summary>
-public sealed class NoPermission;
-
-/// <summary>
-/// Union case
-/// </summary>
-public sealed class ShockerPaused;

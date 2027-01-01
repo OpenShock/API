@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenShock.API.Models.Requests;
 using OpenShock.API.Models.Response;
+using OpenShock.API.Services;
 using OpenShock.API.Services.DeviceUpdate;
 using OpenShock.Common.ApiVersioning;
 using OpenShock.Common.Authentication.Attributes;
@@ -138,7 +139,7 @@ public sealed partial class ShockerController
         _db.ShockerShareCodes.Add(newCode);
         await _db.SaveChangesAsync(cancellationToken);
 
-        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated);
+        await deviceUpdateService.NotifyOwner(CurrentUser.Id, device, DeviceUpdateType.ShockerUpdated);
 
         return LegacyDataOk(newCode.Id);
     }
@@ -148,7 +149,7 @@ public sealed partial class ShockerController
     /// </summary>
     /// <param name="shockerId"></param>
     /// <param name="sharedWithUserId"></param>
-    /// <param name="deviceUpdateService"></param>
+    /// <param name="shares"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully removed share code</response>
     /// <response code="404">Share does not exists or device/shocker does not belong to you nor is shared with you</response>
@@ -160,19 +161,11 @@ public sealed partial class ShockerController
     public async Task<IActionResult> ShockerShareRemove(
         [FromRoute] Guid shockerId,
         [FromRoute] Guid sharedWithUserId,
-        [FromServices] IDeviceUpdateService deviceUpdateService,
+        [FromServices] UserShareService shares,
         CancellationToken cancellationToken)
     {
-        var affected = await _db.UserShares.Where(x =>
-                x.ShockerId == shockerId && x.SharedWithUserId == sharedWithUserId &&
-                (x.Shocker.Device.OwnerId == CurrentUser.Id || x.SharedWithUserId == CurrentUser.Id))
-            .ExecuteDeleteAsync(cancellationToken);
-        if (affected <= 0) return Problem(ShockerError.ShockerNotFound);
-
-        var device = await _db.Shockers.Where(x => x.Id == shockerId)
-            .Select(x => new { x.DeviceId, x.Device.OwnerId }).SingleAsync(cancellationToken);
-
-        await deviceUpdateService.UpdateDevice(device.OwnerId, device.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        if (await shares.Revoke(CurrentUser.Id, sharedWithUserId, [shockerId], cancellationToken) == 0)
+            return Problem(ShockerError.ShockerNotFound);
 
         return Ok();
     }
@@ -183,7 +176,7 @@ public sealed partial class ShockerController
     /// <param name="shockerId"></param>
     /// <param name="sharedWithUserId"></param>
     /// <param name="body"></param>
-    /// <param name="deviceUpdateService"></param>
+    /// <param name="shares"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully updated share code</response>
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
@@ -197,28 +190,11 @@ public sealed partial class ShockerController
         [FromRoute] Guid shockerId,
         [FromRoute] Guid sharedWithUserId,
         [FromBody] ShockerPermLimitPair body,
-        [FromServices] IDeviceUpdateService deviceUpdateService,
+        [FromServices] UserShareService shares,
         CancellationToken cancellationToken)
     {
-        var affected = await _db.UserShares.Where(x =>
-                x.ShockerId == shockerId && x.SharedWithUserId == sharedWithUserId &&
-                x.Shocker.Device.OwnerId == CurrentUser.Id).Select(x =>
-                new { Share = x, x.Shocker.DeviceId, Owner = x.Shocker.Device.OwnerId })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (affected is null) return Problem(ShockerError.ShockerNotFound);
-
-        var share = affected.Share;
-        
-        share.AllowShock = body.Permissions.Shock;
-        share.AllowVibrate = body.Permissions.Vibrate;
-        share.AllowSound = body.Permissions.Sound;
-        share.AllowLiveControl = body.Permissions.Live;
-        share.MaxIntensity = body.Limits.Intensity;
-        share.MaxDuration = body.Limits.Duration;
-
-        await _db.SaveChangesAsync(cancellationToken);
-
-        await deviceUpdateService.UpdateDevice(affected.Owner, affected.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        if (!await shares.Update(CurrentUser.Id, sharedWithUserId, [shockerId], body, cancellationToken))
+            return Problem(ShockerError.ShockerNotFound);
 
         return Ok();
     }
@@ -229,7 +205,7 @@ public sealed partial class ShockerController
     /// <param name="shockerId"></param>
     /// <param name="sharedWithUserId"></param>
     /// <param name="body"></param>
-    /// <param name="deviceUpdateService"></param>
+    /// <param name="shares"></param>
     /// <param name="cancellationToken"></param>
     /// <response code="200">Successfully updated pause status share</response>
     /// <response code="404">The share code does not exist or you do not have access to it.</response>
@@ -243,21 +219,11 @@ public sealed partial class ShockerController
         [FromRoute] Guid shockerId,
         [FromRoute] Guid sharedWithUserId,
         [FromBody] PauseRequest body,
-        [FromServices] IDeviceUpdateService deviceUpdateService,
+        [FromServices] UserShareService shares,
         CancellationToken cancellationToken)
     {
-        var affected = await _db.UserShares.Where(x =>
-            x.ShockerId == shockerId && x.SharedWithUserId == sharedWithUserId &&
-            x.Shocker.Device.OwnerId == CurrentUser.Id).Select(x =>
-            new { Share = x, x.Shocker.DeviceId, Owner = x.Shocker.Device.OwnerId })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (affected is null) return Problem(ShockerError.ShockerNotFound);
-
-        affected.Share.IsPaused = body.Pause;
-
-        await _db.SaveChangesAsync(cancellationToken);
-
-        await deviceUpdateService.UpdateDevice(affected.Owner, affected.DeviceId, DeviceUpdateType.ShockerUpdated, sharedWithUserId);
+        if (await shares.SetPaused(CurrentUser.Id, sharedWithUserId, [shockerId], body.Pause, cancellationToken) is null)
+            return Problem(ShockerError.ShockerNotFound);
 
         return LegacyDataOk(body.Pause);
     }

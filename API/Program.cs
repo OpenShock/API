@@ -48,6 +48,7 @@ builder.Services.AddOpenApi(OpenApiAudiences.FrontendDocumentName, OpenApiAudien
 builder.Services.AddScoped<IDeviceService, DeviceService>();
 builder.Services.AddScoped<IControlSender, ControlSender>();
 builder.Services.AddScoped<IOtaService, OtaService>();
+builder.Services.AddScoped<OpenShock.API.Services.UserShareService>();
 builder.Services.AddScoped<IDeviceUpdateService, DeviceUpdateService>();
 builder.Services.AddScoped<ISignupService, SignupService>();
 builder.Services.AddScoped<IAccountService, AccountService>();

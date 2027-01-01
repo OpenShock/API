@@ -184,7 +184,7 @@ public sealed partial class UserSharesController
         var affectedHubs = shareRequest.ShockerMappings.Select(x => x.Shocker.DeviceId).Distinct();
         foreach (var affectedHub in affectedHubs)
         {
-            await deviceUpdateService.UpdateDevice(shareRequest.OwnerId, affectedHub, DeviceUpdateType.ShockerUpdated, CurrentUser.Id);    
+            await deviceUpdateService.UserShareChanged(shareRequest.OwnerId, affectedHub, CurrentUser.Id);
         }
         
         var returnObject = new V2UserSharesListItemDto

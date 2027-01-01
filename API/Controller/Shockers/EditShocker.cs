@@ -50,9 +50,9 @@ public sealed partial class ShockerController
         await _db.SaveChangesAsync(cancellationToken);
         
         if (oldDevice != body.Device) 
-            await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, oldDevice, DeviceUpdateType.ShockerUpdated);
+            await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, oldDevice, DeviceChange.ShockerMapping);
         
-        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, body.Device, DeviceUpdateType.ShockerUpdated);
+        await deviceUpdateService.UpdateDeviceForAllShared(CurrentUser.Id, body.Device, DeviceChange.ShockerMapping);
         
         return LegacyEmptyOk("Shocker updated successfully");
     }

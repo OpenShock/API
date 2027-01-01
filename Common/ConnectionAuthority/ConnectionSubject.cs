@@ -51,7 +51,8 @@ public sealed record LiveControlSubject(ConnectionCredential Credential, Guid De
 {
     public override bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        DeviceChanged device => device.DeviceId == DeviceId,
+        DeviceChanged device => device.DeviceId == DeviceId &&
+                                (device.RecipientId is null || device.RecipientId == Credential.UserId),
         UserChanged user => user.UserId == DeviceOwnerId || Credential.IsAffectedBy(change),
         _ => Credential.IsAffectedBy(change)
     };
@@ -67,7 +68,7 @@ public sealed record HubSocketSubject(Guid DeviceId, Guid DeviceOwnerId, string 
 {
     public override bool IsAffectedBy(AuthorityChange change) => change switch
     {
-        DeviceChanged device => device.DeviceId == DeviceId,
+        DeviceChanged device => device.RecipientId is null && device.DeviceId == DeviceId,
         UserChanged user => user.UserId == DeviceOwnerId,
         _ => false
     };

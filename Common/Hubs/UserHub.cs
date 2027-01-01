@@ -79,37 +79,13 @@ public sealed class UserHub : Hub<IUserHub>
 
     public async Task ControlV2(IReadOnlyList<Control> shocks, string? customName)
     {
-        if (!TokenPermissions.IsAllowedAllowOrNull(PermissionType.Shockers_Use)) return;
+        var actor = ControlActor.FromConnection(HubConnectionAuthority.Get(Context));
+        if (actor is null || actor.PublicShareId.HasValue || actor.UserId != UserId) return;
 
-        var additionalItems = new Dictionary<string, object>();
-        var apiTokenId = Context.User?.FindFirst(OpenShockAuthClaims.ApiTokenId);
-        if (apiTokenId is not null) additionalItems[OpenShockAuthClaims.ApiTokenId] = apiTokenId.Value;
-
-        var sender = await _db.Users.Where(x => x.Id == UserId).Select(x => new ControlLogSender
-        {
-            Id = x.Id,
-            Name = x.Name,
-            Image = x.GetImageUrl(),
-            ConnectionId = Context.ConnectionId,
-            AdditionalItems = additionalItems,
-            CustomName = customName
-        }).FirstAsync(Context.ConnectionAborted);
-
-        // Read the token's pause state and limits from the connection's grant. A token connection always has a
-        // grant here, because the hub filter checks the connection before every call.
-        ApiTokenControlLimits? tokenLimits = null;
-        if (TokenPermissions is not null)
-        {
-            var tokenGrant = HubConnectionAuthority.Get(Context)?.Grant?.Token;
-            if (tokenGrant is null) return;
-
-            // A paused token may not control shockers.
-            if (tokenGrant.Paused) return;
-
-            tokenLimits = tokenGrant.Limits;
-        }
-
-        await _controlSender.ControlByUser(shocks, sender, Clients, tokenLimits, Context.ConnectionAborted);
+        var display = await _db.Users.Where(x => x.Id == UserId)
+            .Select(x => new ControlDisplay(x.Name, x.GetImageUrl(), Context.ConnectionId, customName))
+            .FirstAsync(Context.ConnectionAborted);
+        await _controlSender.ExecuteAsync(actor, shocks, display, Context.ConnectionAborted);
     }
 
     public async Task CaptivePortal(Guid deviceId, bool enabled)

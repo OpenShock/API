@@ -1,11 +1,9 @@
 using System.Net.Mime;
 using OpenShock.Common.ApiVersioning;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.SignalR;
 using OpenShock.Common.Authentication.Attributes;
 using OpenShock.Common.Errors;
 using OpenShock.Common.Extensions;
-using OpenShock.Common.Hubs;
 using OpenShock.Common.Models;
 using OpenShock.Common.Models.WebSocket.User;
 using OpenShock.Common.OpenShockDb;
@@ -31,33 +29,22 @@ public sealed partial class ShockerController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status403Forbidden, MediaTypeNames.Application.ProblemJson)] // You don't have permission to control this shocker
     public async Task<IActionResult> SendControl(
         [FromBody] ControlRequest body,
-        [FromServices] IHubContext<UserHub, IUserHub> userHub,
         [FromServices] IControlSender controlSender,
         CancellationToken cancellationToken)
     {
-        var sender = new ControlLogSender
-        {
-            Id = CurrentUser.Id,
-            Name = CurrentUser.Name,
-            Image = CurrentUser.GetImageUrl(),
-            ConnectionId = HttpContext.Connection.Id,
-            AdditionalItems = [],
-            CustomName = body.CustomName
-        };
+        ControlActor actor;
+        if (GetOptionalItem<ApiToken>() is { } token)
+            actor = ControlActor.FromToken(token);
+        else if (User.HasOpenShockApiTokenIdentity())
+            return Unauthorized();
+        else
+            actor = ControlActor.Session(CurrentUser.Id);
 
-        ApiTokenControlLimits? tokenLimits = null;
-        var apiToken = GetOptionalItem<ApiToken>();
-        if (apiToken is not null)
-        {
-            // A paused token may not control shockers.
-            if (apiToken.ShockerControlPaused) return Problem(ApiTokenError.ApiTokenPaused);
-
-            tokenLimits = ApiTokenControlLimits.FromToken(apiToken);
-        }
-
-        var controlAction = await controlSender.ControlByUser(body.Shocks, sender, userHub.Clients, tokenLimits, cancellationToken);
+        var display = new ControlDisplay(CurrentUser.Name, CurrentUser.GetImageUrl(), HttpContext.Connection.Id, body.CustomName);
+        var controlAction = await controlSender.ExecuteAsync(actor, body.Shocks, display, cancellationToken);
         return controlAction switch
         {
+            TokenPaused => Problem(ApiTokenError.ApiTokenPaused),
             Success => LegacyEmptyOk("Successfully sent control messages"),
             NotFound<Guid> notFound => Problem(ShockerControlError.ShockerControlNotFound(notFound.Value)),
             ShockerPaused paused => Problem(ShockerControlError.ShockerControlPaused(paused.Value)),
@@ -79,7 +66,6 @@ public sealed partial class ShockerController
     [ProducesResponseType<OpenShockProblem>(StatusCodes.Status403Forbidden, MediaTypeNames.Application.ProblemJson)] // You don't have permission to control this shocker
     public Task<IActionResult> SendControl_DEPRECATED(
         [FromBody] IReadOnlyList<Control> body,
-        [FromServices] IHubContext<UserHub, IUserHub> userHub,
         [FromServices] IControlSender controlSender,
         CancellationToken cancellationToken)
     {
@@ -87,6 +73,6 @@ public sealed partial class ShockerController
         {
             Shocks = body,
             CustomName = null
-        }, userHub, controlSender, cancellationToken);
+        }, controlSender, cancellationToken);
     }
 }
